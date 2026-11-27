@@ -1,6 +1,7 @@
 // Local state management: paths, config, queue, audit
 use keyring::Entry;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, Write};
@@ -146,6 +147,92 @@ pub fn write_checkpoint_state(root: &Path, state: &CheckpointState) -> io::Resul
         directory.join("checkpoint-state.json"),
         serde_json::to_vec(state).map_err(io::Error::other)?,
     )
+}
+
+/// Cursor tracking for append-only event logs (prompt-events.jsonl, harness-events.jsonl).
+/// Stored as byte offset to handle partial line writes correctly.
+#[derive(Debug, Deserialize, Serialize, Default)]
+pub struct EventLogCursors {
+    pub prompt_events_offset: u64,
+    pub harness_events_offset: u64,
+}
+
+fn event_log_cursors_path(root: &Path) -> PathBuf {
+    state_dir(root).join("event-log-cursors.json")
+}
+
+pub fn read_event_log_cursors(root: &Path) -> io::Result<EventLogCursors> {
+    let path = event_log_cursors_path(root);
+    match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(EventLogCursors::default()),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn write_event_log_cursors(root: &Path, cursors: &EventLogCursors) -> io::Result<()> {
+    let directory = state_dir(root);
+    fs::create_dir_all(&directory)?;
+    fs::write(
+        directory.join("event-log-cursors.json"),
+        serde_json::to_vec(cursors).map_err(io::Error::other)?,
+    )
+}
+
+/// Read new events from an event log file since the given byte offset.
+/// Returns (events, new_offset).
+pub fn read_event_log_since(
+    repo_root: &Path,
+    name: &str,
+    offset: u64,
+) -> io::Result<(Vec<Value>, u64)> {
+    let path = state_dir(repo_root).join(name);
+    let content = match fs::read(&path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((Vec::new(), offset)),
+        Err(error) => return Err(error),
+    };
+    if offset >= content.len() as u64 {
+        return Ok((Vec::new(), content.len() as u64));
+    }
+    // Find the first complete line at or after the offset
+    let start = offset as usize;
+    let slice = &content[start..];
+    // If we're in the middle of a line, skip to the next newline
+    let (events_slice, _new_offset) = if start > 0 && content[start - 1] != b'\n' {
+        // Find next newline
+        if let Some(pos) = slice.iter().position(|&b| b == b'\n') {
+            (&slice[pos + 1..], offset + pos as u64 + 1)
+        } else {
+            // No complete lines after offset
+            (&content[content.len()..], content.len() as u64)
+        }
+    } else {
+        (slice, offset)
+    };
+    let events = parse_event_log(std::str::from_utf8(events_slice).unwrap_or(""))?;
+    Ok((events, content.len() as u64))
+}
+
+fn parse_event_log(content: &str) -> io::Result<Vec<Value>> {
+    let lines: Vec<_> = content.lines().collect();
+    let mut events = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str(line) {
+            Ok(event) => events.push(event),
+            Err(_) if index + 1 == lines.len() && !content.ends_with('\n') => {}
+            Err(error) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("invalid hook event on line {}: {error}", index + 1),
+                ));
+            }
+        }
+    }
+    Ok(events)
 }
 
 /// Store a short agent-authored coaching note requested by the user. Unlike

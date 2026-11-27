@@ -39,7 +39,7 @@ fn sync_once(r: &Path, force: bool) -> io::Result<()> {
         ));
     }
 
-    let payload = api::build_sync_payload(r)?;
+    let (payload, new_cursors) = api::build_sync_payload(r)?;
 
     // Try to resolve credentials. If unavailable and force, queue locally.
     let (server_url, token) = match api::resolve_credentials(r) {
@@ -101,6 +101,9 @@ fn sync_once(r: &Path, force: bool) -> io::Result<()> {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => eprintln!("Could not build derived dialogue trace: {error}"),
             }
+
+            // Persist event log cursors after successful sync
+            state::write_event_log_cursors(r, &new_cursors)?;
 
             Ok(())
         }
