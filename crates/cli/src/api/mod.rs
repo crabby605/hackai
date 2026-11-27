@@ -194,15 +194,19 @@ pub fn api_request(
     Ok(value)
 }
 
-pub fn build_sync_payload(repo_root: &Path) -> io::Result<SyncPayload> {
+/// Build sync payload using event log cursors for incremental upload.
+/// Returns (payload, new_cursors).
+pub fn build_sync_payload(repo_root: &Path) -> io::Result<(SyncPayload, crate::state::EventLogCursors)> {
+    let cursors = crate::state::read_event_log_cursors(repo_root)?;
+    let (prompt_events, prompt_offset) = crate::state::read_event_log_since(repo_root, "prompt-events.jsonl", cursors.prompt_events_offset)?;
+    let (harness_events, harness_offset) = crate::state::read_event_log_since(repo_root, "harness-events.jsonl", cursors.harness_events_offset)?;
+
     let remote_url = git_remote_url(repo_root).unwrap_or_default();
     let head_sha = git_head_sha(repo_root).unwrap_or_default();
     let annotations = read_local_annotations(repo_root);
     let checkpoints = read_local_checkpoints(repo_root);
     let episodes = read_local_episodes(repo_root);
     let prompt_metrics = read_prompt_metrics(repo_root);
-    let prompt_events = read_event_log(repo_root, "prompt-events.jsonl")?;
-    let harness_events = read_event_log(repo_root, "harness-events.jsonl")?;
     let user_feedback = read_user_feedback(repo_root);
     let week_ago_millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -225,28 +229,36 @@ pub fn build_sync_payload(repo_root: &Path) -> io::Result<SyncPayload> {
         })
         .collect();
 
-    Ok(SyncPayload {
-        batch_id: Some(uuid::Uuid::new_v4().to_string()),
-        annotation_policy_sha256: annotation_policy_sha256(repo_root)?,
-        cli_release_sha256: cli_release_sha256()?,
-        adapter_sha256: adapter_sha256(repo_root),
-        project_name: repo_root
-            .file_name()
-            .and_then(|name| name.to_str())
-            .map(str::to_owned),
-        remote_url: Some(remote_url),
-        head_sha: Some(head_sha),
-        commits,
-        annotations,
-        checkpoints,
-        episodes,
-        prompt_metrics,
-        prompt_events,
-        harness_events,
-        user_feedback,
-        hardware_hashes: hardware_hashes(),
-        environment_class: environment_class(),
-    })
+    let new_cursors = crate::state::EventLogCursors {
+        prompt_events_offset: prompt_offset,
+        harness_events_offset: harness_offset,
+    };
+
+    Ok((
+        SyncPayload {
+            batch_id: Some(uuid::Uuid::new_v4().to_string()),
+            annotation_policy_sha256: annotation_policy_sha256(repo_root)?,
+            cli_release_sha256: cli_release_sha256()?,
+            adapter_sha256: adapter_sha256(repo_root),
+            project_name: repo_root
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned),
+            remote_url: Some(remote_url),
+            head_sha: Some(head_sha),
+            commits,
+            annotations,
+            checkpoints,
+            episodes,
+            prompt_metrics,
+            prompt_events,
+            harness_events,
+            user_feedback,
+            hardware_hashes: hardware_hashes(),
+            environment_class: environment_class(),
+        },
+        new_cursors,
+    ))
 }
 
 fn sha256_hex(value: &str) -> String {
@@ -371,6 +383,7 @@ fn adapter_sha256(repo_root: &Path) -> BTreeMap<String, String> {
     .collect()
 }
 
+#[allow(dead_code)]
 fn read_event_log(repo_root: &Path, name: &str) -> io::Result<Vec<Value>> {
     let path = crate::state::state_dir(repo_root).join(name);
     let content = match fs::read_to_string(path) {
@@ -381,6 +394,7 @@ fn read_event_log(repo_root: &Path, name: &str) -> io::Result<Vec<Value>> {
     parse_event_log(&content)
 }
 
+#[allow(dead_code)]
 fn parse_event_log(content: &str) -> io::Result<Vec<Value>> {
     let lines: Vec<_> = content.lines().collect();
     let mut events = Vec::new();
