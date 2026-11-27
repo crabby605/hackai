@@ -1,14 +1,10 @@
-use crate::{api, read_stored_token, state, tokio_rt};
+use crate::{api, state, tokio_rt};
 use dialoguer::{Confirm, Input};
 use std::{io, path::Path};
 
 pub fn cmd_merge(repo: &Path) -> io::Result<()> {
     let r = state::root(repo)?;
-    let server_url = std::env::var("HACKAI_SERVER_URL")
-        .unwrap_or_else(|_| "https://hackai.crabby605.hackclub.app".into());
-
-    let token = read_stored_token(&r)
-        .ok_or_else(|| io::Error::other("not authenticated; run `hackai login`"))?;
+    let (server_url, token) = api::resolve_credentials(&r)?;
 
     let rt = tokio_rt()?;
     let projects = rt.block_on(api::api_get_projects(&server_url, &token))?;

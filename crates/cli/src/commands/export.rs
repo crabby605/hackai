@@ -1,4 +1,4 @@
-use crate::{api, evidence_export, read_stored_token, state};
+use crate::{api, evidence_export, state};
 use std::{io, path::Path};
 
 pub fn cmd_export(repo: &Path, preview: bool, upload: bool) -> io::Result<()> {
@@ -36,13 +36,7 @@ pub fn cmd_export(repo: &Path, preview: bool, upload: bool) -> io::Result<()> {
     );
     println!("  excludes: prompt/reply text, code, paths, tool output, and annotations");
     if upload {
-        let token = read_stored_token(&root)
-            .ok_or_else(|| io::Error::other("not authenticated; run `hackai login` first"))?;
-        let config = api::read_local_config(&root)?;
-        let server_url = std::env::var("HACKAI_SERVER_URL")
-            .ok()
-            .or(config.server_url)
-            .unwrap_or_else(|| "https://hackai.crabby605.hackclub.app".to_string());
+        let (server_url, token) = api::resolve_credentials(&root)?;
         let response = api::api_request(
             &server_url,
             &token,

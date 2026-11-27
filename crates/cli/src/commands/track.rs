@@ -1,4 +1,4 @@
-use crate::{api, harness, read_stored_token, state, tokio_rt};
+use crate::{api, harness, state, tokio_rt};
 use dialoguer::Confirm;
 use std::{fs, io, path::Path};
 
@@ -7,33 +7,16 @@ pub fn cmd_track(repo: &Path, local_only: bool, dashboard: bool) -> io::Result<(
     let s = state::state_dir(&r);
     let first_setup = !s.exists();
 
-    if !Confirm::new()
-        .with_prompt("Track this directory?")
+    let include_dashboard = !local_only;
+    if include_dashboard && !dashboard && !Confirm::new()
+        .with_prompt("Track with project MCP and automatic background dashboard sync (uploads derived activity and dialogue signals)?")
         .default(true)
         .interact()
         .map_err(io::Error::other)?
     {
-        println!("Nothing changed.");
+        println!("Nothing changed. Use hackai track --local-only for offline tracking.");
         return Ok(());
     }
-
-    let include_dashboard = if local_only {
-        false
-    } else if dashboard {
-        true
-    } else {
-        println!(
-            "Server upload sends time, tool/test outcomes, and a derived dialogue trace (for example: Your action and the agent result). It never sends raw prompts, replies, source code, or file paths."
-        );
-        println!(
-            "The optional MCP feedback action stores a short, explicitly requested coaching note for your account; it does not upload conversation text."
-        );
-        Confirm::new()
-            .with_prompt("Opt in to server upload and mandatory background sync?")
-            .default(false)
-            .interact()
-            .map_err(io::Error::other)?
-    };
 
     println!(
         "Plan: create local tracking state at {}.",
@@ -44,14 +27,14 @@ pub fn cmd_track(repo: &Path, local_only: bool, dashboard: bool) -> io::Result<(
     state::write_server_upload_consent(&r, include_dashboard)?;
     state::audit(&r, "track")?;
 
-    if first_setup {
+    harness::install_adapters(&r)?;
+    if first_setup || !r.join("annotations/SKILL.md").is_file() {
         // Local adapters are always safe to install: their payloads are
         // reduced locally and no data leaves the machine from this step.
-        harness::install_adapters(&r)?;
         let server_url = std::env::var("HACKAI_SERVER_URL")
             .unwrap_or_else(|_| "https://hackai.crabby605.hackclub.app".into());
         match api::fetch_annotation_policy(&server_url) {
-            Ok(policy) => harness::install(&r, harness::InstallScope::Project, &policy)?,
+            Ok(policy) => harness::install_skill(&r, harness::InstallScope::Project, &policy)?,
             Err(error) => eprintln!(
                 "Adapters installed; optional annotation skill will retry when online: {error}"
             ),
@@ -62,9 +45,7 @@ pub fn cmd_track(repo: &Path, local_only: bool, dashboard: bool) -> io::Result<(
     }
 
     if include_dashboard {
-        if let Err(error) = crate::commands::sync::install_background_worker(&r) {
-            eprintln!("Could not install background sync: {error}");
-        }
+        crate::commands::sync::install_background_worker(&r)?;
         println!(
             "Background sync is ready. Run `hackai login` when you want to authorize server access."
         );
@@ -98,24 +79,25 @@ pub fn cmd_untrack(repo: &Path, local_only: bool, dashboard: bool) -> io::Result
     };
 
     if delete_from_dashboard {
-        let server_url = std::env::var("HACKAI_SERVER_URL")
-            .unwrap_or_else(|_| "https://hackai.crabby605.hackclub.app".into());
-        if let Some(token) = read_stored_token(&r) {
-            let project_name = r.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            let rt = tokio_rt()?;
-            let projects = rt
-                .block_on(api::api_get_projects(&server_url, &token))
-                .unwrap_or_default();
-            if let Some(proj) = projects
-                .iter()
-                .find(|p| p.get("name").and_then(|v| v.as_str()) == Some(project_name))
-                && let Some(id) = proj.get("id").and_then(|v| v.as_str())
-            {
-                let _ = rt.block_on(api::api_delete_project(&server_url, &token, id));
-                println!("Project deleted from dashboard.");
+        let (server_url, token) = match api::resolve_credentials(&r) {
+            Ok(c) => c,
+            Err(_) => {
+                println!("Not authenticated. Skipping dashboard deletion.");
+                return Ok(()); // Early return to avoid panic
             }
-        } else {
-            println!("Not authenticated. Skipping dashboard deletion.");
+        };
+        let project_name = r.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let rt = tokio_rt()?;
+        let projects = rt
+            .block_on(api::api_get_projects(&server_url, &token))
+            .unwrap_or_default();
+        if let Some(proj) = projects
+            .iter()
+            .find(|p| p.get("name").and_then(|v| v.as_str()) == Some(project_name))
+            && let Some(id) = proj.get("id").and_then(|v| v.as_str())
+        {
+            let _ = rt.block_on(api::api_delete_project(&server_url, &token, id));
+            println!("Project deleted from dashboard.");
         }
     }
 
@@ -126,15 +108,23 @@ pub fn cmd_untrack(repo: &Path, local_only: bool, dashboard: bool) -> io::Result
 
 pub fn cmd_status(repo: &Path) -> io::Result<()> {
     let r = state::root(repo)?;
-    state::audit(&r, "status")?;
+    let tracked = state::state_dir(&r).join("tracked").exists();
+    let upload_enabled = tracked && state::server_upload_consented(&r);
     println!(
         "{}",
-        if state::state_dir(&r).join("tracked").exists() {
-            "tracked (local-only)"
-        } else {
+        if !tracked {
             "not tracked"
+        } else if !upload_enabled {
+            "tracked (local-only)"
+        } else if !state::server_upload_authorized(&r) {
+            "tracked (dashboard upload enabled, run `hackai login`)"
+        } else {
+            "tracked (dashboard upload enabled)"
         }
     );
+    if upload_enabled {
+        println!("Queued uploads: {}", state::read_queue(&r)?.len());
+    }
     let claude = state::discover_claude_transcripts(&r).unwrap_or_default();
     let codex = state::discover_codex_rollouts().unwrap_or_default();
     let opencode = state::discover_opencode_database();
