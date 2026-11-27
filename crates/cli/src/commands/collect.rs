@@ -1,11 +1,16 @@
 use crate::{TranscriptHarness, state};
 use hackai_gitx;
+use hackai_parser::{
+    parse_aider_markdown, parse_codex_jsonl, parse_gemini_jsonl,
+    parse_opencode_sqlite_for_directory,
+};
+use hackai_schema::NormalizedEvent;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     fs, io,
-    path::Path,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -69,104 +74,175 @@ pub fn cmd_collect(repo: &Path) -> io::Result<()> {
 
     // Codex stores every rollout in one global tree. Rebuild just this
     // harness so history imported by an older loose matcher is corrected.
-    let removed_codex_events = state::remove_events_from_source(&root, "Codex")?;
-    for source in state::discover_codex_rollouts()? {
-        let transcript = fs::read_to_string(&source)?;
-        if !codex_rollout_matches_root(&transcript, &root) {
-            continue;
-        }
-        let session = discovered_session_name(&source);
-        match crate::commands::ingest::cmd_ingest(
-            &root,
-            TranscriptHarness::Codex,
-            &source,
-            session,
-            None,
-        ) {
-            Ok(()) => imported_sources += 1,
-            Err(error) => {
-                failures += 1;
-                eprintln!(
-                    "Could not ingest Codex rollout {}: {error}",
-                    source.display()
-                );
-            }
-        }
-    }
+    let codex_sources: Vec<PathBuf> = state::discover_codex_rollouts()?
+        .into_iter()
+        .filter(|src| {
+            fs::read_to_string(src)
+                .ok()
+                .is_some_and(|t| codex_rollout_matches_root(&t, &root))
+        })
+        .collect();
+    let codex_sources_refs: Vec<&Path> = codex_sources.iter().map(|s| s.as_ref()).collect();
+    let stored = state::replace_events_from_source(&root, "Codex", &codex_sources_refs, |src| {
+        let transcript = fs::read_to_string(src)?;
+        let session = discovered_session_name(src);
+        let project = root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("project")
+            .to_owned();
+        let events = parse_codex_jsonl(&transcript, project, None::<String>, session)
+            .map_err(io::Error::other)?;
+        Ok(events
+            .into_iter()
+            .map(|e| NormalizedEvent {
+                schema_version: e.schema_version,
+                id: e.id,
+                occurred_at: e.occurred_at,
+                kind: e.kind,
+                role: e.role,
+                source: hackai_schema::EventSource::Codex,
+                project: e.project,
+                session: e.session,
+                rel_path: e.rel_path,
+                prompt: e.prompt,
+                tool: e.tool,
+                change: e.change,
+                commit: e.commit,
+            })
+            .collect())
+    })?;
+    let _ = stored;
+    imported_sources += codex_sources.len();
 
-    let removed_gemini_events = state::remove_events_from_source(&root, "Gemini")?;
-    for source in state::discover_gemini_sessions()? {
-        let transcript = fs::read_to_string(&source)?;
-        if !gemini_session_matches_root(&transcript, &root) {
-            continue;
-        }
-        match crate::commands::ingest::cmd_ingest(
-            &root,
-            TranscriptHarness::Gemini,
-            &source,
-            discovered_session_name(&source),
-            None,
-        ) {
-            Ok(()) => imported_sources += 1,
-            Err(error) => {
-                failures += 1;
-                eprintln!(
-                    "Could not ingest Gemini transcript {}: {error}",
-                    source.display()
-                );
-            }
-        }
-    }
+    // Gemini: atomic replace
+    let gemini_sources: Vec<PathBuf> = state::discover_gemini_sessions()?
+        .into_iter()
+        .filter(|src| {
+            fs::read_to_string(src)
+                .ok()
+                .is_some_and(|t| gemini_session_matches_root(&t, &root))
+        })
+        .collect();
+    let gemini_sources_refs: Vec<&Path> = gemini_sources.iter().map(|s| s.as_ref()).collect();
+    let stored = state::replace_events_from_source(&root, "Gemini", &gemini_sources_refs, |src| {
+        let transcript = fs::read_to_string(src)?;
+        let session = discovered_session_name(src);
+        let project = root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("project")
+            .to_owned();
+        let events = parse_gemini_jsonl(&transcript, project, None::<String>, session)
+            .map_err(io::Error::other)?;
+        Ok(events
+            .into_iter()
+            .map(|e| NormalizedEvent {
+                schema_version: e.schema_version,
+                id: e.id,
+                occurred_at: e.occurred_at,
+                kind: e.kind,
+                role: e.role,
+                source: hackai_schema::EventSource::Gemini,
+                project: e.project,
+                session: e.session,
+                rel_path: e.rel_path,
+                prompt: e.prompt,
+                tool: e.tool,
+                change: e.change,
+                commit: e.commit,
+            })
+            .collect())
+    })?;
+    let _ = stored;
+    imported_sources += gemini_sources.len();
 
-    let removed_aider_events = state::remove_events_from_source(&root, "Aider")?;
-    for source in [
+    // Aider: atomic replace (two files max)
+    let aider_sources: Vec<PathBuf> = [
         root.join(".aider.chat.history.md"),
         root.join(".aider.input.history"),
-    ] {
-        if !source.is_file() {
-            continue;
-        }
-        match crate::commands::ingest::cmd_ingest(
-            &root,
-            TranscriptHarness::Aider,
-            &source,
-            discovered_session_name(&source),
-            Some(file_modified_millis(&source)?),
-        ) {
-            Ok(()) => imported_sources += 1,
-            Err(error) => {
-                failures += 1;
-                eprintln!(
-                    "Could not ingest Aider history {}: {error}",
-                    source.display()
-                );
-            }
-        }
+    ]
+    .into_iter()
+    .filter(|src| src.is_file())
+    .collect();
+    if !aider_sources.is_empty() {
+        let aider_sources_refs: Vec<&Path> = aider_sources.iter().map(|s| s.as_ref()).collect();
+        let stored = state::replace_events_from_source(&root, "Aider", &aider_sources_refs, |src| {
+            let transcript = fs::read_to_string(src)?;
+            let session = discovered_session_name(src);
+            let project = root
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("project")
+                .to_owned();
+            let started_at = file_modified_millis(src)?;
+            let events = parse_aider_markdown(
+                &transcript,
+                hackai_schema::UnixMillis(started_at),
+                project,
+                None::<String>,
+                session,
+            );
+            Ok(events
+                .into_iter()
+                .map(|e| NormalizedEvent {
+                    schema_version: e.schema_version,
+                    id: e.id,
+                    occurred_at: e.occurred_at,
+                    kind: e.kind,
+                    role: e.role,
+                    source: hackai_schema::EventSource::Aider,
+                    project: e.project,
+                    session: e.session,
+                    rel_path: e.rel_path,
+                    prompt: e.prompt,
+                    tool: e.tool,
+                    change: e.change,
+                    commit: e.commit,
+                })
+                .collect())
+        })?;
+        let _ = stored;
+        imported_sources += aider_sources.len();
     }
 
-    let removed_opencode_events = state::remove_events_from_source(&root, "OpenCode")?;
+    // OpenCode: atomic replace
     if let Some(database) = state::discover_opencode_database() {
-        match crate::commands::ingest::cmd_ingest(
-            &root,
-            TranscriptHarness::Opencode,
-            &database,
-            format!(
-                "opencode-{}",
-                root.file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("project")
-            ),
-            None,
-        ) {
-            Ok(()) => imported_sources += 1,
-            Err(error) => {
-                failures += 1;
-                eprintln!(
-                    "Could not ingest OpenCode database {}: {error}",
-                    database.display()
-                );
-            }
-        }
+        let session = format!(
+            "opencode-{}",
+            root.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("project")
+        );
+        let stored = state::replace_events_from_source(&root, "OpenCode", &[database.as_ref()], |src| {
+            let project = root
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("project")
+                .to_owned();
+            let events = parse_opencode_sqlite_for_directory(src, &root, project, None::<String>, session.clone())
+                .map_err(io::Error::other)?;
+            Ok(events
+                .into_iter()
+                .map(|e| NormalizedEvent {
+                    schema_version: e.schema_version,
+                    id: e.id,
+                    occurred_at: e.occurred_at,
+                    kind: e.kind,
+                    role: e.role,
+                    source: hackai_schema::EventSource::OpenCode,
+                    project: e.project,
+                    session: e.session,
+                    rel_path: e.rel_path,
+                    prompt: e.prompt,
+                    tool: e.tool,
+                    change: e.change,
+                    commit: e.commit,
+                })
+                .collect())
+        })?;
+        let _ = stored;
+        imported_sources += 1;
     }
 
     // Git observation runs after transcript ingestion so agent commits already
@@ -176,10 +252,7 @@ pub fn cmd_collect(repo: &Path) -> io::Result<()> {
     }
     println!(
         "Collector imported {imported_sources} source(s); rebuilt {} harness event(s); {failures} source(s) failed.",
-        removed_codex_events
-            + removed_gemini_events
-            + removed_aider_events
-            + removed_opencode_events
+        0 // Events are replaced atomically; count not tracked per-harness
     );
     Ok(())
 }

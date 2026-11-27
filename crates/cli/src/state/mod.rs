@@ -75,6 +75,13 @@ pub fn mark_server_upload_authorized(root: &Path) -> io::Result<()> {
     fs::write(directory.join(UPLOAD_AUTHORIZED_FILE), b"authorized\n")
 }
 
+pub fn clear_server_upload_authorization(root: &Path) -> io::Result<()> {
+    match fs::remove_file(state_dir(root).join(UPLOAD_AUTHORIZED_FILE)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub struct TrackerConfig {
     pub checkpoint_turn_interval: u16,
@@ -647,6 +654,7 @@ pub fn append_normalized_events(root: &Path, events: &[serde_json::Value]) -> io
 /// IDs are stable, but a previous CLI version associated Codex rollouts using
 /// a loose text search. Rebuilding only that harness preserves all git and
 /// other-harness observations.
+#[allow(dead_code)]
 pub fn remove_events_from_source(root: &Path, source: &str) -> io::Result<usize> {
     let path = event_store_path(root);
     if !path.exists() {
@@ -660,6 +668,84 @@ pub fn remove_events_from_source(root: &Path, source: &str) -> io::Result<usize>
             rusqlite::params![source],
         )
         .map_err(|error| io::Error::other(format!("remove harness events: {error}")))
+}
+
+/// Atomically replace all events from a harness.
+/// Parses all source files first; only commits if ALL succeed.
+/// `parser` takes a source file path and returns parsed events.
+pub fn replace_events_from_source<F>(
+    root: &Path,
+    source: &str,
+    sources: &[&Path],
+    parser: F,
+) -> io::Result<usize>
+where
+    F: Fn(&Path) -> io::Result<Vec<hackai_schema::NormalizedEvent<String, String>>>,
+{
+    // Phase 1: Parse all sources, collect events. No DB writes yet.
+    let mut all_events = Vec::new();
+    for src in sources {
+        let events = parser(src)?;
+        for event in events {
+            let values = serde_json::to_value(&event).map_err(io::Error::other)?;
+            all_events.push(values);
+        }
+    }
+
+    // Phase 2: Atomic delete + insert in single transaction
+    let path = event_store_path(root);
+    if !path.exists() {
+        // First time - just insert
+        return append_normalized_events(root, &all_events);
+    }
+    let database = rusqlite::Connection::open(path)
+        .map_err(|error| io::Error::other(format!("open event store: {error}")))?;
+    let transaction = database
+        .unchecked_transaction()
+        .map_err(|error| io::Error::other(format!("begin event store transaction: {error}")))?;
+
+    // Delete old events for this source
+    transaction
+        .execute(
+            "DELETE FROM normalized_events WHERE source = ?1",
+            rusqlite::params![source],
+        )
+        .map_err(|error| io::Error::other(format!("remove harness events: {error}")))?;
+
+    // Insert new events
+    let mut inserted = 0_usize;
+    for event in &all_events {
+        let id = event
+            .get("id")
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "normalized event missing id"))?;
+        let occurred_at = event
+            .get("occurred_at")
+            .and_then(|value| value.as_i64())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "normalized event missing time"))?;
+        let src = event
+            .get("source")
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "normalized event missing source"))?;
+        let session = event
+            .get("session")
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "normalized event missing session"))?;
+        let payload = serde_json::to_string(event).map_err(io::Error::other)?;
+        inserted += transaction
+            .execute(
+                "INSERT INTO normalized_events (event_id, occurred_at_ms, source, session_id, payload_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(event_id) DO NOTHING",
+                rusqlite::params![id, occurred_at, src, session, payload],
+            )
+            .map_err(|error| io::Error::other(format!("write event store: {error}")))?;
+    }
+
+    transaction
+        .commit()
+        .map_err(|error| io::Error::other(format!("commit event store: {error}")))?;
+
+    Ok(inserted)
 }
 
 fn contains_raw_transcript_field(value: &serde_json::Value) -> bool {
