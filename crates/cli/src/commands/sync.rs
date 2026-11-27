@@ -1,5 +1,5 @@
 use crate::commands::queue_process::process_queue;
-use crate::{api, evidence_export, read_stored_token, state};
+use crate::{api, evidence_export, state};
 use sha2::Digest;
 use std::{env, fs, io, path::Path, process::Command, time::Duration};
 
@@ -19,19 +19,11 @@ pub fn cmd_sync(
         loop {
             let _ = crate::commands::collect::cmd_collect(&r);
             let _ = crate::processor::process_and_write(&r);
-            if state::server_upload_authorized(&r) {
-                let token = read_stored_token(&r);
-                if let Some(ref token) = token {
-                    let _ = process_queue(
-                        &r,
-                        token,
-                        &std::env::var("HACKAI_SERVER_URL")
-                            .unwrap_or_else(|_| "https://hackai.crabby605.hackclub.app".into()),
-                    );
-                }
-                if let Err(error) = sync_once(&r, force) {
-                    eprintln!("Background sync failed: {error}");
-                }
+            if state::server_upload_authorized(&r)
+                && state::server_upload_consented(&r)
+                && let Err(error) = sync_once(&r, force)
+            {
+                eprintln!("Background sync failed: {error}");
             }
             std::thread::sleep(Duration::from_secs(BACKGROUND_INTERVAL_SECONDS));
         }
@@ -46,81 +38,79 @@ fn sync_once(r: &Path, force: bool) -> io::Result<()> {
             "server upload is disabled for this project; run `hackai track --dashboard` to opt in",
         ));
     }
-    let server_url = std::env::var("HACKAI_SERVER_URL")
-        .unwrap_or_else(|_| "https://hackai.crabby605.hackclub.app".into());
-
-    let token = read_stored_token(r);
 
     let payload = api::build_sync_payload(r)?;
 
-    if let Some(ref token) = token {
-        match api::sync_to_server(&server_url, token, payload.clone()) {
-            Ok(body) => {
-                println!(
-                    "Synced project {} · {} episode(s)",
-                    body.get("project_id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("-"),
-                    body.get("episodes_synced")
-                        .and_then(|v| v.as_i64())
-                        .unwrap_or(0),
-                );
-                if let Some(url) = body.get("github_url").and_then(|v| v.as_str()) {
-                    println!("Git origin: {url}");
-                }
-                state::audit(r, "sync")?;
-
-                // Dashboard tracking is an explicit opt-in.  Send the
-                // derived-only dialogue trace alongside normal sync data so
-                // the dashboard can show what happened in a session.  A
-                // missing local event store is normal for a newly tracked
-                // project and must not make the main sync fail.
-                match evidence_export::build(r) {
-                    Ok(bundle) => {
-                        match api::upload_evidence_bundle(&server_url, token, bundle.value) {
-                            Ok(response) => println!(
-                                "Synced redacted dialogue trace · {} event(s)",
-                                response
-                                    .get("events_stored")
-                                    .and_then(|value| value.as_u64())
-                                    .unwrap_or(0)
-                            ),
-                            Err(error) => {
-                                eprintln!("Derived dialogue trace sync deferred: {error}")
-                            }
-                        }
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => eprintln!("Could not build derived dialogue trace: {error}"),
-                }
-
-                let queue = state::read_queue(r)?;
-                if !queue.is_empty() {
-                    println!("Processing {} queued sync(s)...", queue.len());
-                    process_queue(r, token, &server_url)?;
-                }
-                return Ok(());
-            }
-            Err(e) => {
-                eprintln!("Sync failed: {e}");
-                state::enqueue_sync(r, r, payload.clone())?;
+    // Try to resolve credentials. If unavailable and force, queue locally.
+    let (server_url, token) = match api::resolve_credentials(r) {
+        Ok(c) => c,
+        Err(_) => {
+            if force {
+                state::enqueue_sync(r, r, payload)?;
                 println!("Sync queued locally (will retry on next successful sync).");
                 return Ok(());
             }
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "not authenticated; run `hackai login` then `hackai sync`",
+            ));
         }
-    }
+    };
 
-    if force || token.is_none() {
-        state::enqueue_sync(r, r, payload)?;
-        if token.is_none() {
+    let queue = state::read_queue(r)?;
+    if !queue.is_empty() {
+        println!("Processing {} queued sync(s)...", queue.len());
+        process_queue(r, &token, &server_url)?;
+    }
+    match api::sync_to_server(&server_url, &token, payload.clone()) {
+        Ok(body) => {
             println!(
-                "Not authenticated. Sync queued locally. Run `hackai login` then `hackai sync` to send."
+                "Synced project {} · {} episode(s)",
+                body.get("project_id")
+                    .and_then(|v| v.as_i64())
+                    .map_or_else(|| "-".to_owned(), |id| id.to_string()),
+                body.get("episodes_synced")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0),
             );
-        } else {
+            if let Some(url) = body.get("github_url").and_then(|v| v.as_str()) {
+                println!("Git origin: {url}");
+            }
+            state::audit(r, "sync")?;
+
+            // Dashboard tracking is an explicit opt-in.  Send the
+            // derived-only dialogue trace alongside normal sync data so
+            // the dashboard can show what happened in a session.  A
+            // missing local event store is normal for a newly tracked
+            // project and must not make the main sync fail.
+            match evidence_export::build(r) {
+                Ok(bundle) => {
+                    match api::upload_evidence_bundle(&server_url, &token, bundle.value) {
+                        Ok(response) => println!(
+                            "Synced redacted dialogue trace · {} event(s)",
+                            response
+                                .get("events_stored")
+                                .and_then(|value| value.as_u64())
+                                .unwrap_or(0)
+                        ),
+                        Err(error) => {
+                            eprintln!("Derived dialogue trace sync deferred: {error}")
+                        }
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => eprintln!("Could not build derived dialogue trace: {error}"),
+            }
+
+            Ok(())
+        }
+        Err(e) => {
+            eprintln!("Sync failed: {e}");
+            state::enqueue_sync(r, r, payload)?;
             println!("Sync queued locally (will retry on next successful sync).");
+            Err(io::Error::other("sync failed, queued for retry"))
         }
     }
-    Ok(())
 }
 
 pub fn install_background_worker(repo: &Path) -> io::Result<()> {
@@ -191,21 +181,7 @@ fn xml_escape(value: &str) -> String {
 
 pub fn cmd_api(repo: &Path, method: String, path: String, body: Option<String>) -> io::Result<()> {
     let root = state::root(repo)?;
-    let config = api::read_local_config(&root)?;
-    let token = std::env::var("HACKAI_API_KEY")
-        .ok()
-        .or(config.api_key)
-        .or_else(|| read_stored_token(&root))
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "no API key; set HACKAI_API_KEY, .hackai.cfg, or run hackai login",
-            )
-        })?;
-    let server_url = std::env::var("HACKAI_SERVER_URL")
-        .ok()
-        .or(config.server_url)
-        .unwrap_or_else(|| "https://hackai.crabby605.hackclub.app".into());
+    let (server_url, token) = api::resolve_credentials(&root)?;
     let body = body
         .map(|value| serde_json::from_str(&value))
         .transpose()

@@ -103,6 +103,26 @@ pub fn write_local_api_key(root: &Path, api_key: &str) -> io::Result<()> {
     fs::write(root.join(".hackai.cfg"), format!("{}\n", lines.join("\n")))
 }
 
+/// Centralized credential and server URL resolution.
+/// Precedence: env var > project config > default.
+pub fn resolve_credentials(root: &Path) -> io::Result<(String, String)> {
+    let config = read_local_config(root)?;
+    let server_url = std::env::var("HACKAI_SERVER_URL")
+        .ok()
+        .or(config.server_url)
+        .unwrap_or_else(|| "https://hackai.crabby605.hackclub.app".to_string());
+    let token = std::env::var("HACKAI_API_KEY")
+        .ok()
+        .or(config.api_key)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "no API key; set HACKAI_API_KEY, .hackai.cfg, or run hackai login",
+            )
+        })?;
+    Ok((server_url, token))
+}
+
 pub fn clear_local_api_key(root: &Path) -> io::Result<()> {
     let existing = read_local_config(root)?;
     if let Some(server_url) = existing.server_url {
@@ -207,7 +227,7 @@ pub fn build_sync_payload(repo_root: &Path) -> io::Result<SyncPayload> {
 
     Ok(SyncPayload {
         batch_id: Some(uuid::Uuid::new_v4().to_string()),
-        annotation_policy_sha256: annotation_policy_sha256()?,
+        annotation_policy_sha256: annotation_policy_sha256(repo_root)?,
         cli_release_sha256: cli_release_sha256()?,
         adapter_sha256: adapter_sha256(repo_root),
         project_name: repo_root
@@ -426,15 +446,15 @@ fn read_prompt_metrics(repo_root: &Path) -> Vec<Value> {
 /// Hash the policy without including its contents in any payload.
 /// The installer/harness may set `HACKAI_POLICY_PATH`; the repository path
 /// keeps local development usable.
-fn annotation_policy_sha256() -> io::Result<String> {
+fn annotation_policy_sha256(repo_root: &Path) -> io::Result<String> {
     let path: PathBuf = std::env::var_os("HACKAI_POLICY_PATH")
         .map(Into::into)
         .or_else(|| {
-            let project = PathBuf::from("annotations/SKILL.md");
+            let project = repo_root.join("annotations/SKILL.md");
             project.exists().then_some(project)
         })
         .or_else(|| dirs::home_dir().map(|home| home.join(".config/hackai/SKILL.md")))
-        .unwrap_or_else(|| "annotations/SKILL.md".into());
+        .unwrap_or_else(|| repo_root.join("annotations/SKILL.md"));
     let bytes = fs::read(path)?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
@@ -466,7 +486,7 @@ pub fn sync_to_server(server_url: &str, token: &str, payload: SyncPayload) -> io
     Ok(result)
 }
 
-/// Partition the immutable snapshot below the server's 1 MiB request limit.
+/// Partition the immutable snapshot below the server's 5 MiB request limit.
 /// Child IDs are deterministic, so a partially acknowledged upload is safe
 /// to retry without reapplying its successful children.
 fn split_sync_payload(payload: SyncPayload, limit: usize) -> io::Result<Vec<SyncPayload>> {
@@ -517,10 +537,14 @@ fn split_sync_payload(payload: SyncPayload, limit: usize) -> io::Result<Vec<Sync
     let multipart = chunks.len() > 1;
     chunks
         .into_iter()
-        .map(|mut chunk| {
+        .enumerate()
+        .map(|(index, mut chunk)| {
             if multipart || chunk["batch_id"].is_null() {
                 let bytes = serde_json::to_vec(&chunk).map_err(io::Error::other)?;
-                chunk["batch_id"] = json!(format!("{:x}", Sha256::digest(bytes)));
+                let mut hash = Sha256::new();
+                hash.update(index.to_string().as_bytes());
+                hash.update(bytes);
+                chunk["batch_id"] = json!(format!("{:x}", hash.finalize()));
             }
             serde_json::from_value(chunk).map_err(io::Error::other)
         })
@@ -716,6 +740,7 @@ pub async fn api_cli_pair(server_url: &str) -> io::Result<Value> {
     let client = reqwest::Client::new();
     let resp = client
         .post(format!("{server_url}/api/v1/cli/pairings"))
+        .timeout(Duration::from_secs(15))
         .send()
         .await
         .map_err(|e| io::Error::other(format!("request failed: {e}")))?;
@@ -738,12 +763,24 @@ pub async fn api_cli_pair_status(server_url: &str, device_code: &str) -> io::Res
         .send()
         .await
         .map_err(|e| io::Error::other(format!("request failed: {e}")))?;
-    if !resp.status().is_success() {
-        return Err(io::Error::other(format!("HTTP {}", resp.status())));
+    let status = resp.status();
+    if !status.is_success() {
+        let kind = if status.is_server_error() || status.as_u16() == 429 {
+            io::ErrorKind::Other
+        } else {
+            io::ErrorKind::InvalidData
+        };
+        return Err(io::Error::new(
+            kind,
+            format!("pairing status returned HTTP {status}"),
+        ));
     }
-    resp.json()
-        .await
-        .map_err(|e| io::Error::other(format!("invalid JSON: {e}")))
+    resp.json().await.map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid pairing response: {e}"),
+        )
+    })
 }
 
 pub async fn api_get_me(server_url: &str, token: &str) -> io::Result<Value> {
@@ -760,4 +797,56 @@ pub async fn api_get_me(server_url: &str, token: &str) -> io::Result<Value> {
     resp.json()
         .await
         .map_err(|e| io::Error::other(format!("invalid JSON: {e}")))
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn multipart_retries_keep_all_hook_events_and_identical_batch_ids() -> io::Result<()> {
+        let payload: SyncPayload = serde_json::from_value(json!({
+            "batch_id": "snapshot",
+            "annotation_policy_sha256": "",
+            "cli_release_sha256": "",
+            "adapter_sha256": {},
+            "annotations": [],
+            "checkpoints": [],
+            "episodes": [],
+            "prompt_metrics": [],
+            "prompt_events": (0..501).map(|index| json!({"index": index})).collect::<Vec<_>>(),
+            "harness_events": vec![json!({"event": "post-tool"}); 501],
+        }))
+        .map_err(io::Error::other)?;
+        let batches = split_sync_payload(payload.clone(), 1024)?;
+        let retry = split_sync_payload(payload, 1024)?;
+        let ids: Vec<_> = batches.iter().map(|batch| &batch.batch_id).collect();
+        assert_eq!(ids.len(), ids.iter().collect::<HashSet<_>>().len());
+        assert_eq!(
+            ids,
+            retry
+                .iter()
+                .map(|batch| &batch.batch_id)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            batches
+                .iter()
+                .map(|batch| batch.prompt_events.len())
+                .sum::<usize>(),
+            501
+        );
+        assert_eq!(
+            batches
+                .iter()
+                .map(|batch| batch.harness_events.len())
+                .sum::<usize>(),
+            501
+        );
+        for batch in batches {
+            assert!(serde_json::to_vec(&batch).map_err(io::Error::other)?.len() <= 1024);
+        }
+        Ok(())
+    }
 }

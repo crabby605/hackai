@@ -1,6 +1,6 @@
-use crate::{api, clear_stored_token, read_stored_token, state, tokio_rt, write_stored_token};
-use std::io::Write;
-use std::{io, path::Path, sync::mpsc, thread, time::Duration};
+use crate::{api, clear_stored_token, state, tokio_rt, write_stored_token};
+use std::io::IsTerminal;
+use std::{io, path::Path, thread, time::Duration};
 
 pub fn cmd_login(token: Option<String>, api_key: Option<String>, _device: bool) -> io::Result<()> {
     let r = state::root(Path::new("."))?;
@@ -18,7 +18,7 @@ pub fn cmd_login(token: Option<String>, api_key: Option<String>, _device: bool) 
         }
         write_stored_token(&r, token)?;
         state::mark_server_upload_authorized(&r)?;
-        println!("API token stored in system keyring. Run `hackai sync` to sync.");
+        println!("API token stored in .hackai.cfg. Run `hackai sync` to sync.");
         return Ok(());
     }
 
@@ -51,76 +51,40 @@ pub fn cmd_login(token: Option<String>, api_key: Option<String>, _device: bool) 
     println!("  URL:  {}", verification_uri);
     println!("  Expires in: {} seconds", expires_in);
 
-    let opener = if cfg!(target_os = "macos") {
-        "open"
-    } else if cfg!(target_os = "windows") {
-        "start"
-    } else {
-        "xdg-open"
-    };
+    if io::stdin().is_terminal() {
+        open_pairing_page(verification_uri);
+    }
     let start = std::time::Instant::now();
-    let timeout = std::time::Duration::from_secs(expires_in);
-    let (status_tx, status_rx) = mpsc::channel::<io::Result<serde_json::Value>>();
-    let poll_server = server_url.clone();
-    let poll_device = device_code.to_string();
-    thread::spawn(move || {
-        let poll_rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build();
-        let Ok(poll_rt) = poll_rt else { return };
-        loop {
-            if let Ok(value) =
-                poll_rt.block_on(api::api_cli_pair_status(&poll_server, &poll_device))
-            {
-                let status = value
-                    .get("status")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("pending");
-                if status != "pending" {
-                    let _ = status_tx.send(Ok(value));
-                    return;
-                }
-            }
-            if start.elapsed() > timeout {
-                let _ = status_tx.send(Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "authorization timed out",
-                )));
-                return;
-            }
-            thread::sleep(Duration::from_secs(2));
-        }
-    });
-    let (input_tx, input_rx) = mpsc::channel::<String>();
-    thread::spawn(move || {
-        let mut input = String::new();
-        if io::stdin().read_line(&mut input).is_ok() {
-            let _ = input_tx.send(input);
-        }
-    });
-    println!(
-        "\nPress Enter to open the authorization page in your browser (or paste the URL yourself)."
-    );
+    let timeout = Duration::from_secs(expires_in);
+    let mut poll_error = None;
     println!("Waiting for authorization...");
-    loop {
-        if let Ok(input) = input_rx.try_recv() {
-            let _ = input;
-            let _ = std::process::Command::new(opener)
-                .arg(verification_uri)
-                .spawn();
-            println!("Authorization page opened.");
-        }
-        let status = match status_rx.recv_timeout(Duration::from_millis(100)) {
-            Ok(result) => result?,
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Err(io::Error::other("authorization polling stopped"));
+    while let Some(remaining) = timeout.checked_sub(start.elapsed()) {
+        let status = match rt.block_on(async {
+            tokio::time::timeout(
+                remaining,
+                api::api_cli_pair_status(&server_url, device_code),
+            )
+            .await
+        }) {
+            Ok(Ok(status)) => {
+                poll_error = None;
+                status
             }
+            Ok(Err(error)) if error.kind() == io::ErrorKind::Other => {
+                if poll_error.is_none() {
+                    eprintln!("Could not check authorization. Retrying: {error}");
+                }
+                poll_error = Some(error);
+                thread::sleep(Duration::from_secs(2).min(timeout.saturating_sub(start.elapsed())));
+                continue;
+            }
+            Ok(Err(error)) => return Err(error),
+            Err(_) => break,
         };
         let status_str = status
             .get("status")
             .and_then(|v| v.as_str())
-            .unwrap_or("pending");
+            .ok_or_else(|| io::Error::other("pairing response missing status"))?;
         match status_str {
             "approved" => {
                 let token = status
@@ -129,13 +93,12 @@ pub fn cmd_login(token: Option<String>, api_key: Option<String>, _device: bool) 
                     .ok_or_else(|| io::Error::other("pairing response missing token"))?;
                 write_stored_token(&r, token)?;
                 state::mark_server_upload_authorized(&r)?;
-                println!("\n✓ Authorized! API token stored in system keyring.");
+                println!("\n✓ Authorized! API token stored in .hackai.cfg.");
                 println!("Run `hackai sync` to sync your data.");
                 return Ok(());
             }
             "pending" => {
-                print!(".");
-                io::stdout().flush().ok();
+                thread::sleep(Duration::from_secs(2).min(timeout.saturating_sub(start.elapsed())))
             }
             _ => {
                 return Err(io::Error::other(format!(
@@ -145,30 +108,52 @@ pub fn cmd_login(token: Option<String>, api_key: Option<String>, _device: bool) 
             }
         }
     }
+    Err(io::Error::new(
+        io::ErrorKind::TimedOut,
+        poll_error.map_or_else(
+            || "authorization timed out; run `hackai login` to try again".to_owned(),
+            |error| format!("authorization timed out after a polling error: {error}"),
+        ),
+    ))
+}
+
+fn open_pairing_page(url: &str) {
+    let Ok(url) = reqwest::Url::parse(url) else {
+        return;
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return;
+    }
+    let mut command = if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
+    } else if cfg!(target_os = "windows") {
+        let mut command = std::process::Command::new("rundll32.exe");
+        command.arg("url.dll,FileProtocolHandler");
+        command
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    if let Ok(mut child) = command.arg(url.as_str()).spawn() {
+        thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
 }
 
 pub fn cmd_logout() -> io::Result<()> {
     let r = state::root(Path::new("."))?;
     clear_stored_token(&r)?;
-    println!("Logged out. Local API token removed from keyring.");
+    state::clear_server_upload_authorization(&r)?;
+    println!("Logged out. Local API token removed from .hackai.cfg.");
     Ok(())
 }
 
 pub fn cmd_whoami() -> io::Result<()> {
     let r = state::root(Path::new("."))?;
-    let token = read_stored_token(&r);
-
-    if token.is_none() {
-        println!("Not authenticated. Run `hackai login` to authenticate.");
-        return Ok(());
-    }
-
-    let server_url = std::env::var("HACKAI_SERVER_URL")
-        .unwrap_or_else(|_| "https://hackai.crabby605.hackclub.app".to_string());
+    let (server_url, token) = api::resolve_credentials(&r)?;
 
     let rt = tokio_rt()?;
-    let token_ref = token.as_ref().ok_or_else(|| io::Error::other("no token"))?;
-    let user = rt.block_on(api::api_get_me(&server_url, token_ref))?;
+    let user = rt.block_on(api::api_get_me(&server_url, &token))?;
 
     println!("Authenticated as:");
     println!(

@@ -1,5 +1,5 @@
 use crate::commands::queue_process::process_queue;
-use crate::{read_stored_token, state};
+use crate::{api, state};
 use std::{io, path::Path};
 
 pub fn cmd_queue_list(repo: &Path) -> io::Result<()> {
@@ -30,8 +30,6 @@ pub fn cmd_queue_clear(repo: &Path) -> io::Result<()> {
 
 pub fn cmd_queue_process(repo: &Path) -> io::Result<()> {
     let r = state::root(repo)?;
-    let token = read_stored_token(&r).ok_or_else(|| io::Error::other("not authenticated"))?;
-    let server_url = std::env::var("HACKAI_SERVER_URL")
-        .unwrap_or_else(|_| "https://hackai.crabby605.hackclub.app".into());
+    let (server_url, token) = api::resolve_credentials(&r)?;
     process_queue(&r, &token, &server_url)
 }
