@@ -101,9 +101,9 @@ if [ "$WEB_ONLY" = false ]; then
   cp "target/$TARGET/release/hackai-migrate" "$DEPLOY_STAGE/"
 fi
 if [ "$API_ONLY" = false ]; then
-  mkdir -p "$DEPLOY_STAGE/web/.next"
+  mkdir -p "$DEPLOY_STAGE/web/$WEB_BUILD_DIR"
   cp -R "web/$WEB_BUILD_DIR/standalone/." "$DEPLOY_STAGE/web/"
-  cp -R "web/$WEB_BUILD_DIR/static" "$DEPLOY_STAGE/web/.next/"
+  cp -R "web/$WEB_BUILD_DIR/static" "$DEPLOY_STAGE/web/$WEB_BUILD_DIR/"
   if [ -d web/public ]; then cp -R web/public "$DEPLOY_STAGE/web/"; fi
 fi
 
@@ -145,14 +145,15 @@ if ! systemctl restart hackai-server; then
   systemctl restart hackai-server || true
   exit 1
 fi
-sleep 3
-if ! curl -fsS http://127.0.0.1:3000/healthz >/dev/null; then
+if ! curl --connect-timeout 2 --max-time 5 --retry 20 --retry-connrefused --retry-delay 1 --retry-max-time 30 -fsS http://127.0.0.1:3000/healthz >/dev/null; then
+  echo "API did not become ready after restart; restoring the previous binary." >&2
   mv /root/hackai/bin/hackai-server.previous /root/hackai/bin/hackai-server
   systemctl restart hackai-server
   exit 1
 fi
 health=$(curl --max-time 10 --retry 5 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:3000/api/v1/health) || health=""
-if [[ "$health" != '{"status":"operational",'* ]]; then
+if [[ "$health" != *\"status\":\"operational\"* ]]; then
+  echo "API health endpoint did not report operational status; restoring the previous binary." >&2
   mv /root/hackai/bin/hackai-server.previous /root/hackai/bin/hackai-server
   systemctl restart hackai-server
   exit 1

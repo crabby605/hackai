@@ -153,7 +153,7 @@ export default async function DashboardPage() {
         <dl className="signal-list">
           <div><dt>Human activity</dt><dd>{formatDuration(humanSeconds)}</dd></div>
           <div><dt>Agent activity</dt><dd>{formatDuration(agentSeconds)}</dd></div>
-          <div><dt>Prompts</dt><dd>{snapshot?.prompt_count?.toLocaleString() ?? "—"}</dd></div>
+          <div><dt title="Prompt submissions captured by harness hooks">Prompts captured</dt><dd>{snapshot?.prompt_count?.toLocaleString() ?? "—"}</dd></div>
           <div><dt>Model tokens</dt><dd>{hasTokenTotal ? formatTokens(inputTokens + outputTokens) : "—"}</dd></div>
           {hasTokenTotal && <div><dt title="Reported session totals from Codex, Claude Code, Gemini CLI, and OpenCode SQLite; unsupported formats are omitted">Input / output tokens</dt><dd>{formatTokens(inputTokens)} / {formatTokens(outputTokens)}</dd></div>}
           <div><dt>Subagent calls</dt><dd>{snapshot?.subagent_calls?.toLocaleString() ?? "—"}</dd></div>

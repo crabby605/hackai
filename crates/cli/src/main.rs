@@ -60,12 +60,15 @@ enum Command {
     Track {
         #[arg(default_value = ".")]
         repo: PathBuf,
-        /// Skip interactive prompts, track locally only
+        /// Track locally without dashboard uploads
         #[arg(long)]
         local_only: bool,
         /// Also sync to dashboard (requires auth)
         #[arg(long, conflicts_with = "local_only")]
         dashboard: bool,
+        /// Include previous harness sessions when first enabling tracking
+        #[arg(long)]
+        import_history: bool,
     },
     /// Stop tracking a repository (interactive: asks about dashboard deletion)
     Untrack {
@@ -337,10 +340,6 @@ enum HarnessCommand {
 
 // --- Command implementations ---
 
-fn cmd_track(repo: &Path, local_only: bool, dashboard: bool) -> io::Result<()> {
-    crate::commands::track::cmd_track(repo, local_only, dashboard)
-}
-
 fn cmd_untrack(repo: &Path, local_only: bool, dashboard: bool) -> io::Result<()> {
     crate::commands::track::cmd_untrack(repo, local_only, dashboard)
 }
@@ -572,7 +571,8 @@ fn run() -> io::Result<std::process::ExitCode> {
             repo,
             local_only,
             dashboard,
-        } => cmd_track(&repo, local_only, dashboard)?,
+            import_history,
+        } => crate::commands::track::cmd_track(&repo, local_only, dashboard, import_history)?,
         Command::Untrack {
             repo,
             local_only,

@@ -6,7 +6,12 @@ use std::{
     path::Path,
 };
 
-pub fn cmd_track(repo: &Path, local_only: bool, dashboard: bool) -> io::Result<()> {
+pub fn cmd_track(
+    repo: &Path,
+    local_only: bool,
+    dashboard: bool,
+    import_history: bool,
+) -> io::Result<()> {
     let r = state::root(repo)?;
     let s = state::state_dir(&r);
     let first_setup = !state::is_tracked(&r);
@@ -26,6 +31,16 @@ pub fn cmd_track(repo: &Path, local_only: bool, dashboard: bool) -> io::Result<(
         true
     };
 
+    let parse_history = import_history
+        || (first_setup
+            && io::stdin().is_terminal()
+            && io::stderr().is_terminal()
+            && Confirm::new()
+                .with_prompt("Parse previous harness sessions in this repository?")
+                .default(false)
+                .interact()
+                .map_err(io::Error::other)?);
+
     // Finish adapter setup before persisting a new tracking enrollment.
     harness::install_adapters(&r)?;
     if let Err(error) = state::exclude_local_config(&r) {
@@ -34,6 +49,12 @@ pub fn cmd_track(repo: &Path, local_only: bool, dashboard: bool) -> io::Result<(
     println!("Installed project-local harness hooks and MCP adapters.");
     println!("Codex may ask you to trust this project before running its hooks.");
     fs::create_dir_all(&s)?;
+    if first_setup && !parse_history {
+        fs::write(
+            s.join("history-cutoff-ms"),
+            state::clock_millis()?.to_string(),
+        )?;
+    }
     fs::write(s.join("tracked"), b"v1\n")?;
     state::write_server_upload_consent(&r, include_dashboard)?;
     state::audit(&r, "track")?;
@@ -47,7 +68,10 @@ pub fn cmd_track(repo: &Path, local_only: bool, dashboard: bool) -> io::Result<(
             eprintln!("Annotation setup deferred: {error}");
         }
     }
-    if first_setup && let Err(error) = crate::commands::collect::cmd_collect(&r) {
+    if first_setup
+        && parse_history
+        && let Err(error) = crate::commands::collect::cmd_collect(&r)
+    {
         eprintln!("Initial collection deferred: {error}");
     }
 

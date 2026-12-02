@@ -900,19 +900,29 @@ fn pause_db(root: &Path) -> std::path::PathBuf {
 }
 
 pub fn pause_windows(root: &Path) -> io::Result<Vec<(i64, i64)>> {
+    let mut windows = match std::fs::read_to_string(state_dir(root).join("history-cutoff-ms")) {
+        Ok(cutoff) => vec![(
+            i64::MIN,
+            cutoff.trim().parse::<i64>().map_err(io::Error::other)?,
+        )],
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error),
+    };
     let path = pause_db(root);
     if !path.exists() {
-        return Ok(Vec::new());
+        return Ok(windows);
     }
     let db = rusqlite::Connection::open(path).map_err(io::Error::other)?;
     let mut query = db
         .prepare("SELECT start_ms, end_ms FROM pauses")
         .map_err(io::Error::other)?;
-    query
+    let pauses = query
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
         .map_err(io::Error::other)?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(io::Error::other)
+        .map_err(io::Error::other)?;
+    windows.extend(pauses);
+    Ok(windows)
 }
 
 pub fn within_pause(windows: &[(i64, i64)], timestamp: i64) -> bool {

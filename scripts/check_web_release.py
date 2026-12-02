@@ -3,6 +3,7 @@
 
 from argparse import ArgumentParser
 from html.parser import HTMLParser
+from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import urlopen
 
@@ -56,6 +57,8 @@ def main():
     args = parser.parse_args()
     try:
         check_release(args.origin, args.page)
+    except HTTPError as error:
+        parser.exit(1, f"Web release check failed: {error.url} returned HTTP {error.code}\n")
     except (OSError, ValueError) as error:
         parser.exit(1, f"Web release check failed: {error}\n")
 
