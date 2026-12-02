@@ -43,7 +43,7 @@ All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), s
 |--------|------|------|-------------|
 | GET | `/api/v1/dashboard/stats` | Session | Last-24h stats, mean PESDO when available; habit labels are null until synced |
 | GET | `/api/v1/dashboard/insights` | Session | Insights (harness, language, active day, PESDO) |
-| GET | `/api/v1/dashboard/snapshot` | Session | All-time tracked totals, prompt count, writing/reading/waiting seconds, tokens, subagent calls, and feedback |
+| GET | `/api/v1/dashboard/snapshot` | Session | All-time tracked totals, hook-captured prompt count, writing/reading/waiting seconds, tokens, subagent calls, and feedback |
 | GET | `/api/v1/coach` | Session | Privacy-safe coaching patterns from opt-in derived evidence; never returns prompt text |
 | GET | `/api/v1/risk-findings` | Session | Always-on review-only findings from synced episodes, prompts and commits; optional granular bundles add preview findings only |
 | GET | `/api/v1/rollups` | Session | Daily rollups for user |

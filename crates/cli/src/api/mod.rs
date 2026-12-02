@@ -28,6 +28,8 @@ pub struct SyncPayload {
     pub batch_id: Option<String>,
     #[serde(default)]
     pub snapshot_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credited_seconds_total: Option<u64>,
     /// SHA-256 of the locally installed, agent-readable annotation policy.
     pub annotation_policy_sha256: String,
     /// SHA-256 of the running HackAI release, verified against the server's
@@ -319,6 +321,7 @@ pub fn build_sync_payload(
         SyncPayload {
             batch_id: Some(uuid::Uuid::new_v4().to_string()),
             snapshot_at_ms: Some(snapshot_at_ms),
+            credited_seconds_total: Some(0),
             annotation_policy_sha256: annotation_policy_sha256(repo_root)?,
             cli_release_sha256: cli_release_sha256()?,
             adapter_sha256: adapter_sha256(repo_root),
@@ -480,6 +483,9 @@ fn read_prompt_metrics(repo_root: &Path) -> Vec<Value> {
         let Some(recorded_at_ms) = record.get("occurred_at_unix_ms").and_then(Value::as_u64) else {
             continue;
         };
+        if recorded_at_ms > 253_402_300_799_999 {
+            continue;
+        }
         let Some(signals) = record.get("signals").filter(|signals| signals.is_object()) else {
             continue;
         };
