@@ -1,6 +1,6 @@
 //! Offline terminal dashboard for the locally-derived HackAI data.
 
-use crate::{api, processor, read_stored_token, state};
+use crate::{api, processor, state};
 use crossterm::{
     event::{self, Event, KeyCode},
     execute,
@@ -88,24 +88,22 @@ struct ServerData {
 
 impl DashboardData {
     fn load(root: &Path, online: bool) -> io::Result<Self> {
-        // Prefer a project-local config for silent dashboard sync. Only the
-        // explicit --online mode is allowed to touch macOS Keychain.
-        let token = api::read_local_config(root)
-            .ok()
-            .and_then(|config| config.api_key)
-            .or_else(|| online.then(|| read_stored_token(root)).flatten());
-        let authenticated = token.is_some();
-        let server = token
-            .as_deref()
-            .map(fetch_server_data)
-            .unwrap_or_else(|| ServerData {
-                status: if online {
-                    "not authenticated".to_owned()
-                } else {
-                    "local data".to_owned()
+        let credentials = api::resolve_credentials(root);
+        let authenticated = credentials.is_ok();
+        let server = if online {
+            match credentials {
+                Ok((url, token)) => fetch_server_data(&url, &token),
+                Err(error) => ServerData {
+                    status: error.to_string(),
+                    ..ServerData::default()
                 },
+            }
+        } else {
+            ServerData {
+                status: "local data".to_owned(),
                 ..ServerData::default()
-            });
+            }
+        };
         Ok(Self {
             project: root
                 .file_name()
@@ -155,12 +153,10 @@ impl DashboardData {
     }
 }
 
-fn fetch_server_data(token: &str) -> ServerData {
-    let server_url = std::env::var("HACKAI_SERVER_URL")
-        .unwrap_or_else(|_| "https://hackai.crabby605.hackclub.app".to_owned());
-    let stats = api::api_request(&server_url, token, "GET", "/api/v1/dashboard/stats", None);
-    let projects = api::api_request(&server_url, token, "GET", "/api/v1/projects", None);
-    let sessions = api::api_request(&server_url, token, "GET", "/api/v1/episodes", None);
+fn fetch_server_data(server_url: &str, token: &str) -> ServerData {
+    let stats = api::api_request(server_url, token, "GET", "/api/v1/dashboard/stats", None);
+    let projects = api::api_request(server_url, token, "GET", "/api/v1/projects", None);
+    let sessions = api::api_request(server_url, token, "GET", "/api/v1/episodes", None);
     match (stats, projects, sessions) {
         (Ok(stats), Ok(projects), Ok(sessions)) => ServerData {
             status: "synced with dashboard".to_owned(),
@@ -198,18 +194,12 @@ fn render(frame: &mut ratatui::Frame, data: &DashboardData, selected: usize, det
     } else {
         "local only · run hackai login"
     };
-    let title = Line::from(vec![
-        Span::styled(
-            " HACKAI ",
-            Style::default()
-                .bg(Color::Magenta)
-                .fg(Color::Black)
-                .add_modifier(Modifier::BOLD),
-        ),
+    let banner = Line::from(vec![
+        Span::styled("HackAI", Style::default().add_modifier(Modifier::BOLD)),
         Span::raw(format!("  {}  ·  {sync}", data.project)),
     ]);
     frame.render_widget(
-        Paragraph::new(title).block(Block::default().borders(Borders::ALL)),
+        Paragraph::new(banner).block(Block::default().borders(Borders::ALL)),
         outer[0],
     );
 
@@ -248,9 +238,9 @@ fn render(frame: &mut ratatui::Frame, data: &DashboardData, selected: usize, det
         .or(data.server.average_pesdo)
         .map_or_else(
             || "—".to_owned(),
-            |score| format!("{score}/1000 · {}", pesdo_band(score)),
+            |score| format!("{:.1}%", f64::from(score) / 10.0),
         );
-    stat_card(frame, stats[3], "PESDO signal", &pesdo, Color::Magenta);
+    stat_card(frame, stats[3], "Hacker Score", &pesdo, Color::Magenta);
 
     let content = if details_open {
         Layout::default()
@@ -285,7 +275,10 @@ fn render(frame: &mut ratatui::Frame, data: &DashboardData, selected: usize, det
                 Cell::from(episode.dialogue_turn_count.to_string()),
                 Cell::from(format_duration(episode.human_active_millis / 1_000)),
                 Cell::from(format_duration(episode.attended_agent_millis / 1_000)),
-                Cell::from(format!("{}/1000", episode.pesdo_score_permille)),
+                Cell::from(format!(
+                    "{:.1}%",
+                    f64::from(episode.pesdo_score_permille) / 10.0
+                )),
                 Cell::from(outcome),
             ])
             .style(if index == selected {
@@ -294,7 +287,7 @@ fn render(frame: &mut ratatui::Frame, data: &DashboardData, selected: usize, det
                 Style::default()
             })
         });
-    let header = Row::new(["Started", "Turns", "Human", "Agent", "PESDO", "Outcome"]).style(
+    let header = Row::new(["Started", "Turns", "Human", "Agent", "Score", "Outcome"]).style(
         Style::default()
             .fg(Color::Magenta)
             .add_modifier(Modifier::BOLD),
@@ -361,9 +354,9 @@ fn render_session_detail(
         .collect::<Vec<_>>();
     let mut lines = vec![
         Line::from(vec![
-            Span::styled("PESDO ", Style::default().fg(Color::DarkGray)),
+            Span::styled("Hacker Score ", Style::default().fg(Color::DarkGray)),
             Span::styled(
-                format!("{}/1000", episode.pesdo_score_permille),
+                format!("{:.1}%", f64::from(episode.pesdo_score_permille) / 10.0),
                 Style::default()
                     .fg(Color::Magenta)
                     .add_modifier(Modifier::BOLD),
@@ -445,18 +438,6 @@ fn format_duration(seconds: u64) -> String {
         format!("{hours}h {minutes}m")
     } else {
         format!("{minutes}m")
-    }
-}
-
-/// PESDO is an evidence signal, not a percent grade. The bands make that
-/// explicit while retaining the exact, replayable permille value.
-fn pesdo_band(score: i32) -> &'static str {
-    match score {
-        ..=349 => "limited evidence",
-        350..=549 => "developing",
-        550..=749 => "strong",
-        750..=899 => "very strong",
-        _ => "exceptional",
     }
 }
 

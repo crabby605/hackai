@@ -8,7 +8,7 @@ This file tells AI agents how to work in this codebase.
 
 **Rust API** (`crates/server/`) — Axum + SQLx + PostgreSQL
 - Port 3000, binary `hackai-server`
-- All SQL is parameterized (`$1`, `$2`...) — no string interpolation
+- SQL uses parameterized `sqlx::query` calls (`$1`, `$2`...) — no user-input interpolation
 - Cookie-based auth: `hackai_session` (HttpOnly, Secure, SameSite=Lax)
 
 **Next.js Web** (`web/`) — React 19 + Tailwind v4
@@ -18,7 +18,7 @@ This file tells AI agents how to work in this codebase.
 
 **Database** — PostgreSQL
 - Migrations in `crates/server/migrations/`
-- `sqlx` compile-time checked queries
+- SQLx runtime-checked queries; user input is bound as parameters
 
 ---
 
@@ -27,7 +27,7 @@ This file tells AI agents how to work in this codebase.
 ### Rust
 - `#[forbid(unsafe_code)]` at crate root
 - `clippy` with `-D warnings` — `unwrap()`, `expect()`, `panic!` denied
-- `sqlx::query!()` macros for type-safe SQL
+- SQLx queries are runtime-checked; bind all external values as parameters
 - All user input bound as parameters, never interpolated
 - Error types implement `IntoResponse` for Axum
 
@@ -65,14 +65,14 @@ This file tells AI agents how to work in this codebase.
 **Local dev:**
 ```bash
 # Terminal 1: Rust API
-DATABASE_URL=postgres://hackai:hackai@localhost:5432/hackai cargo run -p hackai-server
+DATABASE_URL=postgres://hackai:hackai@localhost:5432/hackai FRONTEND_URL=http://localhost:3001 HACKAI_PUBLIC_URL=http://localhost:3001 cargo run -p hackai-server --bin hackai-server
 
 # Terminal 2: Next.js
-cd web && NEXT_PUBLIC_API_URL=http://localhost:3000 npm run dev -p 3001
+cd web && INTERNAL_API_URL=http://127.0.0.1:3000 bun run dev
 ```
 
 **Production:**
-- Caddy on :443 → auto-HTTPS → proxies to :3000 (API) and :3001 (Web)
+- The Hack Club domain edge terminates HTTPS; Caddy proxies the app host to :3000 (API) and :3001 (Web)
 - Systemd services: `hackai-server`, `hackai-web`
 - Env vars in `/home/crabby605/hackai/config/env.production`
 
@@ -121,8 +121,8 @@ cd web && NEXT_PUBLIC_API_URL=http://localhost:3000 npm run dev -p 3001
 - **No secrets in code** — all via env vars
 - **Parameterized SQL only** — no `format!()` in queries
 - **HttpOnly cookies** — no JS access to session
-- **CORS restricted** — `localhost:3001` only in dev, domain in prod
-- **Rate limits** — Axum `ConcurrencyLimitLayer`, `TimeoutLayer`
+- **CORS restricted** — `localhost:3001` in development and the configured `FRONTEND_URL`
+- **Request bounds** — 10-second timeout and 5 MiB body limit; no global auth/sync rate limiter
 - **Input validation** — all user input validated before DB
 
 ---
@@ -135,4 +135,4 @@ cd web && NEXT_PUBLIC_API_URL=http://localhost:3000 npm run dev -p 3001
 - ❌ Add `unsafe` blocks
 - ❌ Add dependencies without license check (`cargo deny check licenses`)
 - ❌ Skip `cargo test` before committing
-- ❌ Hardcode URLs — use `NEXT_PUBLIC_API_URL` / `FRONTEND_URL`
+- ❌ Hardcode URLs — use `INTERNAL_API_URL`, `FRONTEND_URL`, or `HACKAI_PUBLIC_URL`

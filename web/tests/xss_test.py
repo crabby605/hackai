@@ -98,7 +98,7 @@ def inject(api, payload):
         "machine_hash": payload,
         "operating_system": payload,
     }]
-    st, body, _ = http("POST", f"{api}/api/v1/wakatime/heartbeats.bulk", batch)
+    st, body, _ = http("POST", f"{api}/api/hackatime/v1/users/current/heartbeats.bulk", batch)
     results["heartbeats.bulk"] = (st, body)
 
     return results

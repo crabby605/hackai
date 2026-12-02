@@ -21,11 +21,62 @@ pub fn root(input: &Path) -> io::Result<PathBuf> {
     };
     Ok(start
         .ancestors()
-        .find(|p| p.join(".git").exists())
+        .find(|p| p.join(".git").exists() || is_tracked(p))
         .map(Path::to_path_buf)
         // Non-Git directories are first-class projects too. Git contributes
         // optional evidence and submission-gate data when it is available.
         .unwrap_or(start))
+}
+
+/// Keep the project-local credential file out of Git without editing a
+/// project's shared `.gitignore`.
+pub fn exclude_local_config(root: &Path) -> io::Result<()> {
+    let tracked = Command::new("git")
+        .args(["ls-files", "--error-unmatch", "--", ".hackai.cfg"])
+        .current_dir(root)
+        .output()?;
+    if tracked.status.success() {
+        eprintln!(
+            ".hackai.cfg is already tracked by Git; remove it from the index and rotate the exposed API key."
+        );
+        return Ok(());
+    }
+    let output = Command::new("git")
+        .args(["rev-parse", "--git-path", "info/exclude"])
+        .current_dir(root)
+        .output()?;
+    if !output.status.success() {
+        return Ok(());
+    }
+    let git_path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if git_path.is_empty() {
+        return Ok(());
+    }
+    let path = PathBuf::from(&git_path);
+    let path = if path.is_absolute() {
+        path
+    } else {
+        root.join(path)
+    };
+    let existing = match fs::read_to_string(&path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error),
+    };
+    if existing.lines().any(|line| line.trim() == ".hackai.cfg") {
+        return Ok(());
+    }
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    if !existing.is_empty() && !existing.ends_with('\n') {
+        writeln!(file)?;
+    }
+    writeln!(
+        file,
+        "# Keep HackAI's project-local API key private\n.hackai.cfg"
+    )
 }
 
 pub fn state_dir(root: &Path) -> PathBuf {
@@ -48,6 +99,49 @@ pub fn state_dir(root: &Path) -> PathBuf {
     }
 }
 
+/// Replace a completed temporary file. Unix rename replaces an existing
+/// destination atomically; Windows requires moving the old destination aside
+/// first, with rollback if installing the new file fails.
+pub fn replace_file(temporary: &Path, destination: &Path) -> io::Result<()> {
+    #[cfg(not(windows))]
+    {
+        fs::rename(temporary, destination)
+    }
+    #[cfg(windows)]
+    {
+        match fs::rename(temporary, destination) {
+            Ok(()) => Ok(()),
+            Err(rename_error) if destination.exists() => {
+                let backup = temporary.with_extension("backup");
+                fs::rename(destination, &backup).map_err(|backup_error| {
+                    io::Error::other(format!(
+                        "could not replace {}: {rename_error}; could not stage previous file: {backup_error}",
+                        destination.display()
+                    ))
+                })?;
+                match fs::rename(temporary, destination) {
+                    Ok(()) => {
+                        let _ = fs::remove_file(backup);
+                        Ok(())
+                    }
+                    Err(install_error) => match fs::rename(&backup, destination) {
+                        Ok(()) => Err(install_error),
+                        Err(rollback_error) => Err(io::Error::other(format!(
+                            "could not install {}: {install_error}; could not restore previous file: {rollback_error}",
+                            destination.display()
+                        ))),
+                    },
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+pub fn is_tracked(root: &Path) -> bool {
+    state_dir(root).join("tracked").is_file()
+}
+
 const UPLOAD_CONSENT_FILE: &str = "server-upload-consent";
 const UPLOAD_AUTHORIZED_FILE: &str = "server-upload-authorized";
 
@@ -64,10 +158,6 @@ pub fn write_server_upload_consent(root: &Path, consented: bool) -> io::Result<(
         directory.join(UPLOAD_CONSENT_FILE),
         if consented { "yes\n" } else { "no\n" },
     )
-}
-
-pub fn server_upload_authorized(root: &Path) -> bool {
-    state_dir(root).join(UPLOAD_AUTHORIZED_FILE).exists()
 }
 
 pub fn mark_server_upload_authorized(root: &Path) -> io::Result<()> {
@@ -149,12 +239,23 @@ pub fn write_checkpoint_state(root: &Path, state: &CheckpointState) -> io::Resul
     )
 }
 
-/// Cursor tracking for append-only event logs (prompt-events.jsonl, harness-events.jsonl).
+/// Cursor tracking for append-only local logs. Each cursor advances only after
+/// the server acknowledges the corresponding sync snapshot.
 /// Stored as byte offset to handle partial line writes correctly.
 #[derive(Debug, Deserialize, Serialize, Default)]
 pub struct EventLogCursors {
-    pub prompt_events_offset: u64,
-    pub harness_events_offset: u64,
+    #[serde(default)]
+    pub prompt: EventLogPosition,
+    #[serde(default)]
+    pub harness: EventLogPosition,
+    #[serde(default)]
+    pub feedback: EventLogPosition,
+}
+
+#[derive(Debug, Deserialize, Serialize, Default)]
+pub struct EventLogPosition {
+    offset: usize,
+    anchor: String,
 }
 
 fn event_log_cursors_path(root: &Path) -> PathBuf {
@@ -173,66 +274,58 @@ pub fn read_event_log_cursors(root: &Path) -> io::Result<EventLogCursors> {
 pub fn write_event_log_cursors(root: &Path, cursors: &EventLogCursors) -> io::Result<()> {
     let directory = state_dir(root);
     fs::create_dir_all(&directory)?;
-    fs::write(
-        directory.join("event-log-cursors.json"),
-        serde_json::to_vec(cursors).map_err(io::Error::other)?,
-    )
+    let bytes = serde_json::to_vec(cursors).map_err(io::Error::other)?;
+    let temporary = directory.join(format!("event-log-cursors.{}.tmp", Uuid::new_v4()));
+    let destination = event_log_cursors_path(root);
+    let result = fs::write(&temporary, bytes).and_then(|()| replace_file(&temporary, &destination));
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
 }
 
-/// Read new events from an event log file since the given byte offset.
-/// Returns (events, new_offset).
+/// Only acknowledge newline-terminated records. If the acknowledged boundary
+/// changed during truncation or rotation, restart from the beginning.
 pub fn read_event_log_since(
     repo_root: &Path,
     name: &str,
-    offset: u64,
-) -> io::Result<(Vec<Value>, u64)> {
-    let path = state_dir(repo_root).join(name);
-    let content = match fs::read(&path) {
+    cursor: &EventLogPosition,
+) -> io::Result<(Vec<Value>, EventLogPosition)> {
+    let content = match fs::read(state_dir(repo_root).join(name)) {
         Ok(content) => content,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((Vec::new(), offset)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok((Vec::new(), EventLogPosition::default()));
+        }
         Err(error) => return Err(error),
     };
-    if offset >= content.len() as u64 {
-        return Ok((Vec::new(), content.len() as u64));
-    }
-    // Find the first complete line at or after the offset
-    let start = offset as usize;
-    let slice = &content[start..];
-    // If we're in the middle of a line, skip to the next newline
-    let (events_slice, _new_offset) = if start > 0 && content[start - 1] != b'\n' {
-        // Find next newline
-        if let Some(pos) = slice.iter().position(|&b| b == b'\n') {
-            (&slice[pos + 1..], offset + pos as u64 + 1)
-        } else {
-            // No complete lines after offset
-            (&content[content.len()..], content.len() as u64)
-        }
-    } else {
-        (slice, offset)
+    let anchor = |offset: usize| {
+        format!(
+            "{:x}",
+            Sha256::digest(&content[offset.saturating_sub(256)..offset])
+        )
     };
-    let events = parse_event_log(std::str::from_utf8(events_slice).unwrap_or(""))?;
-    Ok((events, content.len() as u64))
-}
-
-fn parse_event_log(content: &str) -> io::Result<Vec<Value>> {
-    let lines: Vec<_> = content.lines().collect();
-    let mut events = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        match serde_json::from_str(line) {
-            Ok(event) => events.push(event),
-            Err(_) if index + 1 == lines.len() && !content.ends_with('\n') => {}
-            Err(error) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("invalid hook event on line {}: {error}", index + 1),
-                ));
-            }
-        }
-    }
-    Ok(events)
+    let start = if cursor.offset <= content.len() && cursor.anchor == anchor(cursor.offset) {
+        cursor.offset
+    } else {
+        0
+    };
+    let end = content[start..]
+        .iter()
+        .rposition(|&byte| byte == b'\n')
+        .map_or(start, |position| start + position + 1);
+    let lines = std::str::from_utf8(&content[start..end]).map_err(io::Error::other)?;
+    let events = lines
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).map_err(io::Error::other))
+        .collect::<io::Result<Vec<_>>>()?;
+    Ok((
+        events,
+        EventLogPosition {
+            offset: end,
+            anchor: anchor(end),
+        },
+    ))
 }
 
 /// Store a short agent-authored coaching note requested by the user. Unlike
@@ -270,21 +363,6 @@ pub fn write_user_feedback(root: &Path, feedback: &str) -> io::Result<()> {
     Ok(())
 }
 
-pub fn read_user_feedback(root: &Path) -> Vec<serde_json::Value> {
-    let path = state_dir(root).join("user-feedback.jsonl");
-    fs::read_to_string(path)
-        .ok()
-        .into_iter()
-        .flat_map(|content| {
-            content
-                .lines()
-                .filter_map(|line| serde_json::from_str(line).ok())
-                .take(100)
-                .collect::<Vec<_>>()
-        })
-        .collect()
-}
-
 fn now_millis() -> io::Result<i64> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -302,11 +380,13 @@ pub struct OfflineQueueItem {
     pub attempts: u32,
     #[serde(default)]
     pub next_attempt_at: u64,
+    #[serde(default)]
+    pub destination: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
-struct SignedQueue {
-    items: Vec<OfflineQueueItem>,
+struct SignedQueue<T> {
+    items: T,
     mac: String,
 }
 
@@ -321,13 +401,14 @@ pub fn read_queue(root: &Path) -> io::Result<Vec<OfflineQueueItem>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
-    let queue: SignedQueue = serde_json::from_str(&content).map_err(|error| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("sync queue is corrupt or uses the legacy unsigned format: {error}"),
-        )
-    })?;
-    let payload = serde_json::to_vec(&queue.items).map_err(io::Error::other)?;
+    let queue: SignedQueue<&serde_json::value::RawValue> =
+        serde_json::from_str(&content).map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("sync queue is corrupt or uses the legacy unsigned format: {error}"),
+            )
+        })?;
+    let payload = compact_queue_json(queue.items.get());
     let expected = queue_mac(&queue_key(root)?, &payload);
     if !constant_time_eq(queue.mac.as_bytes(), expected.as_bytes()) {
         return Err(io::Error::new(
@@ -335,10 +416,10 @@ pub fn read_queue(root: &Path) -> io::Result<Vec<OfflineQueueItem>> {
             "sync queue integrity check failed",
         ));
     }
-    Ok(queue.items)
+    serde_json::from_str(queue.items.get()).map_err(io::Error::other)
 }
 
-pub fn write_queue(root: &Path, queue: &[OfflineQueueItem]) -> io::Result<()> {
+fn write_queue(root: &Path, queue: &[OfflineQueueItem]) -> io::Result<()> {
     let directory = state_dir(root);
     fs::create_dir_all(&directory)?;
     let payload = serde_json::to_vec(queue).map_err(io::Error::other)?;
@@ -346,9 +427,117 @@ pub fn write_queue(root: &Path, queue: &[OfflineQueueItem]) -> io::Result<()> {
         items: queue.to_vec(),
         mac: queue_mac(&queue_key(root)?, &payload),
     };
-    fs::write(
-        directory.join("sync_queue.json"),
-        serde_json::to_vec_pretty(&signed).map_err(io::Error::other)?,
+    let bytes = serde_json::to_vec_pretty(&signed).map_err(io::Error::other)?;
+    let temporary = directory.join(format!("sync_queue.{}.tmp", Uuid::new_v4()));
+    let destination = queue_path(root);
+    let result = fs::write(&temporary, bytes).and_then(|()| replace_file(&temporary, &destination));
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
+}
+
+pub fn acquire_sync_lock(root: &Path) -> io::Result<fs::File> {
+    let directory = state_dir(root);
+    fs::create_dir_all(&directory)?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(directory.join("sync.lock"))?;
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(fs::TryLockError::WouldBlock) => Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "another sync is already running for this project",
+        )),
+        Err(fs::TryLockError::Error(error)) => Err(error),
+    }
+}
+
+fn with_queue_lock<T>(root: &Path, action: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    let directory = state_dir(root);
+    fs::create_dir_all(&directory)?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(directory.join("sync_queue.lock"))?;
+    lock.lock()?;
+    let result = action();
+    drop(lock);
+    result
+}
+
+pub fn clear_queue(root: &Path) -> io::Result<()> {
+    with_queue_lock(root, || write_queue(root, &[]))
+}
+
+pub enum QueueResult {
+    Uploaded,
+    Retry { attempts: u32, next_attempt_at: u64 },
+}
+
+fn reconcile_queue(
+    queue: &mut Vec<OfflineQueueItem>,
+    results: &std::collections::HashMap<String, QueueResult>,
+) {
+    queue.retain_mut(|item| match results.get(&item.id) {
+        Some(QueueResult::Uploaded) => false,
+        Some(QueueResult::Retry {
+            attempts,
+            next_attempt_at,
+        }) => {
+            item.attempts = item.attempts.max(*attempts);
+            item.next_attempt_at = item.next_attempt_at.max(*next_attempt_at);
+            true
+        }
+        None => true,
+    });
+}
+
+pub fn apply_queue_results(
+    root: &Path,
+    results: &std::collections::HashMap<String, QueueResult>,
+) -> io::Result<Vec<OfflineQueueItem>> {
+    with_queue_lock(root, || {
+        let mut queue = read_queue(root)?;
+        if !results.is_empty() && !queue.is_empty() {
+            reconcile_queue(&mut queue, results);
+            write_queue(root, &queue)?;
+        }
+        Ok(queue)
+    })
+}
+
+fn compact_queue_json(json: &str) -> Vec<u8> {
+    let mut inside_string = false;
+    let mut escaped = false;
+    json.bytes()
+        .filter(|&byte| {
+            if inside_string {
+                if escaped {
+                    escaped = false;
+                } else if byte == b'\\' {
+                    escaped = true;
+                } else if byte == b'"' {
+                    inside_string = false;
+                }
+                true
+            } else {
+                inside_string = byte == b'"';
+                !byte.is_ascii_whitespace()
+            }
+        })
+        .collect()
+}
+
+pub fn queue_destination(server: &str, token: &str) -> String {
+    format!(
+        "{:x}",
+        Sha256::digest(format!("{server}\n{token}").as_bytes())
     )
 }
 
@@ -402,14 +591,14 @@ pub fn enqueue_sync(
     root: &Path,
     repo_root: &Path,
     payload: crate::api::SyncPayload,
+    destination: Option<String>,
 ) -> io::Result<()> {
-    let mut queue = read_queue(root)?;
     let project_name = repo_root
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("unknown")
         .to_string();
-    queue.push(OfflineQueueItem {
+    let item = OfflineQueueItem {
         id: uuid::Uuid::new_v4().to_string(),
         repo_root: repo_root.display().to_string(),
         project_name,
@@ -420,8 +609,32 @@ pub fn enqueue_sync(
             .as_secs(),
         attempts: 0,
         next_attempt_at: 0,
-    });
-    write_queue(root, &queue)
+        destination,
+    };
+    with_queue_lock(root, || {
+        let mut queue = read_queue(root)?;
+        queue.push(item);
+        write_queue(root, &queue)
+    })
+}
+
+/// Bind snapshots created before credentials were available to the account
+/// selected for this same project. They remain signed locally until then.
+pub fn bind_unbound_queue(root: &Path, destination: &str) -> io::Result<usize> {
+    with_queue_lock(root, || {
+        let mut queue = read_queue(root)?;
+        let mut bound = 0;
+        for item in &mut queue {
+            if item.destination.is_none() && Path::new(&item.repo_root) == root {
+                item.destination = Some(destination.to_owned());
+                bound += 1;
+            }
+        }
+        if bound > 0 {
+            write_queue(root, &queue)?;
+        }
+        Ok(bound)
+    })
 }
 
 pub fn audit(root: &Path, action: &str) -> io::Result<()> {
@@ -473,13 +686,10 @@ pub fn safe_terminal(input: &str) -> String {
 
 #[derive(Deserialize)]
 struct LocalAnnotationFile {
+    #[serde(alias = "window")]
     session_key: String,
     label: String,
     evidence: String,
-    #[serde(default)]
-    applied: bool,
-    #[serde(default)]
-    discount_permille: i32,
 }
 
 pub fn read_local_annotations(repo_root: &Path) -> Vec<serde_json::Value> {
@@ -496,27 +706,50 @@ pub fn read_local_annotations(repo_root: &Path) -> Vec<serde_json::Value> {
                 "session_key": a.session_key,
                 "label": a.label,
                 "evidence": a.evidence,
-                "applied": a.applied,
-                "discount_permille": a.discount_permille,
             })
         })
         .collect()
 }
 
-pub fn read_local_checkpoints(repo_root: &Path) -> Vec<serde_json::Value> {
-    let s = state_dir(repo_root);
-    let path = s.join("checkpoint-state.json");
-    let Ok(content) = fs::read_to_string(&path) else {
-        return Vec::new();
-    };
-    let Ok(state_val) = serde_json::from_str::<serde_json::Value>(&content) else {
-        return Vec::new();
-    };
-    let cursor = state_val
-        .get("cursor")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    vec![serde_json::json!({ "cursor": cursor })]
+pub fn read_token_usage(root: &Path) -> io::Result<Vec<hackai_schema::SessionTokenUsage>> {
+    match fs::read(state_dir(root).join("token-usage.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn save_token_usage(
+    root: &Path,
+    additions: Vec<hackai_schema::SessionTokenUsage>,
+) -> io::Result<()> {
+    if additions.is_empty() {
+        return Ok(());
+    }
+    let mut usage = read_token_usage(root)?
+        .into_iter()
+        .map(|sample| (sample.session_digest.clone(), sample))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for sample in additions {
+        usage
+            .entry(sample.session_digest.clone())
+            .and_modify(|current| {
+                current.input_tokens = current.input_tokens.max(sample.input_tokens);
+                current.output_tokens = current.output_tokens.max(sample.output_tokens);
+            })
+            .or_insert(sample);
+    }
+    let directory = state_dir(root);
+    fs::create_dir_all(&directory)?;
+    let temp = directory.join(format!("token-usage.{}.tmp", Uuid::new_v4()));
+    let bytes =
+        serde_json::to_vec(&usage.into_values().collect::<Vec<_>>()).map_err(io::Error::other)?;
+    let destination = directory.join("token-usage.json");
+    let result = fs::write(&temp, bytes).and_then(|()| replace_file(&temp, &destination));
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
 }
 
 pub fn read_local_episodes(repo_root: &Path) -> Vec<serde_json::Value> {
@@ -655,6 +888,74 @@ fn discover_files_named(
 /// Append derived normalized events to the repository-local SQLite store.
 /// Raw transcript records are deliberately rejected: callers may persist
 /// feature objects, never prompt text, code, or tool output.
+pub fn clock_millis() -> io::Result<i64> {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(io::Error::other)?;
+    i64::try_from(elapsed.as_millis()).map_err(io::Error::other)
+}
+
+fn pause_db(root: &Path) -> std::path::PathBuf {
+    state_dir(root).join("tracking-pauses.sqlite")
+}
+
+pub fn pause_windows(root: &Path) -> io::Result<Vec<(i64, i64)>> {
+    let path = pause_db(root);
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let db = rusqlite::Connection::open(path).map_err(io::Error::other)?;
+    let mut query = db
+        .prepare("SELECT start_ms, end_ms FROM pauses")
+        .map_err(io::Error::other)?;
+    query
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(io::Error::other)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(io::Error::other)
+}
+
+pub fn within_pause(windows: &[(i64, i64)], timestamp: i64) -> bool {
+    windows
+        .iter()
+        .any(|&(start, end)| start <= timestamp && timestamp < end)
+}
+
+pub fn tracking_paused(root: &Path) -> io::Result<bool> {
+    Ok(within_pause(&pause_windows(root)?, clock_millis()?))
+}
+
+pub fn set_tracking_pause(root: &Path, minutes: Option<u16>) -> io::Result<()> {
+    if !state_dir(root).join("tracked").is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "directory is not tracked",
+        ));
+    }
+    let now = clock_millis()?;
+    let mut db = rusqlite::Connection::open(pause_db(root)).map_err(io::Error::other)?;
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS pauses (start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL)",
+    )
+    .map_err(io::Error::other)?;
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(io::Error::other)?;
+    tx.execute(
+        "UPDATE pauses SET end_ms = ?1 WHERE start_ms <= ?1 AND end_ms > ?1",
+        [now],
+    )
+    .map_err(io::Error::other)?;
+    if let Some(minutes) = minutes {
+        tx.execute(
+            "INSERT INTO pauses VALUES (?1, ?2)",
+            [now, now + i64::from(minutes) * 60_000],
+        )
+        .map_err(io::Error::other)?;
+    }
+    tx.commit().map_err(io::Error::other)
+}
+
 pub fn append_normalized_events(root: &Path, events: &[serde_json::Value]) -> io::Result<usize> {
     let directory = state_dir(root);
     fs::create_dir_all(&directory)?;
@@ -684,6 +985,7 @@ pub fn append_normalized_events(root: &Path, events: &[serde_json::Value]) -> io
     let transaction = database
         .unchecked_transaction()
         .map_err(|error| io::Error::other(format!("begin event store transaction: {error}")))?;
+    let pauses = pause_windows(root)?;
     let mut inserted = 0_usize;
     for event in events {
         if contains_raw_transcript_field(event) {
@@ -722,11 +1024,18 @@ pub fn append_normalized_events(root: &Path, events: &[serde_json::Value]) -> io
                     "normalized event missing session",
                 )
             })?;
+        if within_pause(&pauses, occurred_at) {
+            continue;
+        }
         let payload = serde_json::to_string(event).map_err(io::Error::other)?;
         inserted += transaction
             .execute(
                 "INSERT INTO normalized_events (event_id, occurred_at_ms, source, session_id, payload_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(event_id) DO NOTHING",
+                 VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(event_id) DO UPDATE
+                 SET session_id = excluded.session_id, payload_json = excluded.payload_json
+                 WHERE normalized_events.source = 'OpenCode' AND excluded.source = 'OpenCode'
+                   AND normalized_events.occurred_at_ms = excluded.occurred_at_ms
+                   AND normalized_events.session_id <> excluded.session_id",
                 rusqlite::params![id, occurred_at, source, session, payload],
             )
             .map_err(|error| io::Error::other(format!("write event store: {error}")))?;
@@ -757,82 +1066,25 @@ pub fn remove_events_from_source(root: &Path, source: &str) -> io::Result<usize>
         .map_err(|error| io::Error::other(format!("remove harness events: {error}")))
 }
 
-/// Atomically replace all events from a harness.
-/// Parses all source files first; only commits if ALL succeed.
-/// `parser` takes a source file path and returns parsed events.
-pub fn replace_events_from_source<F>(
+/// Import a complete set of readable sources without clearing previously imported history.
+pub fn import_collected_events<F>(
     root: &Path,
-    source: &str,
     sources: &[&Path],
-    parser: F,
+    mut parser: F,
 ) -> io::Result<usize>
 where
-    F: Fn(&Path) -> io::Result<Vec<hackai_schema::NormalizedEvent<String, String>>>,
+    F: FnMut(&Path) -> io::Result<Vec<hackai_schema::NormalizedEvent<String, String>>>,
 {
-    // Phase 1: Parse all sources, collect events. No DB writes yet.
-    let mut all_events = Vec::new();
-    for src in sources {
-        let events = parser(src)?;
-        for event in events {
-            let values = serde_json::to_value(&event).map_err(io::Error::other)?;
-            all_events.push(values);
+    let mut records = Vec::new();
+    for source in sources {
+        for event in parser(source)? {
+            records.push(serde_json::to_value(event).map_err(io::Error::other)?);
         }
     }
-
-    // Phase 2: Atomic delete + insert in single transaction
-    let path = event_store_path(root);
-    if !path.exists() {
-        // First time - just insert
-        return append_normalized_events(root, &all_events);
+    if records.is_empty() {
+        return Ok(0);
     }
-    let database = rusqlite::Connection::open(path)
-        .map_err(|error| io::Error::other(format!("open event store: {error}")))?;
-    let transaction = database
-        .unchecked_transaction()
-        .map_err(|error| io::Error::other(format!("begin event store transaction: {error}")))?;
-
-    // Delete old events for this source
-    transaction
-        .execute(
-            "DELETE FROM normalized_events WHERE source = ?1",
-            rusqlite::params![source],
-        )
-        .map_err(|error| io::Error::other(format!("remove harness events: {error}")))?;
-
-    // Insert new events
-    let mut inserted = 0_usize;
-    for event in &all_events {
-        let id = event
-            .get("id")
-            .and_then(|value| value.as_str())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "normalized event missing id"))?;
-        let occurred_at = event
-            .get("occurred_at")
-            .and_then(|value| value.as_i64())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "normalized event missing time"))?;
-        let src = event
-            .get("source")
-            .and_then(|value| value.as_str())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "normalized event missing source"))?;
-        let session = event
-            .get("session")
-            .and_then(|value| value.as_str())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "normalized event missing session"))?;
-        let payload = serde_json::to_string(event).map_err(io::Error::other)?;
-        inserted += transaction
-            .execute(
-                "INSERT INTO normalized_events (event_id, occurred_at_ms, source, session_id, payload_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(event_id) DO NOTHING",
-                rusqlite::params![id, occurred_at, src, session, payload],
-            )
-            .map_err(|error| io::Error::other(format!("write event store: {error}")))?;
-    }
-
-    transaction
-        .commit()
-        .map_err(|error| io::Error::other(format!("commit event store: {error}")))?;
-
-    Ok(inserted)
+    append_normalized_events(root, &records)
 }
 
 fn contains_raw_transcript_field(value: &serde_json::Value) -> bool {
@@ -858,6 +1110,128 @@ mod tests {
             std::env::temp_dir().join(format!("hackai-state-{label}-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&directory).unwrap_or_else(|_| unreachable!());
         directory
+    }
+
+    #[test]
+    fn queue_results_preserve_new_entries_and_cannot_restore_removed_entries() -> std::io::Result<()>
+    {
+        let fixture = |id: &str, attempts: u32| {
+            serde_json::from_value::<super::OfflineQueueItem>(serde_json::json!({
+                "id": id, "repo_root": "/test", "project_name": "test", "created_at": 1,
+                "attempts": attempts, "next_attempt_at": 120,
+                "payload": {
+                    "annotations": [], "episodes": [],
+                    "prompt_metrics": [], "prompt_events": [], "adapter_sha256": {},
+                    "annotation_policy_sha256": "", "cli_release_sha256": ""
+                }
+            }))
+            .map_err(std::io::Error::other)
+        };
+        let mut queue = vec![
+            fixture("uploaded", 1)?,
+            fixture("retried", 4)?,
+            fixture("new", 0)?,
+        ];
+        let results = std::collections::HashMap::from([
+            ("uploaded".into(), super::QueueResult::Uploaded),
+            (
+                "retried".into(),
+                super::QueueResult::Retry {
+                    attempts: 2,
+                    next_attempt_at: 60,
+                },
+            ),
+            (
+                "already-removed".into(),
+                super::QueueResult::Retry {
+                    attempts: 1,
+                    next_attempt_at: 60,
+                },
+            ),
+        ]);
+        super::reconcile_queue(&mut queue, &results);
+        assert_eq!(
+            queue
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            ["retried", "new"]
+        );
+        assert_eq!((queue[0].attempts, queue[0].next_attempt_at), (4, 120));
+        Ok(())
+    }
+
+    #[test]
+    fn signed_queue_bytes_are_preserved_across_schema_changes() -> std::io::Result<()> {
+        let original = serde_json::json!([{"note": "spaces, a quote \" and slash \\"}]);
+        let compact = serde_json::to_vec(&original).map_err(std::io::Error::other)?;
+        let pretty = serde_json::to_string_pretty(&original).map_err(std::io::Error::other)?;
+        assert_eq!(compact, super::compact_queue_json(&pretty));
+        Ok(())
+    }
+
+    #[test]
+    fn queue_destinations_are_bound_to_credentials_and_server() {
+        let original = super::queue_destination("https://one.example", "original-key");
+        assert_ne!(
+            original,
+            super::queue_destination("https://two.example", "original-key")
+        );
+        assert_ne!(
+            original,
+            super::queue_destination("https://one.example", "replacement-key")
+        );
+        assert_eq!(
+            original,
+            super::queue_destination("https://one.example", "original-key")
+        );
+    }
+
+    #[test]
+    fn hook_cursor_retries_partial_records_and_recovers_after_rotation() -> std::io::Result<()> {
+        let root = temporary_directory("hook-cursor");
+        let directory = super::state_dir(&root);
+        fs::create_dir_all(&directory)?;
+        let path = directory.join("events.jsonl");
+        fs::write(&path, b"{\"id\":1}\n{\"id\":")?;
+        let (events, cursor) =
+            super::read_event_log_since(&root, "events.jsonl", &Default::default())?;
+        assert_eq!(events, vec![serde_json::json!({"id":1})]);
+        fs::write(&path, b"{\"id\":1}\n{\"id\":2}\n")?;
+        let (events, cursor) = super::read_event_log_since(&root, "events.jsonl", &cursor)?;
+        assert_eq!(events, vec![serde_json::json!({"id":2})]);
+        fs::write(&path, b"{\"id\":30}\n{\"id\":40}\n")?;
+        let (events, _) = super::read_event_log_since(&root, "events.jsonl", &cursor)?;
+        assert_eq!(
+            events,
+            vec![serde_json::json!({"id":30}), serde_json::json!({"id":40})]
+        );
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn resumed_tracking_still_filters_history_from_the_pause() -> std::io::Result<()> {
+        let root = temporary_directory("pause-history");
+        fs::create_dir_all(super::state_dir(&root))?;
+        fs::write(super::state_dir(&root).join("tracked"), b"v1")?;
+        super::set_tracking_pause(&root, Some(30))?;
+        assert!(super::tracking_paused(&root)?);
+        let windows = super::pause_windows(&root)?;
+        let start = windows[0].0;
+        let db =
+            rusqlite::Connection::open(super::pause_db(&root)).map_err(std::io::Error::other)?;
+        db.execute("UPDATE pauses SET start_ms = ?1", [start - 1_000])
+            .map_err(std::io::Error::other)?;
+        super::set_tracking_pause(&root, None)?;
+        assert!(!super::tracking_paused(&root)?);
+        let events = [
+            serde_json::json!({"id":"before","occurred_at":start-1001,"source":"Codex","session":"test"}),
+            serde_json::json!({"id":"paused","occurred_at":start-1,"source":"Codex","session":"test"}),
+        ];
+        assert_eq!(super::append_normalized_events(&root, &events)?, 1);
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]
@@ -892,6 +1266,7 @@ mod tests {
 
 #[derive(Serialize)]
 pub struct Annotation<'a> {
+    #[serde(rename = "session_key")]
     pub window: &'a str,
     pub label: &'a str,
     pub user_role: &'a str,

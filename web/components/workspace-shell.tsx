@@ -23,7 +23,7 @@ export function WorkspaceShell({ children, sidebar, hasSession }: {
           <SidebarTrigger />
           <span className="text-sm font-medium">HackAI</span>
         </header>
-        <div className="page">{children}</div>
+        <div className="page workspace-page">{children}</div>
       </SidebarInset>
     </SidebarProvider>
   </TooltipProvider>

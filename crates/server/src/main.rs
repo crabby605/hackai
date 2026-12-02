@@ -61,13 +61,34 @@ async fn main() -> Result<(), BoxError> {
         sse_hub: crate::sse::SseHub::new(),
     };
 
+    let mut cors_origins = vec![HeaderValue::from_static("http://localhost:3001")];
+    if let Some(frontend_origin) = std::env::var("FRONTEND_URL")
+        .ok()
+        .and_then(|value| reqwest::Url::parse(value.trim()).ok())
+        .filter(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url.host_str().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.path() == "/"
+                && url.query().is_none()
+                && url.fragment().is_none()
+        })
+        .and_then(|url| HeaderValue::from_str(&url.origin().ascii_serialization()).ok())
+    {
+        cors_origins.push(frontend_origin);
+    }
+
     let cors = CorsLayer::new()
-        .allow_origin([
-            HeaderValue::from_static("http://localhost:3001"),
-            HeaderValue::from_static("https://hackclub.app"),
-        ])
+        .allow_origin(cors_origins)
         .allow_credentials(true)
-        .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::OPTIONS])
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
         .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION]);
 
     let app = Router::new()
@@ -98,7 +119,9 @@ async fn main() -> Result<(), BoxError> {
         .layer(RequestBodyLimitLayer::new(5_242_880))
         .with_state(state);
 
-    let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await?;
+    let bind_address =
+        std::env::var("HACKAI_BIND_ADDRESS").unwrap_or_else(|_| "0.0.0.0:3000".into());
+    let listener = tokio::net::TcpListener::bind(bind_address).await?;
     axum::serve(listener, app).await?;
     Ok(())
 }

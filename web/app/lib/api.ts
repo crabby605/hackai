@@ -45,7 +45,16 @@ async function getCookieSession(): Promise<SessionCookie | undefined> {
   return undefined
 }
 
-async function fetchApi<T>(path: string): Promise<T | null> {
+export async function isDemoModeEnabled(): Promise<boolean> {
+  return process.env.NODE_ENV === "development" && process.env.HACKAI_DEMO_MODE === "1"
+    && !(await getCookieSession())
+}
+
+type ApiResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; status: number | null }
+
+export async function getJsonResult<T>(path: string): Promise<ApiResult<T>> {
   const session = await getCookieSession()
 
   const reqHeaders: Record<string, string> = { "Content-Type": "application/json" }
@@ -68,15 +77,14 @@ async function fetchApi<T>(path: string): Promise<T | null> {
       headers: reqHeaders,
       cache: "no-store",
     })
-    if (!res.ok) return null
-    return res.json() as Promise<T>
+    if (!res.ok) return { ok: false, status: res.status }
+    return { ok: true, data: await res.json() as T }
   } catch {
-    // A local UI preview may deliberately run without the Rust API. Pages use
-    // null to render their existing unavailable/empty state rather than crash.
-    return null
+    return { ok: false, status: null }
   }
 }
 
 export async function getJson<T>(path: string): Promise<T | null> {
-  return fetchApi<T>(path)
+  const result = await getJsonResult<T>(path)
+  return result.ok ? result.data : null
 }

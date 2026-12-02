@@ -1,4 +1,4 @@
-import { getJson } from "@/app/lib/api"
+import { getJson, isDemoModeEnabled } from "@/app/lib/api"
 import { Badge } from "@/components/ui/badge"
 import { buttonVariants } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -48,16 +48,16 @@ function formatDuration(seconds: number): string {
 function scoreDelta(current: number, previous: number | undefined): string {
   if (previous == null) return "First score"
   const delta = current - previous
-  return delta === 0 ? "No change" : `${delta > 0 ? "+" : ""}${delta}`
+  return delta === 0 ? "No change" : `${delta > 0 ? "+" : ""}${delta / 10} pp`
 }
 
 function PesdoHistory({ episodes }: { episodes: EpisodeSummary[] }) {
   const points = [...episodes].reverse().filter((episode): episode is EpisodeSummary & { pesdo_score_permille: number } => episode.pesdo_score_permille != null)
-  if (points.length === 0) return <Card><CardHeader><CardTitle>PESDO score</CardTitle><CardDescription>A score trend will appear after this project has scored episodes.</CardDescription></CardHeader></Card>
+  if (points.length === 0) return <Card><CardHeader><CardTitle>Hacker Score</CardTitle><CardDescription>A score trend will appear after this project has scored episodes.</CardDescription></CardHeader></Card>
 
   const chartData = points.map((point, index) => ({
     episode: `#${index + 1}`,
-    score: point.pesdo_score_permille,
+    score: point.pesdo_score_permille / 10,
     recordedAt: formatDate(point.started_at),
   }))
   const latest = points.at(-1)?.pesdo_score_permille ?? 0
@@ -65,7 +65,7 @@ function PesdoHistory({ episodes }: { episodes: EpisodeSummary[] }) {
   const average = Math.round(points.reduce((total, point) => total + point.pesdo_score_permille, 0) / points.length)
 
   return <Card className="pesdo-history" aria-labelledby="project-pesdo-heading">
-    <CardHeader><div><CardTitle id="project-pesdo-heading">Project PESDO score</CardTitle><CardDescription>Average across this project’s scored episodes.</CardDescription></div><div className="score-readout"><strong>{average}</strong><Badge variant="outline">Latest {latest} · {scoreDelta(latest, previous)}</Badge></div></CardHeader>
+    <CardHeader><div><CardTitle id="project-pesdo-heading">Project Hacker Score</CardTitle></div><div className="score-readout"><strong>{average / 10}%</strong><Badge variant="outline">Latest {latest / 10}% · {scoreDelta(latest, previous)}</Badge></div></CardHeader>
     <CardContent><PesdoChart data={chartData} />
     <div className="score-direction"><span>Earlier</span><span>Latest episode</span></div></CardContent>
   </Card>
@@ -78,7 +78,7 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
     getJson<EpisodeSummary[]>(`/api/v1/projects/${encodeURIComponent(id)}/episodes`),
   ])
 
-  if (process.env.NODE_ENV === "development" && !project) {
+  if ((await isDemoModeEnabled()) && !project) {
     project = { id, name: "ironbind", total_seconds: 14_460, human_seconds: 8_640, agent_seconds: 5_820, last_active: new Date().toISOString(), episodes: 4, git_url: "https://github.com/hackclub/ironbind", rollups: [{ day: "2026-11-22", total_seconds: 3_840, human_seconds: 2_520, agent_seconds: 1_320 }, { day: "2026-11-24", total_seconds: 4_920, human_seconds: 2_760, agent_seconds: 2_160 }, { day: "2026-11-25", total_seconds: 5_700, human_seconds: 3_360, agent_seconds: 2_340 }] }
     episodes = [
       { id: "preview-4", started_at: "2026-11-25T13:30:00Z", ended_at: "2026-11-25T14:50:00Z", duration: 4_800, human_seconds: 2_820, agent_seconds: 1_980, credited_seconds: 4_800, resolved: true, attempts: 2, pesdo_score_permille: 824 },
@@ -99,7 +99,7 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
     <PesdoHistory episodes={recordedEpisodes} />
     <div className="project-stats" aria-label="Project activity summary"><Card><CardHeader><CardDescription>Human time</CardDescription><CardTitle>{formatDuration(project.human_seconds)}</CardTitle></CardHeader><CardContent>{humanPct}% of active time</CardContent></Card><Card><CardHeader><CardDescription>Agent time</CardDescription><CardTitle>{formatDuration(project.agent_seconds)}</CardTitle></CardHeader><CardContent>{agentPct}% of active time</CardContent></Card><Card><CardHeader><CardDescription>Sessions</CardDescription><CardTitle>{project.episodes}</CardTitle></CardHeader><CardContent>{recordedEpisodes.filter((episode) => episode.resolved).length} resolved</CardContent></Card></div>
     <Separator />
-    <Card className="project-section" aria-labelledby="session-heading"><CardHeader><CardTitle id="session-heading">Sessions</CardTitle><CardDescription>What happened in each recorded work session: time, outcome, and score movement.</CardDescription></CardHeader><CardContent>{recordedEpisodes.length ? <div className="episode-list">{recordedEpisodes.map((episode, index) => { const older = recordedEpisodes[index + 1]?.pesdo_score_permille ?? undefined; return <article key={episode.id}><div><Badge variant={episode.resolved ? "secondary" : "outline"}>{episode.resolved ? "Resolved" : "Needs review"}</Badge><span>{formatDate(episode.started_at)} · {episode.attempts} pass{episode.attempts === 1 ? "" : "es"}</span></div><div><b>{formatDuration(episode.credited_seconds)}</b><span>{episode.pesdo_score_permille == null ? "Not scored" : `${episode.pesdo_score_permille} · ${scoreDelta(episode.pesdo_score_permille, older)}`}</span></div></article> })}</div> : <p className="empty">No sessions recorded for this project.</p>}</CardContent></Card>
+    <Card className="project-section" aria-labelledby="session-heading"><CardHeader><CardTitle id="session-heading">Sessions</CardTitle></CardHeader><CardContent>{recordedEpisodes.length ? <div className="episode-list">{recordedEpisodes.map((episode, index) => { const older = recordedEpisodes[index + 1]?.pesdo_score_permille ?? undefined; return <article key={episode.id}><div><Badge variant={episode.resolved ? "secondary" : "outline"}>{episode.resolved ? "Resolved" : "Needs review"}</Badge><span>{formatDate(episode.started_at)} · {episode.attempts} pass{episode.attempts === 1 ? "" : "es"}</span></div><div><b>{formatDuration(episode.credited_seconds)}</b><span>{episode.pesdo_score_permille == null ? "Not scored" : `${episode.pesdo_score_permille / 10}% · ${scoreDelta(episode.pesdo_score_permille, older)}`}</span></div></article> })}</div> : <p className="empty">No sessions recorded for this project.</p>}</CardContent></Card>
     {project.rollups.length > 0 && <Card className="project-section" aria-labelledby="rollups-heading"><CardHeader><CardTitle id="rollups-heading">Daily activity</CardTitle><CardDescription>Credited time remains split between you and the agent.</CardDescription></CardHeader><CardContent><Table><TableHeader><TableRow><TableHead>Day</TableHead><TableHead>Total</TableHead><TableHead>Human</TableHead><TableHead>Agent</TableHead></TableRow></TableHeader><TableBody>{project.rollups.map((rollup) => <TableRow key={rollup.day}><TableCell>{rollup.day}</TableCell><TableCell>{formatDuration(rollup.total_seconds)}</TableCell><TableCell>{formatDuration(rollup.human_seconds)}</TableCell><TableCell>{formatDuration(rollup.agent_seconds)}</TableCell></TableRow>)}</TableBody></Table></CardContent></Card>}
   </section>
 }

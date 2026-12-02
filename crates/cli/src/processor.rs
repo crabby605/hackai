@@ -7,8 +7,8 @@
 
 use crate::state;
 use hackai_schema::{
-    ActorRole, AgentState, DialogueTurn, EventKind, EventSource, FailureContext, InformationBucket,
-    NormalizedEvent, ToolClass, UserAct, VerificationState,
+    ActorRole, AgentState, DialogueTurn, EventId, EventKind, EventSource, FailureContext,
+    InformationBucket, NormalizedEvent, ToolClass, UserAct, VerificationState,
 };
 use hackai_scorer::{
     FormulaConfig, PesdoFactors, TimeAccountingConfig, account_time, process_delta, score_pesdo,
@@ -49,8 +49,14 @@ pub struct EpisodeSummary {
     pub outcome: Outcome,
     pub resolved: bool,
     pub human_active_millis: u64,
+    #[serde(default)]
+    pub response_to_prompt_millis: u64,
+    #[serde(default)]
+    pub activity_seconds: std::collections::BTreeMap<String, u64>,
     pub attended_agent_millis: u64,
     pub union_millis: u64,
+    #[serde(default)]
+    pub credited_millis: u64,
 }
 
 /// Outcome deliberately remains separate from process.  A commit alone is
@@ -73,16 +79,22 @@ pub fn process(root: &Path) -> io::Result<ProcessorOutput> {
     // details, not product boundaries: merge Codex, Claude, Gemini, etc. into
     // one chronological project timeline and cut collaboration sessions only
     // on the configured inactivity gap.
+    let pauses = state::pause_windows(root)?;
     let mut timeline = events;
+    timeline.retain(|event| !state::within_pause(&pauses, event.occurred_at.0));
     timeline.sort_by_key(|event| (event.occurred_at.0, event.id.0.clone()));
     if !timeline.is_empty() {
         let mut start = 0_usize;
         for index in 1..=timeline.len() {
-            let gap = timeline[index]
-                .occurred_at
-                .0
-                .saturating_sub(timeline[index - 1].occurred_at.0);
-            let boundary = index == timeline.len() || gap > config.episode_gap_millis;
+            let previous = timeline[index - 1].occurred_at.0;
+            let next = timeline.get(index).map(|event| event.occurred_at.0);
+            let gap = next.map_or(0, |timestamp| timestamp.saturating_sub(previous));
+            let crossed_pause = next.is_some_and(|timestamp| {
+                pauses
+                    .iter()
+                    .any(|&(start, end)| start < end && previous < end && start <= timestamp)
+            });
+            let boundary = next.is_none() || gap > config.episode_gap_millis || crossed_pause;
             if boundary {
                 if start > 0 && gap > config.episode_gap_millis {
                     eprintln!(
@@ -134,14 +146,19 @@ pub fn process(root: &Path) -> io::Result<ProcessorOutput> {
                     resolved: matches!(outcome, Outcome::Shipped),
                     outcome,
                     human_active_millis: accounting.human_active_millis,
+                    response_to_prompt_millis: accounting.response_to_prompt_millis,
+                    activity_seconds: Default::default(),
                     attended_agent_millis: accounting.agent_attended_millis,
                     union_millis: accounting.union_millis,
+                    credited_millis: accounting.credited_millis,
                 });
                 turns.extend(episode_turns);
                 start = index;
             }
         }
     }
+
+    attach_activity(&mut episodes, &crate::activity::completed(root)?, &pauses);
 
     // The timestamp comes directly from the store, not the wall clock, so a
     // rerun over the same input serializes identically.
@@ -154,6 +171,51 @@ pub fn process(root: &Path) -> io::Result<ProcessorOutput> {
         dialogue_turns: turns,
         episodes,
     })
+}
+
+fn attach_activity(
+    episodes: &mut [EpisodeSummary],
+    timers: &[(String, i64, i64)],
+    pauses: &[(i64, i64)],
+) {
+    let margin = crate::activity::ATTACH_MARGIN_MS;
+    let mut previous_end = i64::MIN;
+    let mut episodes = episodes.iter_mut().peekable();
+    while let Some(episode) = episodes.next() {
+        let start = episode
+            .started_at_unix_ms
+            .saturating_sub(margin)
+            .max(previous_end);
+        let end = episode.ended_at_unix_ms.saturating_add(margin);
+        let end = episodes.peek().map_or(end, |next| {
+            end.min(
+                episode.ended_at_unix_ms + (next.started_at_unix_ms - episode.ended_at_unix_ms) / 2,
+            )
+        });
+        previous_end = end;
+        let mut millis = std::collections::BTreeMap::<String, i64>::new();
+        for (kind, began, finished) in timers {
+            let from = (*began).max(start);
+            let to = (*finished).min(end);
+            if from >= to {
+                continue;
+            }
+            let paused: i64 = pauses
+                .iter()
+                .map(|&(pause_start, pause_end)| {
+                    to.min(pause_end)
+                        .saturating_sub(from.max(pause_start))
+                        .max(0)
+                })
+                .sum();
+            *millis.entry(kind.clone()).or_default() += (to - from - paused).max(0);
+        }
+        episode.activity_seconds = millis
+            .into_iter()
+            .filter(|(_, elapsed)| *elapsed > 0)
+            .map(|(kind, elapsed)| (kind, (elapsed / 1_000) as u64))
+            .collect();
+    }
 }
 
 /// Load the versioned policy checked into the project. Falling back to the
@@ -203,7 +265,7 @@ pub fn process_and_write(root: &Path) -> io::Result<ProcessorOutput> {
                         "agent_state": turn.agent_state,
                         "verification": turn.verification,
                         "files_changed_bucket": turn.files_changed_bucket,
-                        "tool_errors": turn.tool_errors,
+                        "tool_errors": turn.tool_errors.min(u16::from(u8::MAX)),
                         "reason_codes": turn.reason_codes,
                     })
                 })
@@ -220,8 +282,9 @@ pub fn process_and_write(root: &Path) -> io::Result<ProcessorOutput> {
                 "files_touched": [],
                 "human_edit_seconds": episode.human_active_millis / 1_000,
                 "agent_edit_seconds": episode.attended_agent_millis / 1_000,
+                "activity_seconds": episode.activity_seconds,
                 "resolved": episode.resolved,
-                "credited_seconds": episode.union_millis / 1_000,
+                "credited_seconds": episode.credited_millis / 1_000,
                 "buckets": [],
                 // A derived turn trace only: no prompt/reply text, code,
                 // paths, tool output, or raw harness session ids.
@@ -268,12 +331,29 @@ fn episode_pesdo_score(
     let has_human_prompt = events
         .iter()
         .any(|event| event.kind == EventKind::PromptSubmitted && event.role == ActorRole::Human);
+    if config.version >= 2
+        && !has_human_prompt
+        && accounting.human_active_millis == 0
+        && !events.iter().any(|event| {
+            event.role == ActorRole::Human
+                && matches!(event.kind, EventKind::GitCommit | EventKind::HumanEdit)
+        })
+    {
+        return 0;
+    }
     let presence = if accounting.union_millis == 0 {
-        if has_human_prompt { 900 } else { 700 }
+        if config.version >= 4 {
+            700
+        } else if has_human_prompt {
+            900
+        } else {
+            700
+        }
     } else if accounting.human_active_millis == 0 && has_human_prompt {
-        // Historic transcript imports often lack an OS/edit activity stream.
-        // Unknown presence gets a conservative baseline, never a zero.
-        900
+        // Without an activity stream, a prompt proves interaction, not how
+        // long the person was present. Keep legacy replay stable, but use the
+        // conservative baseline for new formula versions.
+        if config.version >= 4 { 700 } else { 900 }
     } else {
         u16::try_from(
             accounting
@@ -295,7 +375,9 @@ fn episode_pesdo_score(
         })
         .count();
     let evidence = match human_evidence {
+        0 if has_human_prompt && config.version >= 4 => 650,
         0 if has_human_prompt => 900,
+        0 if config.version >= 4 => 500,
         0 => 750,
         1 => 950,
         _ => 1_000,
@@ -325,7 +407,11 @@ fn episode_pesdo_score(
                     UserAct::Interrupt | UserAct::AskToUnderstand | UserAct::Meta => 800,
                     UserAct::RejectOrRevert => 900,
                 };
-                information_score.max(act_score)
+                if config.version >= 3 {
+                    (information_score * 2 + act_score) / 3
+                } else {
+                    information_score.max(act_score)
+                }
             })
             .sum();
         u16::try_from(total / u32::try_from(turns.len()).unwrap_or(1)).unwrap_or(500)
@@ -488,24 +574,6 @@ fn determine_agent_state(
     )
     .unwrap_or(u16::MAX);
 
-    let has_red = events.iter().any(|event| {
-        event.tool.as_ref().is_some_and(|tool| {
-            matches!(
-                tool.class,
-                ToolClass::Test | ToolClass::Build | ToolClass::Lint
-            ) && tool.exit_code.is_some_and(|code| code != 0)
-        })
-    });
-
-    let has_green = events.iter().any(|event| {
-        event.tool.as_ref().is_some_and(|tool| {
-            matches!(
-                tool.class,
-                ToolClass::Test | ToolClass::Build | ToolClass::Lint
-            ) && tool.exit_code == Some(0)
-        })
-    });
-
     let writes = events
         .iter()
         .filter(|event| {
@@ -517,20 +585,28 @@ fn determine_agent_state(
 
     let files_changed_bucket = u8::try_from(writes.min(255)).unwrap_or(u8::MAX);
 
-    // Detect looping: same failing tool repeated
-    let mut tool_class_fail_counts: HashMap<ToolClass, u16> = HashMap::new();
+    // Track failures since the last successful check of the same class.
+    let mut failures: HashMap<ToolClass, u16> = HashMap::new();
+    let mut has_green = false;
     for event in events {
         if let Some(tool) = &event.tool
             && matches!(
                 tool.class,
                 ToolClass::Test | ToolClass::Build | ToolClass::Lint
             )
-            && tool.exit_code.is_some_and(|c| c != 0)
+            && let Some(code) = tool.exit_code
         {
-            *tool_class_fail_counts.entry(tool.class).or_default() += 1;
+            if code == 0 {
+                failures.remove(&tool.class);
+                has_green = true;
+            } else {
+                let count = failures.entry(tool.class).or_default();
+                *count = count.saturating_add(1);
+            }
         }
     }
-    let looping = tool_class_fail_counts.values().any(|&c| c >= 2);
+    let has_red = !failures.is_empty();
+    let looping = failures.values().any(|&count| count >= 2);
 
     if looping {
         return (
@@ -682,46 +758,6 @@ fn detect_failure_context(prompt: Option<&hackai_schema::PromptFeatures>) -> Fai
     }
 }
 
-/// Compute 64-bit SimHash for prompt deduplication.
-/// Only runs on prompts above length floor (very short prompts are guessable).
-fn simhash64(prompt: Option<&hackai_schema::PromptFeatures>) -> Option<u64> {
-    let features = prompt?;
-    if features.char_len < 50 {
-        return None; // Below length floor
-    }
-    // We don't have raw text, so we derive a hash from available features
-    // This is a placeholder - real implementation would need the raw prompt
-    // For now, use a deterministic hash of the features we have
-    let mut hasher = Sha256::new();
-    hasher.update(features.char_len.to_le_bytes());
-    hasher.update([features.has_attachment as u8]);
-    hasher.update([features.has_code_fence as u8]);
-    hasher.update([features.is_approval as u8]);
-    hasher.update([features.is_hypothesis as u8]);
-    hasher.update([features.is_low_effort as u8]);
-    let digest = hasher.finalize();
-    #[allow(clippy::expect_used)]
-    Some(u64::from_le_bytes(
-        <[u8; 8]>::try_from(&digest[..8]).expect("digest is 32 bytes"),
-    ))
-}
-
-/// Bucket the SimHash distance to previous prompt.
-fn repeat_distance_bucket(prev_hash: Option<u64>, curr_hash: Option<u64>) -> u8 {
-    match (prev_hash, curr_hash) {
-        (Some(prev), Some(curr)) => {
-            let dist = (prev ^ curr).count_ones();
-            match dist {
-                0..=3 => 0,  // Near duplicate
-                4..=8 => 1,  // Similar
-                9..=16 => 2, // Related
-                _ => 3,      // Different
-            }
-        }
-        _ => u8::MAX, // Unknown
-    }
-}
-
 /// Bucket the latency from previous agent turn end to this prompt.
 fn latency_bucket(prev_agent_end_ms: Option<i64>, prompt_ms: i64) -> u8 {
     let Some(prev_end) = prev_agent_end_ms else {
@@ -743,23 +779,29 @@ fn label_episode(
     version: u16,
 ) -> Vec<DialogueTurn> {
     let mut turns = Vec::new();
-    let mut since_prompt: Vec<&NormalizedEvent<String, String>> = Vec::new();
-    let mut previous_prompt = None;
-    let mut prev_prompt_hash: Option<u64> = None;
-    let mut prev_agent_end_ms: Option<i64> = None;
+    #[derive(Default)]
+    struct SessionDialogue<'a> {
+        events_since_prompt: Vec<&'a NormalizedEvent<String, String>>,
+        previous_prompt: Option<EventId>,
+    }
 
+    let mut sessions = HashMap::<_, SessionDialogue<'_>>::new();
     for event in events {
+        let session = sessions
+            .entry((event.source, event.session.as_str()))
+            .or_default();
+        let since_prompt = &mut session.events_since_prompt;
         if event.kind != EventKind::PromptSubmitted || event.role != ActorRole::Human {
             since_prompt.push(event);
             continue;
         }
 
         // Analyze the agent's reply since the last prompt
-        let (_, _, agent_asked_question, _, _, _) = analyze_agent_reply(&since_prompt);
+        let (_, _, agent_asked_question, _, _, _) = analyze_agent_reply(since_prompt);
 
         // Now get the refined agent state with verification
         let (refined_agent_state, verification, files_changed_bucket, refined_tool_errors, reasons) =
-            determine_agent_state(&since_prompt);
+            determine_agent_state(since_prompt);
 
         let prompt = event.prompt.as_ref();
 
@@ -786,38 +828,28 @@ fn label_episode(
         // Prompt length bucket
         let prompt_length_bucket = prompt_length_bucket(prompt);
 
-        // Fullcaps detection (requires raw text - placeholder uses features)
-        let fullcaps = false; // Would need raw prompt text
-
-        // SimHash for repetition
-        let curr_hash = simhash64(prompt);
-        let repeat_distance_bucket = repeat_distance_bucket(prev_prompt_hash, curr_hash);
-        prev_prompt_hash = curr_hash;
+        let fullcaps = prompt.is_some_and(|features| features.fullcaps);
 
         // Answers question
         let answers_question = matches!(refined_agent_state, AgentState::Asked);
 
-        // Latency bucket
-        let latency_bucket = latency_bucket(prev_agent_end_ms, event.occurred_at.0);
-        // Update prev_agent_end_ms for next turn
-        if let Some(last_agent) = since_prompt
+        let last_agent_end = since_prompt
             .iter()
             .rev()
-            .find(|e| e.role == ActorRole::Agent)
-        {
-            if let Some(tool) = &last_agent.tool {
-                prev_agent_end_ms = tool
-                    .finished_at
-                    .map(|t| t.0)
-                    .or(Some(last_agent.occurred_at.0));
-            } else {
-                prev_agent_end_ms = Some(last_agent.occurred_at.0);
-            }
-        }
+            .find(|event| event.role == ActorRole::Agent)
+            .map(|event| {
+                event
+                    .tool
+                    .as_ref()
+                    .and_then(|tool| tool.finished_at)
+                    .unwrap_or(event.occurred_at)
+                    .0
+            });
+        let latency_bucket = latency_bucket(last_agent_end, event.occurred_at.0);
 
         turns.push(DialogueTurn {
             event_id: event.id.clone(),
-            reply_to: previous_prompt.clone(),
+            reply_to: session.previous_prompt.clone(),
             episode_id: episode_id.to_owned(),
             rule_version: version,
             user_act,
@@ -826,7 +858,6 @@ fn label_episode(
             new_information,
             prompt_length_bucket,
             fullcaps,
-            repeat_distance_bucket,
             answers_question,
             latency_bucket,
             agent_state: refined_agent_state,
@@ -836,7 +867,7 @@ fn label_episode(
             reason_codes: reasons,
         });
 
-        previous_prompt = Some(event.id.clone());
+        session.previous_prompt = Some(event.id.clone());
         since_prompt.clear();
     }
     turns
@@ -1043,6 +1074,27 @@ mod tests {
     }
 
     #[test]
+    fn interleaved_harness_sessions_keep_separate_prompt_chains() {
+        let mut first = event(EventKind::PromptSubmitted);
+        first.role = ActorRole::Human;
+        first.id = EventId("a-first".into());
+        let mut other = first.clone();
+        other.id = EventId("b-first".into());
+        other.session = "another-session".into();
+        let mut reply = event(EventKind::ToolFinished);
+        reply.session = first.session.clone();
+        reply.occurred_at = UnixMillis(2_000);
+        let mut last = first.clone();
+        last.id = EventId("a-last".into());
+        last.occurred_at = UnixMillis(3_000);
+        let turns = super::label_episode(&[first, reply, other, last], "episode", 3);
+        assert_eq!(turns[1].reply_to, None);
+        assert_eq!(turns[1].latency_bucket, u8::MAX);
+        assert_eq!(turns[2].reply_to, Some(EventId("a-first".into())));
+        assert_eq!(turns[2].latency_bucket, 0);
+    }
+
+    #[test]
     fn unverified_write_stays_unverified() {
         let mut write = event(EventKind::ToolFinished);
         write.tool = Some(ToolFeatures {
@@ -1066,6 +1118,7 @@ mod tests {
             char_len: 20,
             has_attachment: false,
             has_code_fence: true,
+            fullcaps: false,
             is_approval: false,
             is_hypothesis: false,
             is_low_effort: false,
@@ -1082,6 +1135,7 @@ mod tests {
             char_len: 20,
             has_attachment: false,
             has_code_fence: false,
+            fullcaps: false,
             is_approval: false,
             is_hypothesis: false,
             is_low_effort: false,
@@ -1101,6 +1155,7 @@ mod tests {
             char_len: 200,
             has_attachment: false,
             has_code_fence: true,
+            fullcaps: false,
             is_approval: false,
             is_hypothesis: true,
             is_low_effort: false,
@@ -1121,6 +1176,7 @@ mod tests {
             char_len: 300,
             has_attachment: false,
             has_code_fence: true,
+            fullcaps: false,
             is_approval: false,
             is_hypothesis: true,
             is_low_effort: false,
@@ -1137,6 +1193,7 @@ mod tests {
             char_len: 10,
             has_attachment: false,
             has_code_fence: false,
+            fullcaps: false,
             is_approval: false,
             is_hypothesis: false,
             is_low_effort: false,
@@ -1149,12 +1206,12 @@ mod tests {
     }
 
     #[test]
-    fn checked_in_formula_is_a_v1_gate_policy() {
+    fn checked_in_formula_is_a_v3_gate_policy() {
         let parsed: Result<FormulaConfig, _> =
             toml::from_str(include_str!("../../../formula.toml"));
         assert!(parsed.is_ok(), "formula.toml must parse");
         if let Ok(config) = parsed {
-            assert_eq!(config.version, 1);
+            assert_eq!(config.version, 4);
             assert_eq!(config.pesdo.outcome.mode, OutcomeMode::Gate);
             assert_eq!(config.transition_rules.len(), 4);
         }

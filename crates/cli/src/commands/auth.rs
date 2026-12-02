@@ -1,9 +1,11 @@
-use crate::{api, clear_stored_token, state, tokio_rt, write_stored_token};
+use crate::{api, clear_stored_token, state, tokio_rt};
 use std::io::IsTerminal;
 use std::{io, path::Path, thread, time::Duration};
 
 pub fn cmd_login(token: Option<String>, api_key: Option<String>, _device: bool) -> io::Result<()> {
     let r = state::root(Path::new("."))?;
+    let server_url = api::resolve_server_url(&api::read_local_config(&r)?)?;
+    let rt = tokio_rt()?;
 
     if let Some(token) = api_key
         .or(token)
@@ -16,17 +18,14 @@ pub fn cmd_login(token: Option<String>, api_key: Option<String>, _device: bool) 
                 "api token must not be empty",
             ));
         }
-        write_stored_token(&r, token)?;
+        rt.block_on(api::api_get_me(&server_url, token))?;
+        api::write_local_api_key(&r, token, &server_url)?;
         state::mark_server_upload_authorized(&r)?;
         println!("API token stored in .hackai.cfg. Run `hackai sync` to sync.");
         return Ok(());
     }
 
-    let server_url = std::env::var("HACKAI_SERVER_URL")
-        .unwrap_or_else(|_| "https://hackai.crabby605.hackclub.app".to_string());
-
-    println!("Starting browser authorization...");
-    let rt = tokio_rt()?;
+    println!("Connecting to {server_url}…");
     let pair = rt.block_on(api::api_cli_pair(&server_url))?;
 
     let device_code = pair
@@ -91,7 +90,13 @@ pub fn cmd_login(token: Option<String>, api_key: Option<String>, _device: bool) 
                     .get("token")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| io::Error::other("pairing response missing token"))?;
-                write_stored_token(&r, token)?;
+                api::write_local_api_key(&r, token, &server_url)?;
+                if status.get("ack_required").and_then(|value| value.as_bool()) == Some(true)
+                    && let Err(error) =
+                        rt.block_on(api::acknowledge_pairing(&server_url, device_code, token))
+                {
+                    eprintln!("Key saved. Server could not confirm pairing cleanup: {error}");
+                }
                 state::mark_server_upload_authorized(&r)?;
                 println!("\n✓ Authorized! API token stored in .hackai.cfg.");
                 println!("Run `hackai sync` to sync your data.");

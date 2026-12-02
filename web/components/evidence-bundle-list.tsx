@@ -19,21 +19,13 @@ export interface EvidenceBundleSummary {
 type DerivedEvent = { event_id: string; occurred_at: string; event_kind: string; record: { dialogue?: { user_act?: string; agent_state?: string; verification?: string; ctx_evidence?: boolean; ctx_expectation?: boolean; ctx_location?: boolean; tool_errors?: number }; prompt_features?: { length_bucket?: string; anchor_count_bucket?: string; fullcaps?: boolean }; reason_codes?: string[] } }
 type BundleDetail = { events: DerivedEvent[] }
 
-const previewEvents: DerivedEvent[] = [
-  { event_id: "evt-001", occurred_at: "2026-11-25T13:31:00Z", event_kind: "prompt_submit", record: { dialogue: { user_act: "specify", agent_state: "planned", verification: "unverified", ctx_evidence: true, ctx_expectation: true, ctx_location: true }, prompt_features: { length_bucket: "medium", anchor_count_bucket: "two_to_three", fullcaps: false }, reason_codes: ["ANCHOR_FOUND"] } },
-  { event_id: "evt-002", occurred_at: "2026-11-25T13:52:00Z", event_kind: "tool_result", record: { dialogue: { agent_state: "edited_red", verification: "red", tool_errors: 1 }, reason_codes: ["TEST_FAILED"] } },
-  { event_id: "evt-003", occurred_at: "2026-11-25T14:08:00Z", event_kind: "prompt_submit", record: { dialogue: { user_act: "report_failure", agent_state: "edited_red", verification: "red", ctx_evidence: true, ctx_expectation: true, ctx_location: false }, prompt_features: { length_bucket: "short", anchor_count_bucket: "one", fullcaps: false }, reason_codes: ["ERROR_PREVIOUSLY_OBSERVED"] } },
-  { event_id: "evt-004", occurred_at: "2026-11-25T14:42:00Z", event_kind: "test_run", record: { dialogue: { agent_state: "edited_green", verification: "green", tool_errors: 0 }, reason_codes: ["TEST_PASSED", "HUMAN_EDIT_OBSERVED"] } },
-]
-
 function shortHash(value: string) { return value.length > 16 ? `${value.slice(0, 16)}…` : value }
 function title(value: string | undefined) { return value ? value.replaceAll("_", " ") : "—" }
 
-export function EvidenceBundleList({ bundles, preview = false }: { bundles: EvidenceBundleSummary[]; preview?: boolean }) {
+export function EvidenceBundleList({ bundles }: { bundles: EvidenceBundleSummary[] }) {
   const [details, setDetails] = useState<Record<string, BundleDetail | "loading" | "error">>({})
   async function load(bundleId: string) {
     if (details[bundleId]) return
-    if (preview) { setDetails((current) => ({ ...current, [bundleId]: { events: previewEvents } })); return }
     setDetails((current) => ({ ...current, [bundleId]: "loading" }))
     try {
       const response = await fetch(`/api/v1/evidence-bundles/${encodeURIComponent(bundleId)}`, { credentials: "include" })

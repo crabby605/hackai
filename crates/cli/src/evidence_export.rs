@@ -13,7 +13,7 @@ use std::io;
 use std::path::Path;
 
 const PROCESSOR_VERSION: &str = "derived-event-export-v1";
-const FORMULA_VERSION: &str = "pesdo-v1";
+
 const MAX_EXPORT_EVENTS: usize = 5000;
 
 pub struct EvidenceBundle {
@@ -55,7 +55,9 @@ pub fn build(root: &Path) -> io::Result<EvidenceBundle> {
     // the user's act and the preceding agent reply state.  Associate that
     // classification with the prompt event only; neither raw prompt nor reply
     // content crosses this boundary.
-    let dialogue_by_event = processor::process(root)?
+    let output = processor::process(root)?;
+    let formula_version = format!("pesdo-v{}", output.formula_version);
+    let dialogue_by_event = output
         .dialogue_turns
         .into_iter()
         .map(|turn| (turn.event_id.0.clone(), dialogue_trace(&turn)))
@@ -118,7 +120,7 @@ pub fn build(root: &Path) -> io::Result<EvidenceBundle> {
         "schema_version": 1,
         "processor_version": PROCESSOR_VERSION,
         "processor_hash": processor_hash(),
-        "formula_version": FORMULA_VERSION,
+        "formula_version": formula_version,
         "client_version": env!("CARGO_PKG_VERSION"),
         "generated_at_unix_ms": generated_at,
         "preview_approved": true,
@@ -277,7 +279,10 @@ fn prompt_features(payload: &Value) -> Value {
     json!({
         "length_bucket": length_bucket,
         "anchor_count_bucket": "zero",
-        "fullcaps": false,
+        "fullcaps": payload
+            .pointer("/prompt/fullcaps")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     })
 }
 

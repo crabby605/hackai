@@ -6,45 +6,113 @@
     "description": "Time-tracking and coaching API for HackAI. Auth is via the HttpOnly `__Host-hackai_session` cookie (set after Hack Club OIDC login at `/auth/callback`) or a Bearer installation token for CLI sync/ingest endpoints."
   },
   "servers": [
-    { "url": "http://localhost:3000", "description": "Local development" },
-    { "url": "https://hackclub.app", "description": "Production" }
+    {
+      "url": "http://localhost:3000",
+      "description": "Local development"
+    },
+    {
+      "url": "https://hackai.crabby605.hackclub.app",
+      "description": "Production"
+    }
   ],
   "tags": [
-    { "name": "auth", "description": "Hack Club OIDC login and session callback" },
-    { "name": "user", "description": "Current user profile, API keys, dashboard" },
-    { "name": "projects", "description": "User projects" },
-    { "name": "episodes", "description": "Productive episodes and struggles" },
-    { "name": "rollups", "description": "Daily credited-time rollups" },
-    { "name": "annotations", "description": "Advisory evidence-backed annotations" },
-    { "name": "leaderboard", "description": "Public leaderboard and user profiles" },
-    { "name": "cli", "description": "CLI OAuth 2.0 device-flow pairing" },
-    { "name": "sync", "description": "CLI sync / evidence bundle upload" },
-    { "name": "evidence", "description": "Opt-in redacted evidence bundles" },
-    { "name": "coach", "description": "Privacy-safe coaching patterns" },
-    { "name": "risk", "description": "Review-only derived-evidence risk findings" },
-    { "name": "sse", "description": "Server-sent events stream" },
-    { "name": "ingest", "description": "Native / WakaTime-compatible event ingest" },
-    { "name": "policy", "description": "Public annotation policy" },
-    { "name": "admin", "description": "Admin moderation (requires `is_admin=true`)" },
-    { "name": "health", "description": "Health checks" }
+    {
+      "name": "auth",
+      "description": "Hack Club OIDC login and session callback"
+    },
+    {
+      "name": "user",
+      "description": "Current user profile, API keys, dashboard"
+    },
+    {
+      "name": "projects",
+      "description": "User projects"
+    },
+    {
+      "name": "episodes",
+      "description": "Productive episodes and struggles"
+    },
+    {
+      "name": "rollups",
+      "description": "Daily credited-time rollups"
+    },
+    {
+      "name": "annotations",
+      "description": "Advisory evidence-backed annotations"
+    },
+    {
+      "name": "leaderboard",
+      "description": "Public leaderboard and user profiles"
+    },
+    {
+      "name": "cli",
+      "description": "CLI OAuth 2.0 device-flow pairing"
+    },
+    {
+      "name": "sync",
+      "description": "CLI sync / evidence bundle upload"
+    },
+    {
+      "name": "evidence",
+      "description": "Opt-in redacted evidence bundles"
+    },
+    {
+      "name": "coach",
+      "description": "Privacy-safe coaching patterns"
+    },
+    {
+      "name": "risk",
+      "description": "Review-only derived-evidence risk findings"
+    },
+    {
+      "name": "sse",
+      "description": "Server-sent events stream"
+    },
+    {
+      "name": "ingest",
+      "description": "Native / WakaTime-compatible event ingest"
+    },
+    {
+      "name": "policy",
+      "description": "Public annotation policy"
+    },
+    {
+      "name": "admin",
+      "description": "Admin moderation (requires `is_admin=true`)"
+    },
+    {
+      "name": "health",
+      "description": "Health checks"
+    }
   ],
   "paths": {
     "/healthz": {
       "get": {
-        "tags": ["health"],
+        "tags": [
+          "health"
+        ],
         "summary": "Health check",
         "description": "Returns plain text `ok`.",
         "responses": {
           "200": {
             "description": "Service operational",
-            "content": { "text/plain": { "schema": { "type": "string", "example": "ok" } } }
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "example": "ok"
+                }
+              }
+            }
           }
         }
       }
     },
     "/api/v1/health": {
       "get": {
-        "tags": ["health"],
+        "tags": [
+          "health"
+        ],
         "summary": "Detailed health status",
         "responses": {
           "200": {
@@ -54,13 +122,26 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "status": { "type": "string" },
-                    "version": { "type": "string" },
-                    "uptime_seconds": { "type": "integer" },
-                    "components": { "type": "object" }
+                    "status": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    },
+                    "uptime_seconds": {
+                      "type": "integer"
+                    },
+                    "components": {
+                      "type": "object"
+                    }
                   }
                 },
-                "example": { "status": "operational", "version": "0.1.0", "uptime_seconds": 123, "components": {} }
+                "example": {
+                  "status": "operational",
+                  "version": "0.1.0",
+                  "uptime_seconds": 123,
+                  "components": {}
+                }
               }
             }
           }
@@ -69,50 +150,109 @@
     },
     "/auth/login": {
       "get": {
-        "tags": ["auth"],
+        "tags": [
+          "auth"
+        ],
         "summary": "Start Hack Club OIDC login",
         "parameters": [
-          { "name": "continue", "in": "query", "schema": { "type": "string" }, "description": "Return path after login" }
+          {
+            "name": "continue",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Return path after login"
+          }
         ],
         "responses": {
-          "302": { "description": "Redirect to OIDC provider" },
-          "503": { "description": "Auth not configured" }
+          "302": {
+            "description": "Redirect to OIDC provider"
+          },
+          "503": {
+            "description": "Auth not configured"
+          }
         }
       }
     },
     "/callback": {
       "get": {
-        "tags": ["auth"],
+        "tags": [
+          "auth"
+        ],
         "summary": "OIDC callback (alias)",
         "parameters": [
-          { "name": "code", "in": "query", "required": true, "schema": { "type": "string" } },
-          { "name": "state", "in": "query", "required": true, "schema": { "type": "string" } }
+          {
+            "name": "code",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
         ],
         "responses": {
-          "302": { "description": "Redirect to frontend, sets `__Host-hackai_session` cookie" },
-          "400": { "description": "OAuth state mismatch" }
+          "302": {
+            "description": "Redirect to frontend, sets `__Host-hackai_session` cookie"
+          },
+          "400": {
+            "description": "OAuth state mismatch"
+          }
         }
       }
     },
     "/auth/callback": {
       "get": {
-        "tags": ["auth"],
+        "tags": [
+          "auth"
+        ],
         "summary": "OIDC callback",
         "parameters": [
-          { "name": "code", "in": "query", "required": true, "schema": { "type": "string" } },
-          { "name": "state", "in": "query", "required": true, "schema": { "type": "string" } }
+          {
+            "name": "code",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
         ],
         "responses": {
-          "302": { "description": "Redirect to frontend, sets `__Host-hackai_session` cookie" },
-          "400": { "description": "OAuth state mismatch" }
+          "302": {
+            "description": "Redirect to frontend, sets `__Host-hackai_session` cookie"
+          },
+          "400": {
+            "description": "OAuth state mismatch"
+          }
         }
       }
     },
     "/api/v1/me": {
       "get": {
-        "tags": ["user"],
+        "tags": [
+          "user"
+        ],
         "summary": "Current user profile",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "User profile",
@@ -124,47 +264,90 @@
               }
             }
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" }
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
         }
       }
     },
     "/api/v1/me/profile": {
       "post": {
-        "tags": ["user"],
+        "tags": [
+          "user"
+        ],
         "summary": "Update profile",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["username", "profile_public"],
+                "required": [
+                  "username",
+                  "profile_public"
+                ],
                 "properties": {
-                  "username": { "type": "string", "minLength": 3, "maxLength": 30 },
-                  "profile_public": { "type": "boolean" },
-                  "country_code": { "type": "string", "maxLength": 2 },
-                  "leaderboard_opt_out": { "type": "boolean" }
+                  "username": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 30
+                  },
+                  "profile_public": {
+                    "type": "boolean"
+                  },
+                  "country_code": {
+                    "type": "string",
+                    "maxLength": 2
+                  },
+                  "leaderboard_opt_out": {
+                    "type": "boolean"
+                  }
                 }
               }
             }
           }
         },
         "responses": {
-          "200": { "$ref": "#/components/responses/MeResponse" },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "409": { "description": "Username conflict" },
-          "422": { "description": "Validation error" }
+          "200": {
+            "$ref": "#/components/responses/MeResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "409": {
+            "description": "Username conflict"
+          },
+          "422": {
+            "description": "Validation error"
+          }
         }
       }
     },
     "/api/v1/me/username-availability/{username}": {
       "get": {
-        "tags": ["user"],
+        "tags": [
+          "user"
+        ],
         "summary": "Check username availability",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "parameters": [
-          { "name": "username", "in": "path", "required": true, "schema": { "type": "string" } }
+          {
+            "name": "username",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
         ],
         "responses": {
           "200": {
@@ -173,21 +356,35 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "properties": { "may_be_available": { "type": "boolean" } }
+                  "properties": {
+                    "may_be_available": {
+                      "type": "boolean"
+                    }
+                  }
                 }
               }
             }
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "422": { "description": "Invalid username" }
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "422": {
+            "description": "Invalid username"
+          }
         }
       }
     },
     "/api/v1/me/api-key": {
       "get": {
-        "tags": ["user"],
+        "tags": [
+          "user"
+        ],
         "summary": "Check whether an API key exists (masked)",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Key presence",
@@ -196,20 +393,32 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "has_key": { "type": "boolean" },
-                    "masked": { "type": "string" }
+                    "has_key": {
+                      "type": "boolean"
+                    },
+                    "masked": {
+                      "type": "string"
+                    }
                   }
                 }
               }
             }
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" }
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
         }
       },
       "post": {
-        "tags": ["user"],
+        "tags": [
+          "user"
+        ],
         "summary": "Rotate API key (returns new plaintext key once)",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "New API key",
@@ -218,60 +427,107 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "api_key": { "type": "string" },
-                    "masked": { "type": "string" }
+                    "api_key": {
+                      "type": "string"
+                    },
+                    "masked": {
+                      "type": "string"
+                    }
                   }
                 }
               }
             }
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" }
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
         }
       }
     },
     "/api/v1/dashboard/stats": {
       "get": {
-        "tags": ["user"],
+        "tags": [
+          "user"
+        ],
         "summary": "Daily stats (hours, human/agent ratio, struggle episodes)",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Dashboard stats",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/DashboardStats" }
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardStats"
+                }
               }
             }
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" }
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
         }
       }
     },
     "/api/v1/dashboard/insights": {
       "get": {
-        "tags": ["user"],
+        "tags": [
+          "user"
+        ],
         "summary": "Insights (harness, language, active day, PESDO)",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Dashboard insights",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/DashboardInsights" }
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardInsights"
+                }
               }
             }
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" }
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
         }
       }
     },
     "/api/v1/projects": {
       "get": {
-        "tags": ["projects"],
+        "tags": [
+          "projects"
+        ],
         "summary": "List user's projects",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "parameters": [
-          { "name": "sort", "in": "query", "schema": { "type": "string", "default": "time_desc", "enum": ["time_desc", "time_asc", "last_worked_desc", "last_worked_asc", "name_asc", "name_desc"] } }
+          {
+            "name": "sort",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "time_desc",
+              "enum": [
+                "time_desc",
+                "time_asc",
+                "last_worked_desc",
+                "last_worked_asc",
+                "name_asc",
+                "name_desc"
+              ]
+            }
+          }
         ],
         "responses": {
           "200": {
@@ -280,88 +536,326 @@
               "application/json": {
                 "schema": {
                   "type": "array",
-                  "items": { "$ref": "#/components/schemas/ProjectSummary" }
+                  "items": {
+                    "$ref": "#/components/schemas/ProjectSummary"
+                  }
                 }
               }
             }
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" }
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
         }
       }
     },
     "/api/v1/projects/{id}": {
       "delete": {
-        "tags": ["projects"],
+        "tags": [
+          "projects"
+        ],
         "summary": "Soft-delete a project",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "parameters": [
-          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
         ],
         "responses": {
           "200": {
             "description": "Deleted",
-            "content": { "application/json": { "schema": { "type": "object", "properties": { "status": { "type": "string" }, "id": { "type": "integer", "format": "int64" } } } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "integer",
+                      "format": "int64"
+                    }
+                  }
+                }
+              }
+            }
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "404": { "description": "Not found" }
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "Not found"
+          }
         }
-      }
-    },
-    "/api/v1/projects/{id}/detail": {
-      "get": {
-        "tags": ["projects"], "summary": "Project detail and daily rollups", "security": [{ "SessionCookie": [] }],
-        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
-        "responses": {
-          "200": { "description": "Project detail", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProjectDetail" } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" }, "404": { "description": "Not found" }
-        }
-      }
-    },
-    "/api/v1/projects/{id}/episodes": {
-      "get": {
-        "tags": ["projects"], "summary": "Recent episodes for a project", "security": [{ "SessionCookie": [] }],
-        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }],
-        "responses": {
-          "200": { "description": "Episodes", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/EpisodeSummary" } } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" }
-        }
-      }
-    },
-    "/api/v1/projects/by-name/{name}/detail": {
-      "get": {
-        "tags": ["projects"], "summary": "Project detail by name", "security": [{ "SessionCookie": [] }],
-        "parameters": [{ "name": "name", "in": "path", "required": true, "schema": { "type": "string" } }],
-        "responses": {
-          "200": { "description": "Project detail", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProjectDetail" } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" }, "404": { "description": "Not found" }
-        }
-      }
-    },
-    "/api/v1/projects/by-name/{name}/episodes": {
-      "get": {
-        "tags": ["projects"], "summary": "Recent episodes for a named project", "security": [{ "SessionCookie": [] }],
-        "parameters": [{ "name": "name", "in": "path", "required": true, "schema": { "type": "string" } }],
-        "responses": {
-          "200": { "description": "Episodes", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/EpisodeSummary" } } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" }, "404": { "description": "Not found" }
-        }
-      }
-    },
-    "/api/v1/projects/merge": {
-      "post": {
-        "tags": ["projects"],
-        "summary": "Merge source project into target project",
-        "security": [{ "SessionCookie": [] }],
+      },
+      "patch": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Update project name or Git URL",
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["source_project_id", "target_project_id"],
                 "properties": {
-                  "source_project_id": { "type": "integer", "format": "int64" },
-                  "target_project_id": { "type": "integer", "format": "int64" }
+                  "name": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "git_url": {
+                    "type": "string",
+                    "maxLength": 2048
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Update project name or Git URL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/projects/{id}/detail": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Project detail and daily rollups",
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Project detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{id}/episodes": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Recent episodes for a project",
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Episodes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/EpisodeSummary"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/v1/projects/by-name/{name}/detail": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Project detail by name",
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Project detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/api/v1/projects/by-name/{name}/episodes": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Recent episodes for a named project",
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Episodes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/EpisodeSummary"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/api/v1/projects/merge": {
+      "post": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Merge source project into target project",
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "source_project_id",
+                  "target_project_id"
+                ],
+                "properties": {
+                  "source_project_id": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "target_project_id": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
                 }
               }
             }
@@ -375,24 +869,41 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "status": { "type": "string", "example": "merged" },
-                    "moved_episodes": { "type": "integer" }
+                    "status": {
+                      "type": "string",
+                      "example": "merged"
+                    },
+                    "moved_episodes": {
+                      "type": "integer"
+                    }
                   }
                 }
               }
             }
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "404": { "description": "Project not found" },
-          "422": { "description": "Source equals target" }
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "Project not found"
+          },
+          "422": {
+            "description": "Source equals target"
+          }
         }
       }
     },
     "/api/v1/struggles": {
       "get": {
-        "tags": ["episodes"],
+        "tags": [
+          "episodes"
+        ],
         "summary": "Struggle days with human/agent/struggle breakdown",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Struggle days",
@@ -400,20 +911,30 @@
               "application/json": {
                 "schema": {
                   "type": "array",
-                  "items": { "$ref": "#/components/schemas/StruggleDay" }
+                  "items": {
+                    "$ref": "#/components/schemas/StruggleDay"
+                  }
                 }
               }
             }
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" }
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
         }
       }
     },
     "/api/v1/episodes": {
       "get": {
-        "tags": ["episodes"],
+        "tags": [
+          "episodes"
+        ],
         "summary": "List recent productive episodes",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Episode list",
@@ -421,22 +942,41 @@
               "application/json": {
                 "schema": {
                   "type": "array",
-                  "items": { "$ref": "#/components/schemas/EpisodeSummary" }
+                  "items": {
+                    "$ref": "#/components/schemas/EpisodeSummary"
+                  }
                 }
               }
             }
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" }
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
         }
       }
     },
     "/api/v1/rollups": {
       "get": {
-        "tags": ["rollups"],
+        "tags": [
+          "rollups"
+        ],
         "summary": "Daily rollups for user",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "parameters": [
-          { "name": "days", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 365, "default": 30 } }
+          {
+            "name": "days",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 365,
+              "default": 30
+            }
+          }
         ],
         "responses": {
           "200": {
@@ -445,20 +985,30 @@
               "application/json": {
                 "schema": {
                   "type": "array",
-                  "items": { "$ref": "#/components/schemas/RollupEntry" }
+                  "items": {
+                    "$ref": "#/components/schemas/RollupEntry"
+                  }
                 }
               }
             }
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" }
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
         }
       }
     },
     "/api/v1/rollups/compute": {
       "post": {
-        "tags": ["rollups"],
+        "tags": [
+          "rollups"
+        ],
         "summary": "Trigger rollup computation (last 30 days)",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Computed",
@@ -467,70 +1017,124 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "status": { "type": "string", "example": "computed" },
-                    "user_id": { "type": "integer", "format": "int64" },
-                    "days": { "type": "integer", "example": 30 }
+                    "status": {
+                      "type": "string",
+                      "example": "computed"
+                    },
+                    "user_id": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "days": {
+                      "type": "integer",
+                      "example": 30
+                    }
                   }
                 }
               }
             }
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" }
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
         }
       }
     },
     "/api/v1/coach": {
       "get": {
-        "tags": ["coach"],
+        "tags": [
+          "coach"
+        ],
         "summary": "Privacy-safe coaching patterns from opt-in derived evidence",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Coaching summary",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/CoachSummary" }
+                "schema": {
+                  "$ref": "#/components/schemas/CoachSummary"
+                }
               }
             }
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" }
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
         }
       }
     },
     "/api/v1/risk-findings": {
       "get": {
-        "tags": ["risk"],
+        "tags": [
+          "risk"
+        ],
         "summary": "Review-only derived-evidence findings for current user",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Risk findings",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/RiskFindings" }
+                "schema": {
+                  "$ref": "#/components/schemas/RiskFindings"
+                }
               }
             }
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" }
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
         }
       }
     },
     "/api/v1/annotations": {
       "post": {
-        "tags": ["annotations"],
+        "tags": [
+          "annotations"
+        ],
         "summary": "Create advisory annotation",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["session_key", "label", "evidence"],
+                "required": [
+                  "session_key",
+                  "label",
+                  "evidence"
+                ],
                 "properties": {
-                  "session_key": { "type": "string" },
-                  "label": { "type": "string", "enum": ["debugging", "guided", "delegated", "reading", "exploring"] },
-                  "evidence": { "type": "string" }
+                  "session_key": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string",
+                    "enum": [
+                      "debugging",
+                      "guided",
+                      "delegated",
+                      "reading",
+                      "exploring"
+                    ]
+                  },
+                  "evidence": {
+                    "type": "string"
+                  }
                 }
               }
             }
@@ -541,39 +1145,70 @@
             "description": "Annotation recorded",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/AnnotateResponse" }
+                "schema": {
+                  "$ref": "#/components/schemas/AnnotateResponse"
+                }
               }
             }
           },
-          "400": { "description": "Invalid label or empty evidence" },
-          "401": { "$ref": "#/components/responses/Unauthorized" }
+          "400": {
+            "description": "Invalid label or empty evidence"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
         }
       }
     },
     "/api/v1/sse": {
       "get": {
-        "tags": ["sse"],
+        "tags": [
+          "sse"
+        ],
         "summary": "Server-sent events stream",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Event stream",
-            "content": { "text/event-stream": { "schema": { "type": "string" } } }
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" }
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
         }
       }
     },
     "/api/v1/evidence-bundles": {
       "post": {
-        "tags": ["evidence"],
+        "tags": [
+          "evidence"
+        ],
         "summary": "Ingest an opt-in redacted evidence bundle",
-        "security": [{ "SessionCookie": [] }, { "BearerToken": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          },
+          {
+            "BearerToken": []
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/EvidenceBundleRequest" }
+              "schema": {
+                "$ref": "#/components/schemas/EvidenceBundleRequest"
+              }
             }
           }
         },
@@ -582,18 +1217,33 @@
             "description": "Bundle ingested",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/EvidenceBundleResponse" }
+                "schema": {
+                  "$ref": "#/components/schemas/EvidenceBundleResponse"
+                }
               }
             }
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "422": { "description": "Invalid bundle" }
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "422": {
+            "description": "Invalid bundle"
+          }
         }
       },
       "get": {
-        "tags": ["evidence"],
+        "tags": [
+          "evidence"
+        ],
         "summary": "Caller's redacted evidence-bundle provenance summaries",
-        "security": [{ "SessionCookie": [] }, { "BearerToken": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          },
+          {
+            "BearerToken": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Bundle summaries",
@@ -601,40 +1251,67 @@
               "application/json": {
                 "schema": {
                   "type": "array",
-                  "items": { "$ref": "#/components/schemas/EvidenceBundleSummary" }
+                  "items": {
+                    "$ref": "#/components/schemas/EvidenceBundleSummary"
+                  }
                 }
               }
             }
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" }
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
         }
       }
     },
     "/api/v1/evidence-bundles/{bundle_id}": {
       "get": {
-        "tags": ["evidence"],
+        "tags": [
+          "evidence"
+        ],
         "summary": "Caller's derived event records and provenance for a bundle",
-        "security": [{ "SessionCookie": [] }, { "BearerToken": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          },
+          {
+            "BearerToken": []
+          }
+        ],
         "parameters": [
-          { "name": "bundle_id", "in": "path", "required": true, "schema": { "type": "string" } }
+          {
+            "name": "bundle_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
         ],
         "responses": {
           "200": {
             "description": "Bundle detail",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/EvidenceBundleDetail" }
+                "schema": {
+                  "$ref": "#/components/schemas/EvidenceBundleDetail"
+                }
               }
             }
           },
-          "400": { "description": "Invalid bundle id" },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "404": { "description": "Bundle not found" }
+          "400": {
+            "description": "Invalid bundle id"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "Bundle not found"
+          }
         }
       }
     },
     "/api/v1/cli/pairings": {
-      "tags": ["cli"],
       "post": {
         "summary": "Start CLI pairing (device code + user code)",
         "responses": {
@@ -645,31 +1322,52 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "device_code": { "type": "string" },
-                    "user_code": { "type": "string" },
-                    "verification_uri": { "type": "string" },
-                    "expires_in": { "type": "integer", "example": 1800 }
+                    "device_code": {
+                      "type": "string"
+                    },
+                    "user_code": {
+                      "type": "string"
+                    },
+                    "verification_uri": {
+                      "type": "string"
+                    },
+                    "expires_in": {
+                      "type": "integer",
+                      "example": 1800
+                    }
                   }
                 }
               }
             }
           }
-        }
+        },
+        "tags": [
+          "cli"
+        ]
       }
     },
     "/api/v1/cli/pairings/complete": {
-      "tags": ["cli"],
       "post": {
         "summary": "Approve pairing and receive installation token",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["code"],
-                "properties": { "code": { "type": "string" } }
+                "required": [
+                  "code"
+                ],
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  }
+                }
               }
             }
           }
@@ -682,21 +1380,34 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "status": { "type": "string", "example": "approved" },
-                    "token": { "type": "string" }
+                    "status": {
+                      "type": "string",
+                      "example": "approved"
+                    },
+                    "token": {
+                      "type": "string"
+                    }
                   }
                 }
               }
             }
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "409": { "description": "Already approved or expired" },
-          "422": { "description": "Missing code" }
-        }
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "409": {
+            "description": "Already approved or expired"
+          },
+          "422": {
+            "description": "Missing code"
+          }
+        },
+        "tags": [
+          "cli"
+        ]
       }
     },
     "/api/v1/cli/pairings/status": {
-      "tags": ["cli"],
       "post": {
         "summary": "Poll for pairing token",
         "requestBody": {
@@ -705,8 +1416,14 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["device_code"],
-                "properties": { "device_code": { "type": "string" } }
+                "required": [
+                  "device_code"
+                ],
+                "properties": {
+                  "device_code": {
+                    "type": "string"
+                  }
+                }
               }
             }
           }
@@ -719,28 +1436,48 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "status": { "type": "string", "example": "approved" },
-                    "token": { "type": "string" }
+                    "status": {
+                      "type": "string",
+                      "example": "approved"
+                    },
+                    "token": {
+                      "type": "string"
+                    }
                   }
                 }
               }
             }
           },
-          "404": { "description": "Not found" },
-          "422": { "description": "Invalid device code" }
-        }
+          "404": {
+            "description": "Not found"
+          },
+          "422": {
+            "description": "Invalid device code"
+          }
+        },
+        "tags": [
+          "cli"
+        ]
       }
     },
     "/api/v1/sync": {
-      "tags": ["sync"],
       "post": {
-        "summary": "Push episodes, annotations, checkpoints (CLI sync alias)",
-        "security": [{ "SessionCookie": [] }, { "BearerToken": [] }],
+        "summary": "Push episodes, annotations and session events (CLI sync alias)",
+        "security": [
+          {
+            "SessionCookie": []
+          },
+          {
+            "BearerToken": []
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/SyncRequest" }
+              "schema": {
+                "$ref": "#/components/schemas/SyncRequest"
+              }
             }
           }
         },
@@ -749,25 +1486,42 @@
             "description": "Synced",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/SyncResponse" }
+                "schema": {
+                  "$ref": "#/components/schemas/SyncResponse"
+                }
               }
             }
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "422": { "description": "Invalid sync payload" }
-        }
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "422": {
+            "description": "Invalid sync payload"
+          }
+        },
+        "tags": [
+          "sync"
+        ]
       }
     },
     "/api/v1/upload": {
-      "tags": ["sync"],
       "post": {
         "summary": "Canonical CLI upload endpoint",
-        "security": [{ "SessionCookie": [] }, { "BearerToken": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          },
+          {
+            "BearerToken": []
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/SyncRequest" }
+              "schema": {
+                "$ref": "#/components/schemas/SyncRequest"
+              }
             }
           }
         },
@@ -776,37 +1530,64 @@
             "description": "Synced",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/SyncResponse" }
+                "schema": {
+                  "$ref": "#/components/schemas/SyncResponse"
+                }
               }
             }
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "422": { "description": "Invalid sync payload" }
-        }
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "422": {
+            "description": "Invalid sync payload"
+          }
+        },
+        "tags": [
+          "sync"
+        ]
       }
     },
     "/v1/events": {
-      "tags": ["ingest"],
       "post": {
         "summary": "Native event ingest",
-        "security": [{ "SessionCookie": [] }, { "BearerToken": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          },
+          {
+            "BearerToken": []
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["events"],
+                "required": [
+                  "events"
+                ],
                 "properties": {
                   "events": {
                     "type": "array",
                     "items": {
                       "type": "object",
-                      "required": ["id", "occurred_at", "kind"],
+                      "required": [
+                        "id",
+                        "occurred_at",
+                        "kind"
+                      ],
                       "properties": {
-                        "id": { "type": "string" },
-                        "occurred_at": { "type": "integer" },
-                        "kind": { "type": "string" }
+                        "id": {
+                          "type": "string"
+                        },
+                        "occurred_at": {
+                          "type": "integer"
+                        },
+                        "kind": {
+                          "type": "string"
+                        }
                       }
                     },
                     "maxItems": 100
@@ -817,25 +1598,44 @@
           }
         },
         "responses": {
-          "201": { "description": "Events created" },
-          "400": { "description": "Invalid batch" },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "429": { "description": "User in cooldown" }
-        }
+          "201": {
+            "description": "Events created"
+          },
+          "400": {
+            "description": "Invalid batch"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "description": "User in cooldown"
+          }
+        },
+        "tags": [
+          "ingest"
+        ]
       }
     },
     "/api/hackatime/v1/users/current/heartbeats.bulk": {
-      "tags": ["ingest"],
       "post": {
         "summary": "WakaTime-compatible heartbeat bulk ingest",
-        "security": [{ "SessionCookie": [] }, { "BearerToken": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          },
+          {
+            "BearerToken": []
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "array",
-                "items": { "type": "object" },
+                "items": {
+                  "type": "object"
+                },
                 "minItems": 1,
                 "maxItems": 100
               }
@@ -843,48 +1643,82 @@
           }
         },
         "responses": {
-          "201": { "description": "Heartbeats created" },
-          "400": { "description": "Invalid batch" },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "429": { "description": "User in cooldown" }
-        }
+          "201": {
+            "description": "Heartbeats created"
+          },
+          "400": {
+            "description": "Invalid batch"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "description": "User in cooldown"
+          }
+        },
+        "tags": [
+          "ingest"
+        ]
       }
     },
     "/api/v1/policy/skill": {
       "get": {
-        "tags": ["policy"],
+        "tags": [
+          "policy"
+        ],
         "summary": "Server's canonical annotation policy (SKILL.md)",
         "responses": {
           "200": {
             "description": "Policy markdown",
-            "content": { "text/markdown": { "schema": { "type": "string" } } }
+            "content": {
+              "text/markdown": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           }
         }
       }
     },
     "/api/v1/users/{username}": {
       "get": {
-        "tags": ["leaderboard"],
+        "tags": [
+          "leaderboard"
+        ],
         "summary": "Public profile",
         "parameters": [
-          { "name": "username", "in": "path", "required": true, "schema": { "type": "string" } }
+          {
+            "name": "username",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
         ],
         "responses": {
           "200": {
             "description": "Public profile",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/ProfileResponse" }
+                "schema": {
+                  "$ref": "#/components/schemas/ProfileResponse"
+                }
               }
             }
           },
-          "404": { "description": "Not found or not public" }
+          "404": {
+            "description": "Not found or not public"
+          }
         }
       }
     },
     "/api/v1/leaderboard": {
       "get": {
-        "tags": ["leaderboard"],
+        "tags": [
+          "leaderboard"
+        ],
         "summary": "Top 100 users by credited seconds",
         "responses": {
           "200": {
@@ -893,7 +1727,9 @@
               "application/json": {
                 "schema": {
                   "type": "array",
-                  "items": { "$ref": "#/components/schemas/LeaderboardEntry" }
+                  "items": {
+                    "$ref": "#/components/schemas/LeaderboardEntry"
+                  }
                 }
               }
             }
@@ -902,74 +1738,212 @@
       }
     },
     "/api/v1/admin/sessions": {
-      "tags": ["admin"],
       "get": {
         "summary": "Session integrity review",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "parameters": [
-          { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 500, "default": 50 } }
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 50
+            }
+          }
         ],
         "responses": {
-          "200": { "description": "Session reviews", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/SessionReview" } } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "description": "Forbidden (not admin)" }
-        }
+          "200": {
+            "description": "Session reviews",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SessionReview"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden (not admin)"
+          }
+        },
+        "tags": [
+          "admin"
+        ]
       }
     },
     "/api/v1/admin/users": {
-      "tags": ["admin"],
       "get": {
         "summary": "List all users (query: q, limit)",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "parameters": [
-          { "name": "q", "in": "query", "schema": { "type": "string" } },
-          { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 500, "default": 50 } }
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 50
+            }
+          }
         ],
         "responses": {
-          "200": { "description": "User list", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/AdminUser" } } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "description": "Forbidden (not admin)" }
-        }
+          "200": {
+            "description": "User list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AdminUser"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden (not admin)"
+          }
+        },
+        "tags": [
+          "admin"
+        ]
       }
     },
     "/api/v1/admin/users/{id}": {
-      "tags": ["admin"],
       "get": {
         "summary": "User detail (projects, episodes, installations, hardware hashes)",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "parameters": [
-          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
         ],
         "responses": {
-          "200": { "description": "User detail", "content": { "application/json": { "schema": { "type": "object" } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "description": "Forbidden (not admin)" },
-          "404": { "description": "User not found" }
-        }
+          "200": {
+            "description": "User detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden (not admin)"
+          },
+          "404": {
+            "description": "User not found"
+          }
+        },
+        "tags": [
+          "admin"
+        ]
       }
     },
     "/api/v1/admin/users/{id}/projects": {
-      "tags": ["admin"],
       "get": {
         "summary": "User's projects with rollup stats",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "parameters": [
-          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
         ],
         "responses": {
-          "200": { "description": "User projects", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/AdminProject" } } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "description": "Forbidden (not admin)" }
-        }
+          "200": {
+            "description": "User projects",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AdminProject"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden (not admin)"
+          }
+        },
+        "tags": [
+          "admin"
+        ]
       }
     },
     "/api/v1/admin/users/{id}/admin": {
-      "tags": ["admin"],
       "post": {
         "summary": "Grant/revoke admin role",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "parameters": [
-          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
         ],
         "requestBody": {
           "required": true,
@@ -977,69 +1951,153 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["is_admin"],
-                "properties": { "is_admin": { "type": "boolean" } }
+                "required": [
+                  "is_admin"
+                ],
+                "properties": {
+                  "is_admin": {
+                    "type": "boolean"
+                  }
+                }
               }
             }
           }
         },
         "responses": {
-          "200": { "description": "Updated user", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AdminUser" } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "description": "Forbidden (not admin)" },
-          "404": { "description": "User not found" }
-        }
+          "200": {
+            "description": "Updated user",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminUser"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden (not admin)"
+          },
+          "404": {
+            "description": "User not found"
+          }
+        },
+        "tags": [
+          "admin"
+        ]
       }
     },
     "/api/v1/admin/users/{id}/ban": {
-      "tags": ["admin"],
       "post": {
         "summary": "Ban user",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "parameters": [
-          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
         ],
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
-                "properties": { "until": { "type": "string", "description": "ISO-8601 timestamp; absent = indefinite ban" } }
+                "properties": {
+                  "until": {
+                    "type": "string",
+                    "description": "ISO-8601 timestamp; absent = indefinite ban"
+                  }
+                }
               }
             }
           }
         },
         "responses": {
-          "204": { "description": "Banned" },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "description": "Forbidden (not admin)" },
-          "409": { "description": "Cannot ban admin or not found" }
-        }
+          "204": {
+            "description": "Banned"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden (not admin)"
+          },
+          "409": {
+            "description": "Cannot ban admin or not found"
+          }
+        },
+        "tags": [
+          "admin"
+        ]
       }
     },
     "/api/v1/admin/users/{id}/unban": {
-      "tags": ["admin"],
       "post": {
         "summary": "Unban user",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "parameters": [
-          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
         ],
         "responses": {
-          "204": { "description": "Unbanned" },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "description": "Forbidden (not admin)" },
-          "409": { "description": "Cannot unban admin or not found" }
-        }
+          "204": {
+            "description": "Unbanned"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden (not admin)"
+          },
+          "409": {
+            "description": "Cannot unban admin or not found"
+          }
+        },
+        "tags": [
+          "admin"
+        ]
       }
     },
     "/api/v1/admin/users/{id}/cooldown": {
-      "tags": ["admin"],
       "post": {
         "summary": "Set ingest cooldown",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "parameters": [
-          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
         ],
         "requestBody": {
           "required": true,
@@ -1047,131 +2105,691 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["until"],
-                "properties": { "until": { "type": "string", "description": "ISO-8601 timestamp" } }
+                "required": [
+                  "until"
+                ],
+                "properties": {
+                  "until": {
+                    "type": "string",
+                    "description": "ISO-8601 timestamp"
+                  }
+                }
               }
             }
           }
         },
         "responses": {
-          "204": { "description": "Cooldown set" },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "description": "Forbidden (not admin)" },
-          "409": { "description": "Cannot cooldown admin or not found" }
-        }
+          "204": {
+            "description": "Cooldown set"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden (not admin)"
+          },
+          "409": {
+            "description": "Cannot cooldown admin or not found"
+          }
+        },
+        "tags": [
+          "admin"
+        ]
       }
     },
     "/api/v1/admin/hardware-ban": {
-      "tags": ["admin"],
       "post": {
-        "summary": "Ban all users matching a SHA-256 hardware digest",
-        "security": [{ "SessionCookie": [] }],
+        "summary": "Flag matching hardware digests for admin review without blocking sync",
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["sha256_hash"],
-                "properties": { "sha256_hash": { "type": "string" } }
+                "required": [
+                  "sha256_hash"
+                ],
+                "properties": {
+                  "sha256_hash": {
+                    "type": "string"
+                  }
+                }
               }
             }
           }
         },
         "responses": {
-          "204": { "description": "Hardware ban recorded" },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "description": "Forbidden (not admin)" },
-          "422": { "description": "Invalid hash" }
+          "204": {
+            "description": "Hardware ban recorded"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden (not admin)"
+          },
+          "422": {
+            "description": "Invalid hash"
+          }
+        },
+        "tags": [
+          "admin"
+        ]
+      },
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Remove a hardware review flag",
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "sha256_hash"
+                ],
+                "properties": {
+                  "sha256_hash": {
+                    "type": "string",
+                    "pattern": "^[a-fA-F0-9]{64}$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Remove a hardware review flag"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden (not admin)"
+          }
         }
       }
     },
     "/api/v1/admin/activity": {
-      "tags": ["admin"],
       "get": {
         "summary": "Recent activity feed",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "parameters": [
-          { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 100 } }
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 100
+            }
+          }
         ],
         "responses": {
-          "200": { "description": "Activity entries", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/AdminActivity" } } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "description": "Forbidden (not admin)" }
-        }
+          "200": {
+            "description": "Activity entries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AdminActivity"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden (not admin)"
+          }
+        },
+        "tags": [
+          "admin"
+        ]
       }
     },
     "/api/v1/admin/insights": {
-      "tags": ["admin"],
       "get": {
         "summary": "System-wide stats",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "responses": {
-          "200": { "description": "Admin insights", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AdminInsights" } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "description": "Forbidden (not admin)" }
-        }
+          "200": {
+            "description": "Admin insights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminInsights"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden (not admin)"
+          }
+        },
+        "tags": [
+          "admin"
+        ]
       }
     },
     "/api/v1/admin/harness-integrity": {
-      "tags": ["admin"],
       "get": {
         "summary": "Harness hook integrity review",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "parameters": [
-          { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 500, "default": 100 } }
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 100
+            }
+          }
         ],
         "responses": {
-          "200": { "description": "Harness integrity reviews", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/HarnessIntegrityReview" } } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "description": "Forbidden (not admin)" }
-        }
+          "200": {
+            "description": "Harness integrity reviews",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/HarnessIntegrityReview"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden (not admin)"
+          }
+        },
+        "tags": [
+          "admin"
+        ]
       }
     },
     "/api/v1/admin/users/{user_id}/evidence-bundles": {
-      "tags": ["admin"],
       "get": {
         "summary": "Reviewer view of a user's redacted provenance summaries",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "parameters": [
-          { "name": "user_id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
         ],
         "responses": {
-          "200": { "description": "Bundle summaries", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/EvidenceBundleSummary" } } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "description": "Forbidden (not admin)" }
-        }
+          "200": {
+            "description": "Bundle summaries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/EvidenceBundleSummary"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden (not admin)"
+          }
+        },
+        "tags": [
+          "admin"
+        ]
       }
     },
     "/api/v1/admin/users/{user_id}/evidence-bundles/{bundle_id}": {
-      "tags": ["admin"],
       "get": {
         "summary": "Reviewer view of a redacted evidence packet",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "parameters": [
-          { "name": "user_id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } },
-          { "name": "bundle_id", "in": "path", "required": true, "schema": { "type": "string" } }
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "bundle_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
         ],
         "responses": {
-          "200": { "description": "Bundle detail", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EvidenceBundleDetail" } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "description": "Forbidden (not admin)" },
-          "404": { "description": "Not found" }
-        }
+          "200": {
+            "description": "Bundle detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvidenceBundleDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden (not admin)"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "tags": [
+          "admin"
+        ]
       }
     },
     "/api/v1/admin/users/{user_id}/risk-findings": {
-      "tags": ["admin"],
       "get": {
         "summary": "Review-only findings for a user's derived evidence",
-        "security": [{ "SessionCookie": [] }],
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
         "parameters": [
-          { "name": "user_id", "in": "path", "required": true, "schema": { "type": "integer", "format": "int64" } }
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
         ],
         "responses": {
-          "200": { "description": "Risk findings", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RiskFindings" } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "description": "Forbidden (not admin)" }
+          "200": {
+            "description": "Risk findings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RiskFindings"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden (not admin)"
+          }
+        },
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/dashboard/snapshot": {
+      "get": {
+        "tags": [
+          "user"
+        ],
+        "summary": "Dashboard snapshot with tracked time, activity timers, tokens, subagent calls, and feedback",
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Dashboard snapshot with all-time tracked time, writing/reading/waiting timers, token totals, subagent calls, and feedback",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardSnapshot"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/v1/episodes/{id}/improvement": {
+      "get": {
+        "tags": [
+          "episodes"
+        ],
+        "summary": "Owner-facing session improvement and derived turn summary",
+        "description": "Does not expose raw prompts or internal user labels.",
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Owner-facing session improvement and derived turn summary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/v1/users/{username}/stats": {
+      "get": {
+        "tags": [
+          "leaderboard"
+        ],
+        "summary": "Public profile statistics image data",
+        "parameters": [
+          {
+            "name": "username",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Public profile statistics image data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/upload": {
+      "post": {
+        "tags": [
+          "sync"
+        ],
+        "summary": "Canonical CLI sync upload",
+        "description": "Accepts a bounded derived session trace. Raw prompts and tool output are rejected.",
+        "security": [
+          {
+            "SessionCookie": []
+          },
+          {
+            "BearerToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Canonical CLI sync upload",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/v2/upload/bulk": {
+      "post": {
+        "tags": [
+          "sync"
+        ],
+        "summary": "Upload up to 20 independently idempotent sync batches",
+        "security": [
+          {
+            "SessionCookie": []
+          },
+          {
+            "BearerToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "batches"
+                ],
+                "properties": {
+                  "batches": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 20,
+                    "items": {
+                      "$ref": "#/components/schemas/SyncRequest"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Upload up to 20 independently idempotent sync batches",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkSyncResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/users/{id}/understanding": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Derived-only user understanding for staff review",
+        "description": "Never includes raw prompts, replies, code, paths, or tool output.",
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Derived-only user understanding for staff review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden (not admin)"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/users/{id}/shadow-ban": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Shadow-ban a user",
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Shadow-ban a user"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden (not admin)"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/users/{id}/unshadow": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Remove a user shadow ban",
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Remove a user shadow ban"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden (not admin)"
+          }
         }
       }
     }
@@ -1198,42 +2816,101 @@
     "schemas": {
       "Error": {
         "type": "object",
-        "required": ["error"],
-        "properties": { "error": { "type": "string" } }
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          }
+        }
       },
       "MeResponse": {
         "type": "object",
-        "required": ["id", "is_admin", "username", "profile_public", "leaderboard_opt_out"],
+        "required": [
+          "id",
+          "is_admin",
+          "username",
+          "profile_public",
+          "leaderboard_opt_out"
+        ],
         "properties": {
-          "id": { "type": "string" },
-          "is_admin": { "type": "boolean" },
-          "display_name": { "type": "string", "nullable": true },
-          "username": { "type": "string" },
-          "email": { "type": "string", "nullable": true },
-          "slack_id": { "type": "string", "nullable": true },
-          "avatar_url": { "type": "string", "nullable": true },
-          "profile_public": { "type": "boolean" },
-          "country_code": { "type": "string", "nullable": true },
-          "leaderboard_opt_out": { "type": "boolean" }
+          "id": {
+            "type": "string"
+          },
+          "is_admin": {
+            "type": "boolean"
+          },
+          "display_name": {
+            "type": "string",
+            "nullable": true
+          },
+          "username": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string",
+            "nullable": true
+          },
+          "slack_id": {
+            "type": "string",
+            "nullable": true
+          },
+          "avatar_url": {
+            "type": "string",
+            "nullable": true
+          },
+          "profile_public": {
+            "type": "boolean"
+          },
+          "country_code": {
+            "type": "string",
+            "nullable": true
+          },
+          "leaderboard_opt_out": {
+            "type": "boolean"
+          }
         }
       },
       "DashboardStats": {
         "type": "object",
         "properties": {
-          "hours_per_day": { "type": "integer" },
-          "human_ratio_permille": { "type": "integer" },
-          "agent_ratio_permille": { "type": "integer" },
-          "struggle_episodes": { "type": "integer" },
-          "mean_pesdo": { "type": "integer", "nullable": true },
+          "hours_per_day": {
+            "type": "integer"
+          },
+          "human_ratio_permille": {
+            "type": "integer"
+          },
+          "agent_ratio_permille": {
+            "type": "integer"
+          },
+          "struggle_episodes": {
+            "type": "integer"
+          },
+          "mean_pesdo": {
+            "type": "integer",
+            "nullable": true
+          },
           "habit_breakdown": {
-            "type": "object", "nullable": true,
+            "type": "object",
+            "nullable": true,
             "description": "Null until episode labels are synced; unavailable metrics are never fabricated.",
             "properties": {
-              "contextless_yelling_permille": { "type": "integer" },
-              "oneshotting_permille": { "type": "integer" },
-              "side_by_side_permille": { "type": "integer" },
-              "productive_permille": { "type": "integer" },
-              "total_episodes": { "type": "integer" }
+              "contextless_yelling_permille": {
+                "type": "integer"
+              },
+              "oneshotting_permille": {
+                "type": "integer"
+              },
+              "side_by_side_permille": {
+                "type": "integer"
+              },
+              "productive_permille": {
+                "type": "integer"
+              },
+              "total_episodes": {
+                "type": "integer"
+              }
             }
           }
         }
@@ -1241,71 +2918,260 @@
       "DashboardInsights": {
         "type": "object",
         "properties": {
-          "most_used_harness": { "type": "string", "nullable": true },
-          "primary_language": { "type": "string", "nullable": true },
-          "most_active_day": { "type": "string", "nullable": true },
-          "pesdo_score_permille": { "type": "integer", "nullable": true },
-          "outcome_factor_permille": { "type": "integer", "nullable": true }
+          "most_used_harness": {
+            "type": "string",
+            "nullable": true
+          },
+          "primary_language": {
+            "type": "string",
+            "nullable": true
+          },
+          "most_active_day": {
+            "type": "string",
+            "nullable": true
+          },
+          "pesdo_score_permille": {
+            "type": "integer",
+            "nullable": true
+          },
+          "outcome_factor_permille": {
+            "type": "integer",
+            "nullable": true
+          }
         }
       },
-      "ProjectSummary": {
+      "DashboardSnapshot": {
         "type": "object",
-        "required": ["id", "name", "total_seconds", "human_seconds", "agent_seconds"],
+        "required": [
+          "sync_status",
+          "total_human_seconds",
+          "total_agent_seconds",
+          "prompt_count",
+          "activity_seconds",
+          "subagent_calls",
+          "feedback",
+          "projects"
+        ],
+        "properties": {
+          "last_sync_at": { "type": "string", "nullable": true },
+          "sync_status": { "type": "string", "enum": ["synced", "waiting_for_first_sync"] },
+          "total_human_seconds": { "type": "integer", "format": "int64" },
+          "total_agent_seconds": { "type": "integer", "format": "int64" },
+          "prompt_count": { "type": "integer", "format": "int64" },
+          "activity_seconds": {
+            "type": "object",
+            "required": ["writing", "reading", "waiting"],
+            "properties": {
+              "writing": { "type": "integer", "format": "int64" },
+              "reading": { "type": "integer", "format": "int64" },
+              "waiting": { "type": "integer", "format": "int64" }
+            }
+          },
+          "input_tokens": { "type": "integer", "format": "int64", "nullable": true },
+          "output_tokens": { "type": "integer", "format": "int64", "nullable": true },
+          "subagent_calls": { "type": "integer", "format": "int64" },
+          "feedback": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/UserFeedback" }
+          },
+          "projects": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ProjectSnapshot" }
+          }
+        }
+      },
+      "UserFeedback": {
+        "type": "object",
+        "required": ["recorded_at", "feedback"],
+        "properties": {
+          "recorded_at": { "type": "string" },
+          "feedback": { "type": "string" }
+        }
+      },
+      "ProjectSnapshot": {
+        "type": "object",
+        "required": ["id", "name", "episode_count", "credited_seconds", "human_seconds", "agent_seconds"],
         "properties": {
           "id": { "type": "integer", "format": "int64" },
           "name": { "type": "string" },
-          "total_seconds": { "type": "integer", "format": "int64" },
+          "episode_count": { "type": "integer", "format": "int64" },
+          "credited_seconds": { "type": "integer", "format": "int64" },
           "human_seconds": { "type": "integer", "format": "int64" },
           "agent_seconds": { "type": "integer", "format": "int64" },
           "last_active": { "type": "string", "nullable": true }
         }
       },
+      "ProjectSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "total_seconds",
+          "human_seconds",
+          "agent_seconds"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "total_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "human_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "agent_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "last_active": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
       "StruggleDay": {
         "type": "object",
-        "required": ["day", "struggle_episodes", "credited_seconds", "human_seconds", "agent_seconds"],
+        "required": [
+          "day",
+          "struggle_episodes",
+          "credited_seconds",
+          "human_seconds",
+          "agent_seconds"
+        ],
         "properties": {
-          "day": { "type": "string" },
-          "struggle_episodes": { "type": "integer", "format": "int64" },
-          "credited_seconds": { "type": "integer", "format": "int64" },
-          "human_seconds": { "type": "integer", "format": "int64" },
-          "agent_seconds": { "type": "integer", "format": "int64" }
+          "day": {
+            "type": "string"
+          },
+          "struggle_episodes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "credited_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "human_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "agent_seconds": {
+            "type": "integer",
+            "format": "int64"
+          }
         }
       },
       "EpisodeSummary": {
         "type": "object",
-        "required": ["id", "started_at", "ended_at", "duration", "attempts", "resolved", "credited_seconds", "human_seconds", "agent_seconds"],
+        "required": [
+          "id",
+          "started_at",
+          "ended_at",
+          "duration",
+          "attempts",
+          "resolved",
+          "credited_seconds",
+          "human_seconds",
+          "agent_seconds"
+        ],
         "properties": {
-          "id": { "type": "string" },
-          "started_at": { "type": "string" },
-          "ended_at": { "type": "string" },
-          "duration": { "type": "integer", "format": "int64" },
-          "attempts": { "type": "integer" },
-          "resolved": { "type": "boolean" },
-          "credited_seconds": { "type": "integer", "format": "int64" },
-          "human_seconds": { "type": "integer", "format": "int64" },
-          "agent_seconds": { "type": "integer", "format": "int64" }
+          "id": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": "string"
+          },
+          "ended_at": {
+            "type": "string"
+          },
+          "duration": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "attempts": {
+            "type": "integer"
+          },
+          "resolved": {
+            "type": "boolean"
+          },
+          "credited_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "human_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "agent_seconds": {
+            "type": "integer",
+            "format": "int64"
+          }
         }
       },
       "ProjectDetail": {
         "type": "object",
-        "required": ["id", "name", "total_seconds", "human_seconds", "agent_seconds", "episodes", "rollups"],
+        "required": [
+          "id",
+          "name",
+          "total_seconds",
+          "human_seconds",
+          "agent_seconds",
+          "episodes",
+          "rollups"
+        ],
         "properties": {
-          "id": { "type": "string" },
-          "name": { "type": "string" },
-          "total_seconds": { "type": "integer", "format": "int64" },
-          "human_seconds": { "type": "integer", "format": "int64" },
-          "agent_seconds": { "type": "integer", "format": "int64" },
-          "last_active": { "type": "string", "nullable": true },
-          "episodes": { "type": "integer", "format": "int64" },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "total_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "human_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "agent_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "last_active": {
+            "type": "string",
+            "nullable": true
+          },
+          "episodes": {
+            "type": "integer",
+            "format": "int64"
+          },
           "rollups": {
             "type": "array",
             "items": {
               "type": "object",
               "properties": {
-                "day": { "type": "string" },
-                "total_seconds": { "type": "integer", "format": "int64" },
-                "human_seconds": { "type": "integer", "format": "int64" },
-                "agent_seconds": { "type": "integer", "format": "int64" }
+                "day": {
+                  "type": "string"
+                },
+                "total_seconds": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "human_seconds": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "agent_seconds": {
+                  "type": "integer",
+                  "format": "int64"
+                }
               }
             }
           }
@@ -1313,309 +3179,968 @@
       },
       "RollupEntry": {
         "type": "object",
-        "required": ["day", "credited_seconds", "human_seconds", "agent_seconds", "struggle_episodes"],
+        "required": [
+          "day",
+          "credited_seconds",
+          "human_seconds",
+          "agent_seconds",
+          "struggle_episodes"
+        ],
         "properties": {
-          "day": { "type": "string" },
-          "credited_seconds": { "type": "integer", "format": "int64" },
-          "human_seconds": { "type": "integer", "format": "int64" },
-          "agent_seconds": { "type": "integer", "format": "int64" },
-          "struggle_episodes": { "type": "integer" }
+          "day": {
+            "type": "string"
+          },
+          "credited_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "human_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "agent_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "struggle_episodes": {
+            "type": "integer"
+          }
         }
       },
       "CoachSummary": {
         "type": "object",
         "properties": {
-          "data_source": { "type": "string" },
-          "recent_derived_events": { "type": "integer", "format": "int64" },
-          "baseline_weekly_derived_events": { "type": "integer", "format": "int64", "nullable": true },
-          "patterns": { "type": "array", "items": { "$ref": "#/components/schemas/CoachPattern" } }
+          "data_source": {
+            "type": "string"
+          },
+          "recent_derived_events": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "baseline_weekly_derived_events": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "patterns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CoachPattern"
+            }
+          }
         }
       },
       "CoachPattern": {
         "type": "object",
         "properties": {
-          "code": { "type": "string" },
-          "observed_count": { "type": "integer" },
-          "priority": { "type": "string" },
-          "reason_codes": { "type": "array", "items": { "type": "string" } },
-          "tip": { "type": "string" },
-          "evidence_event_ids": { "type": "array", "items": { "type": "string" } }
+          "code": {
+            "type": "string"
+          },
+          "observed_count": {
+            "type": "integer"
+          },
+          "priority": {
+            "type": "string"
+          },
+          "reason_codes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tip": {
+            "type": "string"
+          },
+          "evidence_event_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
         }
       },
       "RiskFindings": {
         "type": "object",
         "properties": {
-          "disposition": { "type": "string" },
-          "data_source": { "type": "string" },
-          "tier": { "type": "string" },
-          "findings": { "type": "array", "items": { "$ref": "#/components/schemas/RiskFinding" } }
+          "disposition": {
+            "type": "string"
+          },
+          "data_source": {
+            "type": "string"
+          },
+          "tier": {
+            "type": "string"
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RiskFinding"
+            }
+          }
         }
       },
       "RiskFinding": {
         "type": "object",
         "properties": {
-          "code": { "type": "string" },
-          "tier": { "type": "string" },
-          "observed_count": { "type": "integer" },
-          "reason_codes": { "type": "array", "items": { "type": "string" } },
-          "event_ids": { "type": "array", "items": { "type": "string" } },
-          "reviewer_guidance": { "type": "string" }
+          "code": {
+            "type": "string"
+          },
+          "tier": {
+            "type": "string"
+          },
+          "observed_count": {
+            "type": "integer"
+          },
+          "reason_codes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "event_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "reviewer_guidance": {
+            "type": "string"
+          }
         }
       },
       "AnnotateResponse": {
         "type": "object",
-        "required": ["id", "status", "note"],
+        "required": [
+          "id",
+          "status",
+          "note"
+        ],
         "properties": {
-          "id": { "type": "integer", "format": "int64" },
-          "status": { "type": "string" },
-          "note": { "type": "string" }
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "status": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          }
         }
       },
       "ProfileResponse": {
         "type": "object",
-        "required": ["username", "is_admin"],
+        "required": [
+          "username",
+          "is_admin"
+        ],
         "properties": {
-          "username": { "type": "string" },
-          "is_admin": { "type": "boolean" },
-          "display_name": { "type": "string", "nullable": true },
-          "avatar_url": { "type": "string", "nullable": true },
-          "country_code": { "type": "string", "nullable": true }
+          "username": {
+            "type": "string"
+          },
+          "is_admin": {
+            "type": "boolean"
+          },
+          "display_name": {
+            "type": "string",
+            "nullable": true
+          },
+          "avatar_url": {
+            "type": "string",
+            "nullable": true
+          },
+          "country_code": {
+            "type": "string",
+            "nullable": true
+          }
         }
       },
       "LeaderboardEntry": {
         "type": "object",
-        "required": ["rank", "username", "credited_seconds", "projects"],
+        "required": [
+          "rank",
+          "username",
+          "credited_seconds",
+          "projects"
+        ],
         "properties": {
-          "rank": { "type": "integer" },
-          "username": { "type": "string" },
-          "display_name": { "type": "string", "nullable": true },
-          "country_code": { "type": "string", "nullable": true },
-          "credited_seconds": { "type": "integer", "format": "int64" },
-          "projects": { "type": "integer", "format": "int64" }
+          "rank": {
+            "type": "integer"
+          },
+          "username": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string",
+            "nullable": true
+          },
+          "country_code": {
+            "type": "string",
+            "nullable": true
+          },
+          "credited_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "projects": {
+            "type": "integer",
+            "format": "int64"
+          }
         }
       },
       "SessionReview": {
         "type": "object",
         "properties": {
-          "session_key": { "type": "string" },
-          "user_id": { "type": "integer", "format": "int64" },
-          "username": { "type": "string" },
-          "day": { "type": "string" },
-          "real_seconds": { "type": "number", "format": "double" },
-          "reported_seconds": { "type": "number", "format": "double", "nullable": true },
-          "delta_seconds": { "type": "number", "format": "double", "nullable": true },
-          "event_count": { "type": "integer", "format": "int64" },
-          "status": { "type": "string" },
-          "evidence": { "type": "string" }
+          "session_key": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "username": {
+            "type": "string"
+          },
+          "day": {
+            "type": "string"
+          },
+          "real_seconds": {
+            "type": "number",
+            "format": "double"
+          },
+          "reported_seconds": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "delta_seconds": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "event_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "status": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          }
         }
       },
       "AdminUser": {
         "type": "object",
         "properties": {
-          "id": { "type": "integer", "format": "int64" },
-          "username": { "type": "string" },
-          "is_admin": { "type": "boolean" },
-          "display_name": { "type": "string", "nullable": true },
-          "email": { "type": "string", "nullable": true },
-          "slack_id": { "type": "string", "nullable": true },
-          "avatar_url": { "type": "string", "nullable": true },
-          "country_code": { "type": "string", "nullable": true },
-          "profile_public": { "type": "boolean" },
-          "leaderboard_opt_out": { "type": "boolean" },
-          "projects": { "type": "integer", "format": "int64" },
-          "episodes": { "type": "integer", "format": "int64" },
-          "credited_seconds": { "type": "integer", "format": "int64" }
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "username": {
+            "type": "string"
+          },
+          "is_admin": {
+            "type": "boolean"
+          },
+          "display_name": {
+            "type": "string",
+            "nullable": true
+          },
+          "email": {
+            "type": "string",
+            "nullable": true
+          },
+          "slack_id": {
+            "type": "string",
+            "nullable": true
+          },
+          "avatar_url": {
+            "type": "string",
+            "nullable": true
+          },
+          "country_code": {
+            "type": "string",
+            "nullable": true
+          },
+          "profile_public": {
+            "type": "boolean"
+          },
+          "leaderboard_opt_out": {
+            "type": "boolean"
+          },
+          "projects": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "episodes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "credited_seconds": {
+            "type": "integer",
+            "format": "int64"
+          }
         }
       },
       "AdminProject": {
         "type": "object",
         "properties": {
-          "id": { "type": "integer", "format": "int64" },
-          "name": { "type": "string" },
-          "total_seconds": { "type": "integer", "format": "int64" },
-          "human_seconds": { "type": "integer", "format": "int64" },
-          "agent_seconds": { "type": "integer", "format": "int64" },
-          "last_active": { "type": "string", "nullable": true }
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "total_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "human_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "agent_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "last_active": {
+            "type": "string",
+            "nullable": true
+          }
         }
       },
       "AdminActivity": {
         "type": "object",
         "properties": {
-          "id": { "type": "string" },
-          "username": { "type": "string" },
-          "kind": { "type": "string" },
-          "occurred_at": { "type": "string" },
-          "payload": { "type": "object" }
+          "id": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "occurred_at": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "object"
+          }
         }
       },
       "AdminInsights": {
         "type": "object",
         "properties": {
-          "users": { "type": "integer", "format": "int64" },
-          "public_profiles": { "type": "integer", "format": "int64" },
-          "projects": { "type": "integer", "format": "int64" },
-          "episodes": { "type": "integer", "format": "int64" },
-          "credited_seconds": { "type": "integer", "format": "int64" },
-          "active_installations": { "type": "integer", "format": "int64" },
-          "active_users_7d": { "type": "integer", "format": "int64" },
-          "resolution_rate_permille": { "type": "integer", "format": "int64" },
-          "failed_batches": { "type": "integer", "format": "int64" },
-          "harnesses": { "type": "array", "items": { "type": "object" } },
-          "projects_list": { "type": "array", "items": { "type": "object" } },
-          "recently_active": { "type": "array", "items": { "type": "object" } },
-          "risky_cases": { "type": "array", "items": { "type": "object" } }
+          "users": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "public_profiles": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "projects": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "episodes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "credited_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "active_installations": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "active_users_7d": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "resolution_rate_permille": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "failed_batches": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "harnesses": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "projects_list": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "recently_active": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "risky_cases": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
         }
       },
       "HarnessIntegrityReview": {
         "type": "object",
         "properties": {
-          "username": { "type": "string" },
-          "project_id": { "type": "integer", "format": "int64" },
-          "harness": { "type": "string" },
-          "session_id": { "type": "string" },
-          "hook_events": { "type": "integer", "format": "int64" },
-          "cadence_every": { "type": "integer", "format": "int64" },
-          "cadence_remainder": { "type": "integer", "format": "int64" },
-          "cadence_anomaly": { "type": "boolean" },
-          "tampered_events": { "type": "integer", "format": "int64" }
+          "username": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "harness": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "hook_events": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cadence_every": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cadence_remainder": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cadence_anomaly": {
+            "type": "boolean"
+          },
+          "tampered_events": {
+            "type": "integer",
+            "format": "int64"
+          }
         }
       },
       "SyncRequest": {
         "type": "object",
-        "required": ["annotation_policy_sha256"],
+        "required": [
+          "annotation_policy_sha256"
+        ],
         "properties": {
-          "annotation_policy_sha256": { "type": "string" },
-          "cli_release_sha256": { "type": "string" },
-          "adapter_sha256": { "type": "object", "additionalProperties": { "type": "string" } },
-          "remote_url": { "type": "string", "nullable": true },
-          "head_sha": { "type": "string", "nullable": true },
+          "annotation_policy_sha256": {
+            "type": "string"
+          },
+          "cli_release_sha256": {
+            "type": "string"
+          },
+          "adapter_sha256": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "remote_url": {
+            "type": "string",
+            "nullable": true
+          },
+          "project_name": {
+            "type": "string",
+            "nullable": true
+          },
+          "head_sha": {
+            "type": "string",
+            "nullable": true
+          },
+          "snapshot_at_ms": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
           "commits": {
-            "type": "array", "maxItems": 100,
+            "type": "array",
+            "maxItems": 100,
             "description": "Recent commit claims for GitHub cross-checking; no messages, authors, paths or code.",
             "items": {
               "type": "object",
-              "required": ["sha", "tree_hash", "committed_at_millis", "files_changed", "lines_added", "lines_deleted"],
+              "required": [
+                "sha",
+                "tree_hash",
+                "committed_at_millis",
+                "files_changed",
+                "lines_added",
+                "lines_deleted"
+              ],
               "properties": {
-                "sha": { "type": "string" },
-                "tree_hash": { "type": "string" },
-                "committed_at_millis": { "type": "integer", "format": "int64" },
-                "files_changed": { "type": "integer" },
-                "lines_added": { "type": "integer" },
-                "lines_deleted": { "type": "integer" }
+                "sha": {
+                  "type": "string"
+                },
+                "tree_hash": {
+                  "type": "string"
+                },
+                "committed_at_millis": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "files_changed": {
+                  "type": "integer"
+                },
+                "lines_added": {
+                  "type": "integer"
+                },
+                "lines_deleted": {
+                  "type": "integer"
+                }
               }
             }
           },
-          "batch_id": { "type": "string", "nullable": true },
-          "annotations": { "type": "array", "items": { "type": "object" } },
-          "checkpoints": { "type": "array", "items": { "type": "object" } },
-          "episodes": { "type": "array", "items": { "type": "object" } },
-          "prompt_events": { "type": "array", "items": { "type": "object" } },
-          "prompt_metrics": { "type": "array", "items": { "type": "object" } },
-          "hardware_hashes": { "type": "object", "additionalProperties": { "type": "string" } },
-          "environment_class": { "type": "string" }
+          "batch_id": {
+            "type": "string",
+            "nullable": true
+          },
+          "annotations": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "episodes": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "prompt_events": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "prompt_metrics": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "token_usage": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionTokenUsage"
+            }
+          },
+          "harness_events": {
+            "type": "array",
+            "description": "Privacy-stripped harness lifecycle and tool events.",
+            "items": {
+              "type": "object"
+            }
+          },
+          "user_feedback": {
+            "type": "array",
+            "description": "Explicitly opted-in short coaching feedback; raw prompts are not accepted.",
+            "items": {
+              "type": "object"
+            }
+          },
+          "hardware_hashes": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "environment_class": {
+            "type": "string"
+          }
         }
       },
       "SyncResponse": {
         "type": "object",
-        "required": ["status", "project_id", "tampered_request"],
+        "required": [
+          "api_version",
+          "status",
+          "project_id",
+          "user_id",
+          "repository_id",
+          "annotations_synced",
+          "episodes_synced",
+          "transcript_turns_synced",
+          "prompt_events_synced",
+          "harness_events_synced",
+          "token_usage_synced",
+          "prompt_metrics_synced",
+          "user_feedback_synced",
+          "hardware_review_required",
+          "tampered_request",
+          "github_url",
+          "commits_synced",
+          "outcome_factor_permille",
+          "github_gate_reason"
+        ],
         "properties": {
-          "status": { "type": "string" },
-          "project_id": { "type": "integer", "format": "int64" },
-          "repository_id": { "type": "integer", "format": "int64", "nullable": true },
-          "annotations_synced": { "type": "integer", "format": "int64" },
-          "checkpoints_synced": { "type": "integer", "format": "int64" },
-          "episodes_synced": { "type": "integer", "format": "int64" },
-          "prompt_events_synced": { "type": "integer", "format": "int64" },
-          "prompt_metrics_synced": { "type": "integer", "format": "int64" },
-          "tampered_request": { "type": "boolean" },
-          "github_url": { "type": "string", "nullable": true },
-          "commits_synced": { "type": "integer" },
-          "outcome_factor_permille": { "type": "integer", "nullable": true, "enum": [0, 1000, null] },
-          "github_gate_reason": { "type": "string", "nullable": true }
+          "api_version": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "user_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "repository_id": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "annotations_synced": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "episodes_synced": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "transcript_turns_synced": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "prompt_events_synced": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "harness_events_synced": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "token_usage_synced": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "prompt_metrics_synced": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "user_feedback_synced": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "hardware_review_required": {
+            "type": "boolean"
+          },
+          "tampered_request": {
+            "type": "boolean"
+          },
+          "github_url": {
+            "type": "string",
+            "nullable": true
+          },
+          "commits_synced": {
+            "type": "integer"
+          },
+          "outcome_factor_permille": {
+            "type": "integer",
+            "nullable": true,
+            "enum": [
+              0,
+              1000,
+              null
+            ]
+          },
+          "github_gate_reason": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "BulkSyncResponse": {
+        "type": "object",
+        "required": ["api_version", "results"],
+        "properties": {
+          "api_version": { "type": "string" },
+          "results": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/SyncResponse" }
+          }
+        }
+      },
+      "SessionTokenUsage": {
+        "type": "object",
+        "required": ["session_digest", "input_tokens", "output_tokens"],
+        "properties": {
+          "session_digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "input_tokens": { "type": "integer", "format": "int64", "minimum": 0 },
+          "output_tokens": { "type": "integer", "format": "int64", "minimum": 0 }
         }
       },
       "EvidenceBundleRequest": {
         "type": "object",
-        "required": ["bundle_id", "schema_version", "processor_version", "processor_hash", "formula_version", "client_version", "generated_at_unix_ms", "preview_approved", "events"],
+        "required": [
+          "bundle_id",
+          "schema_version",
+          "processor_version",
+          "processor_hash",
+          "formula_version",
+          "client_version",
+          "generated_at_unix_ms",
+          "preview_approved",
+          "events"
+        ],
         "properties": {
-          "bundle_id": { "type": "string" },
-          "schema_version": { "type": "integer" },
-          "processor_version": { "type": "string" },
-          "processor_hash": { "type": "string" },
-          "formula_version": { "type": "string" },
-          "client_version": { "type": "string" },
-          "generated_at_unix_ms": { "type": "integer" },
-          "batch_seq": { "type": "integer", "nullable": true },
-          "prev_batch_hash": { "type": "string", "nullable": true },
-          "preview_approved": { "type": "boolean" },
-          "events": { "type": "array", "items": { "$ref": "#/components/schemas/DerivedEvent" } }
+          "bundle_id": {
+            "type": "string"
+          },
+          "schema_version": {
+            "type": "integer"
+          },
+          "processor_version": {
+            "type": "string"
+          },
+          "processor_hash": {
+            "type": "string"
+          },
+          "formula_version": {
+            "type": "string"
+          },
+          "client_version": {
+            "type": "string"
+          },
+          "generated_at_unix_ms": {
+            "type": "integer"
+          },
+          "batch_seq": {
+            "type": "integer",
+            "nullable": true
+          },
+          "prev_batch_hash": {
+            "type": "string",
+            "nullable": true
+          },
+          "preview_approved": {
+            "type": "boolean"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DerivedEvent"
+            }
+          }
         }
       },
       "DerivedEvent": {
         "type": "object",
-        "required": ["event_id", "ts_utc_ms", "ts_seq_idx", "source_kind", "harness", "event_kind", "session_id_hash"],
+        "required": [
+          "event_id",
+          "ts_utc_ms",
+          "ts_seq_idx",
+          "source_kind",
+          "harness",
+          "event_kind",
+          "session_id_hash"
+        ],
         "properties": {
-          "event_id": { "type": "string" },
-          "ts_utc_ms": { "type": "integer" },
-          "ts_seq_idx": { "type": "integer" },
-          "source_kind": { "type": "string", "enum": ["Transcript", "Git", "FsWatch", "Otel", "Hook"] },
-          "harness": { "type": "string" },
-          "event_kind": { "type": "string" },
-          "session_id_hash": { "type": "string" },
-          "project_id_hash": { "type": "string", "nullable": true },
-          "machine_id_hash": { "type": "string", "nullable": true },
-          "authorship": { "type": "string", "enum": ["human", "agent", "unknown"], "default": "unknown" },
-          "duration_ms": { "type": "integer", "nullable": true },
-          "lines_added": { "type": "integer", "nullable": true },
-          "lines_removed": { "type": "integer", "nullable": true },
-          "test_exit_code": { "type": "integer", "nullable": true },
-          "prompt_features": { "type": "object", "nullable": true },
-          "dialogue": { "type": "object", "nullable": true },
-          "reason_codes": { "type": "array", "items": { "type": "string" } }
+          "event_id": {
+            "type": "string"
+          },
+          "ts_utc_ms": {
+            "type": "integer"
+          },
+          "ts_seq_idx": {
+            "type": "integer"
+          },
+          "source_kind": {
+            "type": "string",
+            "enum": [
+              "Transcript",
+              "Git",
+              "FsWatch",
+              "Otel",
+              "Hook"
+            ]
+          },
+          "harness": {
+            "type": "string"
+          },
+          "event_kind": {
+            "type": "string"
+          },
+          "session_id_hash": {
+            "type": "string"
+          },
+          "project_id_hash": {
+            "type": "string",
+            "nullable": true
+          },
+          "machine_id_hash": {
+            "type": "string",
+            "nullable": true
+          },
+          "authorship": {
+            "type": "string",
+            "enum": [
+              "human",
+              "agent",
+              "unknown"
+            ],
+            "default": "unknown"
+          },
+          "duration_ms": {
+            "type": "integer",
+            "nullable": true
+          },
+          "lines_added": {
+            "type": "integer",
+            "nullable": true
+          },
+          "lines_removed": {
+            "type": "integer",
+            "nullable": true
+          },
+          "test_exit_code": {
+            "type": "integer",
+            "nullable": true
+          },
+          "prompt_features": {
+            "type": "object",
+            "nullable": true
+          },
+          "dialogue": {
+            "type": "object",
+            "nullable": true
+          },
+          "reason_codes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
         }
       },
       "EvidenceBundleResponse": {
         "type": "object",
-        "required": ["status", "bundle_id", "events_stored"],
+        "required": [
+          "status",
+          "bundle_id",
+          "events_stored"
+        ],
         "properties": {
-          "status": { "type": "string" },
-          "bundle_id": { "type": "string" },
-          "events_stored": { "type": "integer" }
+          "status": {
+            "type": "string"
+          },
+          "bundle_id": {
+            "type": "string"
+          },
+          "events_stored": {
+            "type": "integer"
+          }
         }
       },
       "EvidenceBundleSummary": {
         "type": "object",
-        "required": ["bundle_id", "processor_version", "processor_hash", "formula_version", "generated_at", "received_at", "event_count", "preview_approved"],
+        "required": [
+          "bundle_id",
+          "processor_version",
+          "processor_hash",
+          "formula_version",
+          "generated_at",
+          "received_at",
+          "event_count",
+          "preview_approved"
+        ],
         "properties": {
-          "bundle_id": { "type": "string" },
-          "processor_version": { "type": "string" },
-          "processor_hash": { "type": "string" },
-          "formula_version": { "type": "string" },
-          "generated_at": { "type": "string" },
-          "received_at": { "type": "string" },
-          "event_count": { "type": "integer", "format": "int64" },
-          "preview_approved": { "type": "boolean" }
+          "bundle_id": {
+            "type": "string"
+          },
+          "processor_version": {
+            "type": "string"
+          },
+          "processor_hash": {
+            "type": "string"
+          },
+          "formula_version": {
+            "type": "string"
+          },
+          "generated_at": {
+            "type": "string"
+          },
+          "received_at": {
+            "type": "string"
+          },
+          "event_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "preview_approved": {
+            "type": "boolean"
+          }
         }
       },
       "EvidenceBundleDetail": {
         "type": "object",
-        "required": ["summary", "events"],
+        "required": [
+          "summary",
+          "events"
+        ],
         "properties": {
-          "summary": { "$ref": "#/components/schemas/EvidenceBundleSummary" },
-          "batch_seq": { "type": "integer", "format": "int64", "nullable": true },
-          "prev_batch_hash": { "type": "string", "nullable": true },
-          "events": { "type": "array", "items": { "$ref": "#/components/schemas/StoredDerivedEvent" } }
+          "summary": {
+            "$ref": "#/components/schemas/EvidenceBundleSummary"
+          },
+          "batch_seq": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "prev_batch_hash": {
+            "type": "string",
+            "nullable": true
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StoredDerivedEvent"
+            }
+          }
         }
       },
       "StoredDerivedEvent": {
         "type": "object",
-        "required": ["event_id", "occurred_at", "event_kind", "session_id_hash", "record"],
+        "required": [
+          "event_id",
+          "occurred_at",
+          "event_kind",
+          "session_id_hash",
+          "record"
+        ],
         "properties": {
-          "event_id": { "type": "string" },
-          "occurred_at": { "type": "string" },
-          "event_kind": { "type": "string" },
-          "session_id_hash": { "type": "string" },
-          "record": { "type": "object" }
+          "event_id": {
+            "type": "string"
+          },
+          "occurred_at": {
+            "type": "string"
+          },
+          "event_kind": {
+            "type": "string"
+          },
+          "session_id_hash": {
+            "type": "string"
+          },
+          "record": {
+            "type": "object"
+          }
         }
       }
     }

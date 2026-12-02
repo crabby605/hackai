@@ -1,4 +1,4 @@
-import { getJson } from "@/app/lib/api"
+import { getJson, isDemoModeEnabled } from "@/app/lib/api"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Card, CardContent } from "@/components/ui/card"
@@ -32,7 +32,7 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
   const { sort = "time_desc" } = await searchParams
   let viewer = await getJson<{ username: string }>("/api/v1/me")
   let projects = await getJson<ProjectSummary[]>(`/api/v1/projects?sort=${encodeURIComponent(sort)}`)
-  if (process.env.NODE_ENV === "development" && (!viewer || !projects)) {
+  if ((await isDemoModeEnabled()) && (!viewer || !projects)) {
     viewer = { username: "vihaan" }
     projects = [
       { id: 1, name: "ironbind", total_seconds: 51_780, human_seconds: 31_920, agent_seconds: 19_860, last_active: new Date().toISOString(), avg_pesdo_score_permille: 782 },
@@ -108,7 +108,7 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
                     <div className="text-xs text-muted-foreground">Last active: {formatDate(p.last_active)}</div>
                   </div>
                   <div className="text-right">
-                    {p.avg_pesdo_score_permille != null && <Badge variant="outline">PESDO {p.avg_pesdo_score_permille}</Badge>}
+                    {p.avg_pesdo_score_permille != null && <Badge variant="outline">Hacker Score {p.avg_pesdo_score_permille / 10}%</Badge>}
                     <div className="mt-1 font-semibold">{formatDuration(p.total_seconds)}</div>
                     <div className="text-xs text-muted-foreground">{humanPct.toFixed(0)}% human / {agentPct.toFixed(0)}% agent</div>
                   </div>

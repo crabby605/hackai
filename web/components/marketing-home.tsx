@@ -3,17 +3,19 @@ import { buttonVariants } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
 const harnesses = [
-  { name: "Claude Code", icon: Sparkles, detail: "Local session history" },
-  { name: "Codex", icon: Command, detail: "Local session history" },
-  { name: "Gemini CLI", icon: Braces, detail: "Local session history" },
-  { name: "OpenCode", icon: CodeXml, detail: "Local session database" },
-  { name: "Aider", icon: Terminal, detail: "Conversation history import" },
+  { name: "Claude Code", icon: Sparkles, detail: "Hooks + local session history" },
+  { name: "Codex", icon: Command, detail: "Hooks + local session history" },
+  { name: "Gemini CLI", icon: Braces, detail: "MCP + local history import" },
+  { name: "OpenCode", icon: CodeXml, detail: "Plugin hooks + local session database" },
+  { name: "Aider", icon: Terminal, detail: "CLI wrapper + conversation import" },
+  { name: "Cursor", icon: Command, detail: "Prompt, tool, subagent, and session hooks" },
+  { name: "Windsurf", icon: Sparkles, detail: "Prompt and code edit hooks" },
 ]
 
 const features = [
   { icon: ChartNoAxesCombined, title: "See the work behind the output.", text: "Bring recorded sessions together by project. Review human activity, agent time, and the iterations along the way." },
   { icon: GitBranch, title: "Follow the process.", text: "Explore derived session summaries to see how you directed, revised, and verified your work." },
-  { icon: Fingerprint, title: "Keep your work yours.", text: "Raw prompts and tool output stay on your device. Dashboard sync is opt-in and uses derived records." },
+  { icon: Fingerprint, title: "Keep your work yours.", text: "Raw prompts and tool output stay on your device. Dashboard sync sends derived records; use local-only tracking to keep everything on your device." },
 ]
 
 export function MarketingHome() {
@@ -66,11 +68,11 @@ export function MarketingHome() {
       </section>
 
       <section id="harnesses" aria-labelledby="harness-heading" className="scroll-mt-8 border-y border-white/10 py-14 sm:py-20">
-        <div className="max-w-2xl"><p className="mb-4 text-xs tracking-widest text-neutral-500 uppercase">Fits your workflow</p><h2 id="harness-heading" className="text-3xl font-semibold tracking-tight sm:text-4xl">Works with your harness.</h2><p className="mt-5 text-base leading-8 text-neutral-400">Keep the tools you already build with. HackAI can collect or import local session history from these coding agents.</p></div>
+        <div className="max-w-2xl"><p className="mb-4 text-xs tracking-widest text-neutral-500 uppercase">Fits your workflow</p><h2 id="harness-heading" className="text-3xl font-semibold tracking-tight sm:text-4xl">Works with your harness.</h2><p className="mt-5 text-base leading-8 text-neutral-400">Track, import, and connect supported coding agents locally. The signals available depend on each harness.</p></div>
         <ul className="mt-9 grid list-none grid-cols-1 gap-3 p-0 min-[400px]:grid-cols-2 lg:grid-cols-5">
           {harnesses.map(({ name, icon: Icon, detail }) => <li key={name}><a href="/downloads#setup" aria-label={`${name}: view CLI setup`} className="group flex h-full flex-col gap-5 rounded-lg border border-white/10 bg-[#111] p-5 transition-colors hover:border-white/30 hover:bg-[#171717] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white"><div className="flex items-center justify-between"><Icon className="size-6 text-neutral-300" aria-hidden="true" /><ArrowUpRight className="size-4 text-neutral-600 group-hover:text-neutral-300" aria-hidden="true" /></div><div><h3 className="text-sm font-medium">{name}</h3><p className="mt-2 text-xs leading-5 text-neutral-500">{detail}</p></div></a></li>)}
         </ul>
-        <p className="mt-5 max-w-2xl text-xs leading-6 text-neutral-500">Available signals vary by harness. Aider history preserves conversation order but does not provide precise per-turn timing.</p>
+        <p className="mt-5 max-w-2xl text-xs leading-6 text-neutral-500">Tracking starts with <code>hackai track --dashboard</code>. Aider runs through the HackAI CLI wrapper; imported Aider history does not include precise per-turn timing.</p>
       </section>
 
       <section aria-labelledby="start-heading" className="flex flex-col items-start justify-between gap-7 py-16 sm:flex-row sm:items-center sm:py-20"><div><h2 id="start-heading" className="text-2xl font-semibold sm:text-3xl">Your next session, in perspective.</h2><p className="mt-3 text-sm leading-7 text-neutral-400">Install the CLI, choose a project, and start collecting locally.</p></div><a href="/downloads" className={primary}>Get HackAI <ArrowRight aria-hidden="true" /></a></section>

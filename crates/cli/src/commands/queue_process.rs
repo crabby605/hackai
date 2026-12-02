@@ -9,52 +9,88 @@ fn backoff_seconds(attempts: u32) -> u64 {
 }
 
 pub fn process_queue(root: &Path, api_token: &str, server_url: &str) -> io::Result<()> {
+    let destination = state::queue_destination(server_url, api_token);
+    let bound = state::bind_unbound_queue(root, &destination)?;
+    if bound > 0 {
+        println!("Bound {bound} offline snapshot(s) to the signed-in account for upload.");
+    }
     let queue = state::read_queue(root)?;
     if queue.is_empty() {
         println!("Queue is empty.");
         return Ok(());
     }
-    let mut remaining = Vec::new();
+    let mut results = std::collections::HashMap::new();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(io::Error::other)?
         .as_secs();
-    for mut item in queue {
+    for item in queue {
+        if item.destination.as_deref() != Some(destination.as_str()) {
+            continue;
+        }
         if now < item.next_attempt_at {
-            remaining.push(item);
             continue;
         }
         let repo_path = Path::new(&item.repo_root);
+        if !state::server_upload_consented(repo_path) {
+            continue;
+        }
         // The batch ID identifies this exact snapshot, even if local work
         // changed after a response was lost. New work gets a new batch.
-        match api::sync_to_server(server_url, api_token, item.payload.clone()) {
+        let uploaded = match api::sync_to_server(server_url, api_token, item.payload.clone()) {
             Ok(body) => {
                 println!(
                     "Synced {} · {} episode(s)",
                     body.get("project_id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("-"),
+                        .and_then(|v| v.as_i64())
+                        .map_or_else(|| "-".to_owned(), |id| id.to_string()),
                     body.get("episodes_synced")
                         .and_then(|v| v.as_i64())
                         .unwrap_or(0),
                 );
                 state::audit(repo_path, "sync")?;
+                if body
+                    .get("episodes_deferred")
+                    .and_then(|value| value.as_u64())
+                    .unwrap_or(0)
+                    > 0
+                {
+                    eprintln!("Oversized sessions in this snapshot remain in the local queue.");
+                    false
+                } else {
+                    true
+                }
             }
-            Err(e) => {
-                eprintln!("Sync failed for {}: {e}", item.project_name);
-                item.attempts = item.attempts.saturating_add(1);
-                item.next_attempt_at = now.saturating_add(backoff_seconds(item.attempts));
-                // Keep failed work durable; transient outages can last longer
-                // than five attempts and must not silently discard activity.
-                remaining.push(item);
+            Err(error) => {
+                eprintln!("Sync failed for {}: {error}", item.project_name);
+                false
             }
-        }
+        };
+        let result = if uploaded {
+            state::QueueResult::Uploaded
+        } else {
+            let attempts = item.attempts.saturating_add(1);
+            state::QueueResult::Retry {
+                attempts,
+                next_attempt_at: now.saturating_add(backoff_seconds(attempts)),
+            }
+        };
+        results.insert(item.id, result);
     }
-    state::write_queue(root, &remaining)?;
-    if !remaining.is_empty() {
+    let remaining = state::apply_queue_results(root, &results)?;
+    let held = remaining
+        .iter()
+        .filter(|item| item.destination.as_deref() != Some(destination.as_str()))
+        .count();
+    if held > 0 {
+        println!(
+            "{held} queued snapshot(s) held because their original credentials are unavailable."
+        );
+    }
+    if remaining.len() > held {
         println!(
             "{} item(s) remain in queue (will retry on next sync).",
-            remaining.len()
+            remaining.len() - held
         );
     }
     Ok(())

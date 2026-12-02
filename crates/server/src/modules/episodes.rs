@@ -19,6 +19,7 @@ pub struct EpisodeSummary {
     pub human_seconds: i64,
     pub agent_seconds: i64,
     pub credited_seconds: i64,
+    pub activity_seconds: Option<serde_json::Value>,
     pub resolved: bool,
     pub attempts: i32,
     pub pesdo_score_permille: Option<i32>,
@@ -32,6 +33,11 @@ pub struct SessionImprovement {
     pub agent_name: String,
     pub pesdo_score_permille: Option<i32>,
     pub pesdo_delta: Option<i32>,
+    pub human_seconds: i64,
+    pub agent_seconds: i64,
+    pub credited_seconds: i64,
+    pub activity_seconds: Option<serde_json::Value>,
+    pub resolved: bool,
     pub turns: Vec<ImprovementTurn>,
 }
 
@@ -62,7 +68,7 @@ pub async fn episodes_list(
                 EXTRACT(EPOCH FROM (ended_at - started_at))::BIGINT AS duration, \
                 attempts, resolved, \
                 (credited_seconds * outcome_factor_permille / 1000)::BIGINT AS credited_seconds, \
-                human_edit_seconds, agent_edit_seconds, pesdo_score_permille \
+                human_edit_seconds, agent_edit_seconds, pesdo_score_permille, activity_seconds \
          FROM productive_episodes WHERE user_id = $1 \
          ORDER BY started_at DESC LIMIT 50",
     )
@@ -95,6 +101,9 @@ pub async fn episodes_list(
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
             credited_seconds: row
                 .try_get("credited_seconds")
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+            activity_seconds: row
+                .try_get("activity_seconds")
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
             resolved: row
                 .try_get("resolved")
@@ -130,8 +139,8 @@ async fn session_improvement(
     let user_id = get_user_id(&state.db, &sub)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let owned: Option<(i64, Option<i32>, Option<String>)> = sqlx::query_as(
-        "SELECT project_id, pesdo_score_permille, harness \
+    let owned = sqlx::query(
+        "SELECT project_id, pesdo_score_permille, harness, human_edit_seconds, agent_edit_seconds, (credited_seconds * outcome_factor_permille / 1000)::BIGINT AS credited_seconds, resolved, activity_seconds \
          FROM productive_episodes WHERE id = $1 AND user_id = $2",
     )
     .bind(id)
@@ -139,7 +148,16 @@ async fn session_improvement(
     .fetch_optional(&state.db)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let (project_id, pesdo_score_permille, harness) = owned.ok_or(StatusCode::NOT_FOUND)?;
+    let owned = owned.ok_or(StatusCode::NOT_FOUND)?;
+    let project_id: i64 = owned
+        .try_get("project_id")
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let pesdo_score_permille: Option<i32> = owned
+        .try_get("pesdo_score_permille")
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let harness: Option<String> = owned
+        .try_get("harness")
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let prior_score: Option<i32> = sqlx::query_scalar(
         "SELECT pesdo_score_permille FROM productive_episodes \
          WHERE user_id = $1 AND project_id = $2 \
@@ -193,6 +211,21 @@ async fn session_improvement(
         pesdo_delta: pesdo_score_permille
             .zip(prior_score)
             .map(|(current, prior)| current - prior),
+        human_seconds: owned
+            .try_get("human_edit_seconds")
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        agent_seconds: owned
+            .try_get("agent_edit_seconds")
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        credited_seconds: owned
+            .try_get("credited_seconds")
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        activity_seconds: owned
+            .try_get("activity_seconds")
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        resolved: owned
+            .try_get("resolved")
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
         turns,
     }))
 }

@@ -138,17 +138,7 @@ download_binary() {
     local ext="tar.gz"
     [[ "$platform" == windows-* ]] && ext="zip"
 
-    # Release CLI publishes the stable installer names below. Keep a legacy
-    # target fallback so older tags remain installable during migration.
     local asset_name="${BINARY_NAME}-${platform}.${ext}"
-    local legacy_platform=""
-    case "$platform" in
-        linux-x86_64) legacy_platform="x86_64-unknown-linux-gnu" ;;
-        linux-aarch64) legacy_platform="aarch64-unknown-linux-gnu" ;;
-        macos-x86_64) legacy_platform="x86_64-apple-darwin" ;;
-        macos-aarch64) legacy_platform="aarch64-apple-darwin" ;;
-    esac
-    local legacy_asset_name="${BINARY_NAME}-${legacy_platform}.${ext}"
     local url="https://github.com/${REPO}/releases/download/${version}/${asset_name}"
     local checksum_url="${url}.sha256"
 
@@ -159,48 +149,36 @@ download_binary() {
     trap 'rm -rf "${tmp_dir:-}"' EXIT
 
     if command -v curl >/dev/null 2>&1; then
-        if ! curl -fsSL -o "${tmp_dir}/${asset_name}" "$url"; then
-            [[ -n "$legacy_platform" ]] || exit 1
-            asset_name="$legacy_asset_name"
-            url="https://github.com/${REPO}/releases/download/${version}/${asset_name}"
-            checksum_url="${url}.sha256"
-            curl -fsSL -o "${tmp_dir}/${asset_name}" "$url"
-        fi
-        curl -fsSL -o "${tmp_dir}/${asset_name}.sha256" "$checksum_url" 2>/dev/null || true
+        curl -fsSL -o "${tmp_dir}/${asset_name}" "$url"
+        curl -fsSL -o "${tmp_dir}/${asset_name}.sha256" "$checksum_url"
     elif command -v wget >/dev/null 2>&1; then
-        if ! wget -q -O "${tmp_dir}/${asset_name}" "$url"; then
-            [[ -n "$legacy_platform" ]] || exit 1
-            asset_name="$legacy_asset_name"
-            url="https://github.com/${REPO}/releases/download/${version}/${asset_name}"
-            checksum_url="${url}.sha256"
-            wget -q -O "${tmp_dir}/${asset_name}" "$url"
-        fi
-        wget -q -O "${tmp_dir}/${asset_name}.sha256" "$checksum_url" 2>/dev/null || true
+        wget -q -O "${tmp_dir}/${asset_name}" "$url"
+        wget -q -O "${tmp_dir}/${asset_name}.sha256" "$checksum_url"
     else
         log_error "curl or wget required"
         exit 1
     fi
 
-    # Verify checksum if available
-    if [[ -f "${tmp_dir}/${asset_name}.sha256" ]]; then
-        log_info "Verifying checksum..."
-        local expected actual
-        expected=$(cat "${tmp_dir}/${asset_name}.sha256" | awk '{print $1}')
-        if command -v sha256sum >/dev/null 2>&1; then
-            actual=$(sha256sum "${tmp_dir}/${asset_name}" | awk '{print $1}')
-        elif command -v shasum >/dev/null 2>&1; then
-            actual=$(shasum -a 256 "${tmp_dir}/${asset_name}" | awk '{print $1}')
-        else
-            log_warn "No sha256 tool found, skipping verification"
-        fi
-        if [[ -n "${actual:-}" && "$expected" != "$actual" ]]; then
-            log_error "Checksum mismatch! Expected: $expected, Got: $actual"
-            exit 1
-        fi
-        log_success "Checksum verified"
-    else
-        log_warn "No checksum file found, skipping verification"
+    log_info "Verifying checksum..."
+    local expected actual
+    expected=$(awk '{print $1}' "${tmp_dir}/${asset_name}.sha256" | tr '[:upper:]' '[:lower:]')
+    if [[ ! "$expected" =~ ^[a-f0-9]{64}$ ]]; then
+        log_error "Release checksum is missing or malformed"
+        exit 1
     fi
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual=$(sha256sum "${tmp_dir}/${asset_name}" | awk '{print $1}')
+    elif command -v shasum >/dev/null 2>&1; then
+        actual=$(shasum -a 256 "${tmp_dir}/${asset_name}" | awk '{print $1}')
+    else
+        log_error "No SHA-256 tool found, refusing to install"
+        exit 1
+    fi
+    if [[ "$expected" != "$actual" ]]; then
+        log_error "Checksum mismatch! Expected: $expected, got: $actual"
+        exit 1
+    fi
+    log_success "Checksum verified"
 
     # Extract
     log_info "Extracting..."

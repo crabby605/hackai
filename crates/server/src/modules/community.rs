@@ -32,12 +32,9 @@ pub struct HealthStatus {
 
 pub async fn health(State(state): State<AppState>) -> Result<Json<HealthStatus>, StatusCode> {
     let db_ok = sqlx::query("SELECT 1").fetch_one(&state.db).await.is_ok();
-    let storage = if db_ok { "operational" } else { "degraded" };
     let components = serde_json::json!({
-        "web": { "status": "operational" },
-        "auth": { "status": if db_ok { "operational" } else { "degraded" } },
-        "storage": { "status": storage },
-        "beats": { "status": "operational" },
+        "api": { "status": "operational" },
+        "database": { "status": if db_ok { "operational" } else { "degraded" } },
     });
     Ok(Json(HealthStatus {
         status: if db_ok { "operational" } else { "degraded" }.into(),
@@ -45,14 +42,6 @@ pub async fn health(State(state): State<AppState>) -> Result<Json<HealthStatus>,
         uptime_seconds: started().elapsed().as_secs(),
         components,
     }))
-}
-
-/// A deliberately unserious diagnostics endpoint.
-pub async fn teapot() -> (StatusCode, Json<serde_json::Value>) {
-    (
-        StatusCode::IM_A_TEAPOT,
-        Json(serde_json::json!({"message": "I'm a teapot"})),
-    )
 }
 
 /// Public profile visible without auth. Only returned when profile_public = TRUE.
@@ -87,6 +76,40 @@ pub async fn public_profile(
         display_name: row.try_get("display_name").ok(),
         avatar_url: row.try_get("avatar_url").ok(),
         country_code: row.try_get("country_code").ok(),
+    }))
+}
+
+#[derive(Serialize)]
+struct PublicStats {
+    username: String,
+    credited_seconds: i64,
+    sessions: i64,
+}
+
+async fn public_stats(
+    State(state): State<AppState>,
+    Path(username): Path<String>,
+) -> Result<Json<PublicStats>, StatusCode> {
+    let row = sqlx::query(
+        "SELECT u.username, COUNT(e.id)::BIGINT AS sessions,
+                COALESCE(SUM(e.credited_seconds * e.outcome_factor_permille / 1000), 0)::BIGINT AS credited_seconds
+         FROM users u
+         LEFT JOIN projects p ON p.owner_id = u.id AND p.private = FALSE AND p.deleted_at IS NULL
+         LEFT JOIN productive_episodes e ON e.project_id = p.id AND e.user_id = u.id
+         WHERE u.username = $1 AND u.profile_public = TRUE AND u.banned = FALSE AND u.shadow_banned = FALSE
+         GROUP BY u.id",
+    ).bind(username).fetch_optional(&state.db).await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?.ok_or(StatusCode::NOT_FOUND)?;
+    Ok(Json(PublicStats {
+        username: row
+            .try_get("username")
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        credited_seconds: row
+            .try_get("credited_seconds")
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        sessions: row
+            .try_get("sessions")
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
     }))
 }
 
@@ -160,9 +183,7 @@ pub async fn leaderboard(
 pub fn routes() -> axum::Router<AppState> {
     axum::Router::new()
         .route("/api/v1/health", get(health))
-        .route("/api/v2/teapot", get(teapot))
-        .route("/api/v2/coffee", get(teapot))
-        .route("/api/v2/kettle", get(teapot))
         .route("/api/v1/leaderboard", get(leaderboard))
         .route("/api/v1/users/{username}", get(public_profile))
+        .route("/api/v1/users/{username}/stats", get(public_stats))
 }

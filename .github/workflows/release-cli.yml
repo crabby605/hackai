@@ -223,16 +223,12 @@ jobs:
           & 7z a "$distDir/archives/hackai-windows-x86_64.zip" "$archivesDir/hackai.exe"
 
       - name: Generate checksums
-        shell: bash
+        shell: pwsh
         run: |
-          if command -v sha256sum >/dev/null 2>&1; then
-            SHA="sha256sum"
-          else
-            SHA="shasum -a 256"
-          fi
-          find dist -type f ! -name '*.sha256' | while read -r f; do
-            $SHA "$f" | awk '{print $1}' > "$f.sha256"
-          done
+          Get-ChildItem dist -File -Recurse | Where-Object { -not $_.Name.EndsWith('.sha256') } | ForEach-Object {
+            $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            Set-Content -LiteralPath "$($_.FullName).sha256" -Value $hash -NoNewline
+          }
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -252,6 +248,31 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+
+      - name: Generate trusted CLI release SQL
+        shell: bash
+        run: |
+          mapfile -t binaries < <(find dist -maxdepth 1 -type f -name 'hackai-*' ! -name '*.sha256' -print | sort)
+          if [ "${#binaries[@]}" -eq 0 ]; then
+            echo "No standalone CLI binaries found" >&2
+            exit 1
+          fi
+          {
+            echo "INSERT INTO trusted_cli_releases (sha256) VALUES"
+            first=true
+            for binary in "${binaries[@]}"; do
+              hash=$(sha256sum "$binary" | awk '{print $1}')
+              if [[ ! "$hash" =~ ^[0-9a-f]{64}$ ]]; then
+                echo "Invalid SHA-256 for $binary" >&2
+                exit 1
+              fi
+              if [ "$first" = false ]; then echo ","; fi
+              printf "  ('%s')" "$hash"
+              first=false
+            done
+            echo
+            echo "ON CONFLICT (sha256) DO NOTHING;"
+          } > dist/trusted-cli-releases.sql
 
       - name: List artifacts
         run: ls -laR dist/
@@ -287,5 +308,7 @@ jobs:
       - name: Upload installer to release
         uses: softprops/action-gh-release@v2
         with:
-          files: scripts/install-cli.sh
+          files: |
+            scripts/install-cli.sh
+            install.ps1
           tag_name: ${{ inputs.version || github.ref_name }}

@@ -23,13 +23,14 @@ pub fn cmd_queue_list(repo: &Path) -> io::Result<()> {
 
 pub fn cmd_queue_clear(repo: &Path) -> io::Result<()> {
     let r = state::root(repo)?;
-    state::write_queue(&r, &[])?;
+    state::clear_queue(&r)?;
     println!("Queue cleared.");
     Ok(())
 }
 
 pub fn cmd_queue_process(repo: &Path) -> io::Result<()> {
     let r = state::root(repo)?;
+    let _sync_lock = state::acquire_sync_lock(&r)?;
     let (server_url, token) = api::resolve_credentials(&r)?;
     process_queue(&r, &token, &server_url)
 }

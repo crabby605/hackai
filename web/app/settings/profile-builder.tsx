@@ -117,7 +117,7 @@ export default function ProfileBuilder({ initialProfile }: { initialProfile: Pro
           <CardHeader className="settings-card-heading"><div><h2>Your profile</h2><p>This is the name attached to your public profile.</p></div><Avatar className="profile-avatar profile-builder-avatar"><AvatarFallback>{(initialProfile.display_name ?? normalizedUsername).slice(0, 2).toUpperCase()}</AvatarFallback>{initialProfile.avatar_url && <AvatarImage src={initialProfile.avatar_url} alt="" referrerPolicy="no-referrer" />}</Avatar></CardHeader>
           <CardContent>
           <label className="field-label" htmlFor="username">Username</label>
-          <InputGroup aria-invalid={validation ? "true" : undefined}><InputGroupAddon>hackai.dev/</InputGroupAddon><InputGroupInput id="username" name="username" value={username} onChange={(event) => { setUsername(event.target.value.toLowerCase()); setState("idle"); setMessage("") }} autoCapitalize="none" autoCorrect="off" spellCheck="false" aria-describedby="username-help" /></InputGroup>
+          <InputGroup aria-invalid={validation ? "true" : undefined}><InputGroupAddon>/profile/</InputGroupAddon><InputGroupInput id="username" name="username" value={username} onChange={(event) => { setUsername(event.target.value.toLowerCase()); setState("idle"); setMessage("") }} autoCapitalize="none" autoCorrect="off" spellCheck="false" aria-describedby="username-help" /></InputGroup>
           <p className={`field-help${validation ? " field-error" : ""}${availability === "may-available" ? " field-success" : ""}`} id="username-help">{validation ?? (availability === "checking" ? "Checking availability…" : availability === "may-available" ? "Likely available. We’ll confirm it when you save." : availability === "may-taken" ? "This name may already be in use. You can still save to confirm." : "Lowercase letters, numbers, and hyphens. You can change this later.")}</p>
           <label className="field-label profile-country-label" htmlFor="country-code">Country <span>optional</span></label>
           <NativeSelect className="w-full max-w-sm" id="country-code" name="country-code" value={countryCode} onChange={(event) => { setCountryCode(event.target.value); setState("idle"); setMessage("") }} aria-describedby="country-help">
@@ -135,7 +135,7 @@ export default function ProfileBuilder({ initialProfile }: { initialProfile: Pro
             <label className={`visibility-option${!isPublic ? " selected" : ""}`}><RadioGroupItem value="private" /><span><b>Private</b><small>Only you can view your profile and activity.</small></span></label>
             <label className={`visibility-option${isPublic ? " selected" : ""}`}><RadioGroupItem value="public" /><span><b>Public</b><small>Anyone with your link can view your profile.</small></span></label>
           </RadioGroup>
-          {isPublic && <p className="public-link">Your shareable profile: <a href={profileUrl}>hackai.dev{profileUrl}</a></p>}
+          {isPublic && <p className="public-link">Your shareable profile: <a href={profileUrl}>{profileUrl}</a></p>}
           </CardContent>
         </Card>
 

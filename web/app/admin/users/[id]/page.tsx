@@ -1,3 +1,4 @@
+import { HardwareBan } from "./hardware-ban"
 import { notFound } from "next/navigation"
 import { getJson } from "@/app/lib/api"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
@@ -22,6 +23,7 @@ type Commit = {
 }
 type Account = {
   username: string; display_name: string | null; avatar_url: string | null; country_code: string | null; profile_public: boolean
+  hardware_hashes?: { kind: string; sha256_hash: string; banned: boolean; last_seen_at: string | null }[]
   projects: Project[]; episodes: Episode[]; commits: Commit[]; installations: { id: string }[]
 }
 type EvidenceBundle = { bundle_id: string; processor_version: string; formula_version: string; received_at: string; event_count: number; preview_approved: boolean }
@@ -66,7 +68,7 @@ export default async function AccountReview({ params }: { params: Promise<{ id: 
     <div className="space-y-2">{account.projects.length ? account.projects.map((project) => <Card key={project.id} size="sm"><CardContent className="flex items-center justify-between gap-4"><div><div className="font-semibold">{project.name}</div><div className="text-xs text-muted-foreground">Derived activity summary</div></div><div className="text-sm font-medium">{project.episodes} episodes · {Math.round(project.credited_seconds / 60)} min</div></CardContent></Card>) : <p className="text-sm text-muted-foreground">No projects recorded.</p>}</div>
 
     <h2 style={{ marginTop: "2rem" }}>Internal collaboration understanding</h2>
-    <p className="heading-copy">Admin-only derived classifications. This is not available to the user and never contains raw prompts, replies, code, paths, or tool output.</p>
+
     {understanding ? <><div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5"><Card size="sm"><CardContent><b>{understanding.understanding.turns_observed}</b><div className="item-meta">turns observed</div></CardContent></Card><Card size="sm"><CardContent><b>{understanding.understanding.high_information_turns}</b><div className="item-meta">high-information</div></CardContent></Card><Card size="sm"><CardContent><b>{understanding.understanding.verified_green_turns}</b><div className="item-meta">verified green</div></CardContent></Card><Card size="sm"><CardContent><b>{understanding.understanding.red_verification_turns}</b><div className="item-meta">red verification</div></CardContent></Card><Card size="sm"><CardContent><b>{understanding.understanding.recovery_loop_or_tool_error_turns}</b><div className="item-meta">loops / tool errors</div></CardContent></Card></div><Accordion className="mt-3 rounded-lg border" defaultValue={[]} multiple>{understanding.turns.map((turn) => <AccordionItem key={`${turn.episode_id}-${turn.turn}`} value={`${turn.episode_id}-${turn.turn}`}><AccordionTrigger className="px-4 hover:no-underline"><span>Episode {turn.episode_id} · turn {turn.turn}</span><span className="item-meta">{turn.user_act} → {turn.agent_state} → {turn.verification}</span></AccordionTrigger><AccordionContent className="px-4 pb-4"><p className="item-meta">Information: {turn.new_information} · signals: {turn.reason_codes.join(", ") || "none"}</p></AccordionContent></AccordionItem>)}</Accordion></> : <p className="text-sm text-muted-foreground">No derived turn classifications have been synced yet.</p>}
 
     <h2 style={{ marginTop: "2rem" }}>Claimed commits / GitHub observation</h2>
@@ -74,11 +76,17 @@ export default async function AccountReview({ params }: { params: Promise<{ id: 
     {account.commits.length ? <div className="space-y-2">{account.commits.map((commit) => <Card key={`${commit.repository}:${commit.sha}`} size="sm"><CardContent className="flex flex-wrap items-center justify-between gap-3"><div><a className="font-mono text-sm font-semibold underline" href={commit.github_url} target="_blank" rel="noreferrer">{commit.sha.slice(0, 12)}</a><div className="text-xs text-muted-foreground">{commit.repository} · {commit.files_changed} files · +{commit.lines_added} / −{commit.lines_deleted}{commit.claimed_committed_at ? ` · claimed ${new Date(commit.claimed_committed_at).toLocaleString()}` : ""}</div></div><div className="text-right text-sm"><div>{commit.outcome_factor_permille === null ? "Not a submitted HEAD" : `O=${commit.outcome_factor_permille} · ${commit.github_gate_reason ?? "unverified"}`}</div><div className="text-xs text-muted-foreground">{commit.github_observed_at ? `GitHub observed ${new Date(commit.github_observed_at).toLocaleString()}` : "No successful GitHub HEAD observation"}</div></div></CardContent></Card>)}</div> : <p className="text-sm text-muted-foreground">No commit claims recorded.</p>}
 
     <h2 style={{ marginTop: "2rem" }}>Opt-in evidence exports</h2>
-    <p className="heading-copy">Provenance summaries only. Reviewers do not see prompt text, code, file paths, or tool output.</p>
-    {bundles?.length ? <div className="space-y-2">{bundles.map((bundle) => <Card key={bundle.bundle_id} size="sm"><CardContent className="flex flex-wrap items-center justify-between gap-3"><div><div className="font-semibold">{bundle.event_count} derived event{bundle.event_count === 1 ? "" : "s"}</div><div className="text-xs text-muted-foreground">Received {new Date(bundle.received_at).toLocaleString()} · processor {bundle.processor_version} · formula {bundle.formula_version}</div></div><span className="text-sm font-medium">{bundle.preview_approved ? "Approved export" : "Recorded export"}</span></CardContent></Card>)}</div> : <p className="text-sm text-muted-foreground">No opt-in evidence exports recorded.</p>}
+
+    {bundles?.length ? <div className="space-y-2">{bundles.map((bundle) => <Card key={bundle.bundle_id} size="sm"><CardContent className="flex flex-wrap items-center justify-between gap-3"><div><div className="font-semibold">{bundle.event_count} derived event{bundle.event_count === 1 ? "" : "s"}</div><div className="text-xs text-muted-foreground">Received {new Date(bundle.received_at).toLocaleString()} · processor {bundle.processor_version} · formula {bundle.formula_version}</div></div><a className="text-sm font-medium underline" href={`/admin/users/${encodeURIComponent(id)}/evidence/${encodeURIComponent(bundle.bundle_id)}`}>Verify evidence</a></CardContent></Card>)}</div> : <p className="text-sm text-muted-foreground">No opt-in evidence exports recorded.</p>}
+
+    <h2 style={{ marginTop: "2rem" }}>Observed devices</h2>
+    <div className="space-y-2">{account.hardware_hashes?.length ? account.hardware_hashes.map(device => <Card key={`${device.kind}:${device.sha256_hash}`} size="sm"><CardContent className="flex flex-wrap items-center justify-between gap-3">
+      <div><div>{device.kind.replaceAll("_", " ")} · {device.banned ? "Flagged for review" : "No review flag"}</div><code title={device.sha256_hash}>{device.sha256_hash.slice(0, 16)}…</code>{device.last_seen_at && <div className="item-meta">Last seen {new Date(device.last_seen_at).toLocaleString()}</div>}</div>
+      <HardwareBan hash={device.sha256_hash} banned={device.banned} />
+    </CardContent></Card>) : <p className="text-sm text-muted-foreground">No device fingerprints have synced.</p>}</div>
 
     <h2 style={{ marginTop: "2rem" }}>Recorded episode review</h2>
-    <p className="heading-copy">This view contains derived timing, outcome, and ingestion metadata. It does not expose prompts, tool output, file paths, or change content.</p>
+
     {account.episodes.length ? <Accordion className="rounded-lg border" defaultValue={[]} multiple>{account.episodes.map((episode) => {
       const evidence = jsonList(episode.evidence_ids_json)
       return <AccordionItem value={episode.id} key={episode.id}>

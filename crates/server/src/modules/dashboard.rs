@@ -15,6 +15,7 @@ const SECONDS_PER_DAY: i64 = 86_400;
 #[derive(Serialize)]
 pub struct DashboardStats {
     pub hours_per_day: u64,
+    pub credited_seconds: i64,
     pub human_ratio_permille: u16,
     pub agent_ratio_permille: u16,
     pub struggle_episodes: u32,
@@ -49,12 +50,20 @@ pub struct DashboardSnapshot {
     pub sync_status: String,
     pub total_human_seconds: i64,
     pub total_agent_seconds: i64,
-    pub presence_seconds: Option<i64>,
-    pub total_inactive_seconds: Option<i64>,
+    pub prompt_count: i64,
+    pub activity_seconds: ActivitySeconds,
     pub input_tokens: Option<i64>,
     pub output_tokens: Option<i64>,
+    pub subagent_calls: i64,
     pub feedback: Vec<UserFeedback>,
     pub projects: Vec<ProjectSnapshot>,
+}
+
+#[derive(Serialize)]
+pub struct ActivitySeconds {
+    pub writing: i64,
+    pub reading: i64,
+    pub waiting: i64,
 }
 
 #[derive(Serialize)]
@@ -96,7 +105,7 @@ pub async fn dashboard_stats(
         "SELECT \
              COALESCE(SUM(human_edit_seconds), 0)::BIGINT AS human_seconds, \
              COALESCE(SUM(agent_edit_seconds), 0)::BIGINT AS agent_seconds, \
-             COALESCE(SUM((human_edit_seconds + agent_edit_seconds) * outcome_factor_permille) / 1000, 0)::BIGINT AS credited_seconds, \
+             COALESCE(SUM(credited_seconds * outcome_factor_permille / 1000), 0)::BIGINT AS credited_seconds, \
              COUNT(*) FILTER (WHERE attempts > 1)::BIGINT AS struggle_episodes, \
              COUNT(*)::BIGINT AS total_episodes, \
              AVG(pesdo_score_permille)::FLOAT8 AS mean_pesdo \
@@ -119,7 +128,11 @@ pub async fn dashboard_stats(
         .checked_mul(1000)
         .and_then(|value| value.checked_div(total))
         .unwrap_or(0) as u16;
-    let agent_ratio = 1000u16.saturating_sub(human_ratio);
+    let agent_ratio = if total == 0 {
+        0
+    } else {
+        1000u16.saturating_sub(human_ratio)
+    };
 
     let mean_pesdo: Option<f64> = row.try_get("mean_pesdo").ok().flatten();
     let mean_pesdo = mean_pesdo.map(|m| m as u16);
@@ -130,6 +143,7 @@ pub async fn dashboard_stats(
 
     Ok(Json(DashboardStats {
         hours_per_day: credited_seconds.checked_div(3600).unwrap_or(0) as u64,
+        credited_seconds,
         human_ratio_permille: human_ratio,
         agent_ratio_permille: agent_ratio,
         struggle_episodes: struggle_episodes as u32,
@@ -182,7 +196,7 @@ pub async fn dashboard_insights(
         "SELECT language AS value FROM heartbeats WHERE user_id = $1 AND language IS NOT NULL AND language <> '' GROUP BY value ORDER BY COUNT(*) DESC, value ASC LIMIT 1")
         .await?;
     let most_active_day = first_text(&state.db, user_id,
-        "SELECT to_char(day, 'YYYY-MM-DD') AS value FROM rollups WHERE user_id = $1 GROUP BY day ORDER BY SUM(credited_seconds) DESC, day DESC LIMIT 1")
+        "SELECT to_char(day, 'YYYY-MM-DD') AS value FROM project_activity_days WHERE user_id = $1 GROUP BY day ORDER BY SUM(credited_seconds) DESC, day DESC LIMIT 1")
         .await?;
     let pesdo_score_permille = first_i64(&state.db, user_id,
         "SELECT pesdo_score_permille AS value FROM productive_episodes WHERE user_id = $1 AND pesdo_score_permille IS NOT NULL ORDER BY started_at DESC LIMIT 1")
@@ -214,7 +228,9 @@ pub async fn dashboard_snapshot(
     let totals = sqlx::query(
         "SELECT COALESCE(SUM(human_edit_seconds), 0)::BIGINT AS human_seconds, \
                 COALESCE(SUM(agent_edit_seconds), 0)::BIGINT AS agent_seconds, \
-                NULLIF(COALESCE(SUM(present_seconds), 0), 0)::BIGINT AS presence_seconds \
+                COALESCE(SUM(CASE WHEN jsonb_typeof(activity_seconds) = 'object' AND COALESCE(activity_seconds ->> 'writing', '') ~ '^[0-9]{1,18}$' THEN (activity_seconds ->> 'writing')::BIGINT ELSE 0 END), 0)::BIGINT AS writing_seconds, \
+                COALESCE(SUM(CASE WHEN jsonb_typeof(activity_seconds) = 'object' AND COALESCE(activity_seconds ->> 'reading', '') ~ '^[0-9]{1,18}$' THEN (activity_seconds ->> 'reading')::BIGINT ELSE 0 END), 0)::BIGINT AS reading_seconds, \
+                COALESCE(SUM(CASE WHEN jsonb_typeof(activity_seconds) = 'object' AND COALESCE(activity_seconds ->> 'waiting', '') ~ '^[0-9]{1,18}$' THEN (activity_seconds ->> 'waiting')::BIGINT ELSE 0 END), 0)::BIGINT AS waiting_seconds \
          FROM productive_episodes WHERE user_id = $1",
     )
     .bind(user_id)
@@ -223,10 +239,44 @@ pub async fn dashboard_snapshot(
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let human_seconds = totals.try_get("human_seconds").unwrap_or(0);
     let agent_seconds = totals.try_get("agent_seconds").unwrap_or(0);
-    let presence_seconds = totals.try_get("presence_seconds").ok().flatten();
-
+    let activity_seconds = ActivitySeconds {
+        writing: totals.try_get("writing_seconds").unwrap_or(0),
+        reading: totals.try_get("reading_seconds").unwrap_or(0),
+        waiting: totals.try_get("waiting_seconds").unwrap_or(0),
+    };
+    let prompt_count = sqlx::query_scalar::<_, i64>(
+        "SELECT COALESCE(SUM(m.prompt_count), 0)::BIGINT \
+         FROM prompt_metrics m JOIN projects p ON p.id = m.project_id \
+         WHERE m.user_id = $1 AND p.deleted_at IS NULL",
+    )
+    .bind(user_id)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let last_sync_at = sqlx::query_scalar::<_, Option<String>>(
         "SELECT to_char(MAX(created_at), 'YYYY-MM-DD\"T\"HH24:MI:SSOF') FROM processed_batches WHERE user_id = $1",
+    )
+    .bind(user_id)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let (input_tokens, output_tokens) = sqlx::query_as::<_, (Option<i64>, Option<i64>)>(
+        "SELECT SUM(t.input_tokens)::BIGINT, SUM(t.output_tokens)::BIGINT
+         FROM session_token_usage t JOIN projects p ON p.id = t.project_id
+         WHERE t.user_id = $1 AND p.deleted_at IS NULL",
+    )
+    .bind(user_id)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let subagent_calls = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM harness_events h
+         JOIN projects p ON p.id = h.project_id
+         WHERE h.user_id = $1 AND p.deleted_at IS NULL
+           AND h.tool_category = 'subagent' AND h.outcome = 'observed'
+           AND h.event IN ('post-tool', 'tool-after', 'subagent-stop')",
     )
     .bind(user_id)
     .fetch_one(&state.db)
@@ -290,10 +340,11 @@ pub async fn dashboard_snapshot(
         last_sync_at,
         total_human_seconds: human_seconds,
         total_agent_seconds: agent_seconds,
-        presence_seconds,
-        total_inactive_seconds: None,
-        input_tokens: None,
-        output_tokens: None,
+        prompt_count,
+        activity_seconds,
+        input_tokens,
+        output_tokens,
+        subagent_calls,
         feedback,
         projects,
     }))

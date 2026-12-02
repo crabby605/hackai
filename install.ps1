@@ -1,53 +1,51 @@
-# HackAI Windows installer
-# Usage: iwr https://raw.githubusercontent.com/crabby605/hackai/main/install.ps1 | iex
+param(
+    [string]$Version
+)
 
+$ErrorActionPreference = "Stop"
 $repo = "crabby605/hackai"
-$binary = "hackai.exe"
-
-# Artifact name must match the release-cli build artifact (release-cli.yml).
-$arch = $env:PROCESSOR_ARCHITECTURE
-if ($arch -eq "AMD64") { $artifact = "hackai-windows-x86_64.exe" }
-else { Write-Error "Unsupported architecture: $arch"; exit 1 }
-
-$version = (Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest").tag_name
-if (-not $version) { Write-Error "Failed to fetch latest version"; exit 1 }
-
-$url = "https://github.com/$repo/releases/download/$version/$artifact"
-$checksumUrl = "${url}.sha256"
-
-Write-Host "Installing $binary $version for $artifact..."
-
-$tmpDir = [System.IO.Path]::GetTempPath()
-$tmpFile = Join-Path $tmpDir $binary
-$tmpChecksum = Join-Path $tmpDir "$binary.sha256"
-
-# Download binary
-Invoke-WebRequest -Uri $url -OutFile $tmpFile
-
-# Verify SHA-256 checksum (required — refuse to install without it)
-Invoke-WebRequest -Uri $checksumUrl -OutFile $tmpChecksum
-$expected = (Get-Content $tmpChecksum).Split()[0]
-$actual = (Get-FileHash $tmpFile -Algorithm SHA256).Hash.ToLower()
-if ($expected -ne $actual) {
-  Write-Error "Checksum mismatch: expected $expected, got $actual"
-  exit 1
+$architecture = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+if ($architecture -ne "AMD64") {
+    throw "HackAI currently ships Windows x64 binaries. Detected architecture: $architecture"
 }
 
-$installDir = if ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) {
-  "C:\Program Files\HackAI"
-} else {
-  "$env:USERPROFILE\.local\bin"
+if (-not $Version) {
+    $Version = (Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest").tag_name
+}
+if ($Version -notmatch '^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$') {
+    throw "Expected a HackAI release tag such as v0.2.0."
 }
 
-if (-not (Test-Path $installDir)) { New-Item -ItemType Directory -Force -Path $installDir }
-Move-Item $tmpFile -Destination (Join-Path $installDir $binary) -Force
+$artifact = "hackai-windows-x86_64.exe"
+$url = "https://github.com/$repo/releases/download/$Version/$artifact"
+$installDir = Join-Path $env:LOCALAPPDATA "HackAI\bin"
+$tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("hackai-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $tempDir | Out-Null
+try {
+    $download = Join-Path $tempDir $artifact
+    $checksum = Join-Path $tempDir "$artifact.sha256"
+    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $download
+    Invoke-WebRequest -UseBasicParsing -Uri "$url.sha256" -OutFile $checksum
+    $expected = ((Get-Content -LiteralPath $checksum -Raw).Trim() -split '\s+')[0]
+    if ($expected -notmatch '^[a-fA-F0-9]{64}$' -or (Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash -ne $expected) {
+        throw "HackAI download failed SHA-256 verification."
+    }
 
-# Marker file so `hackai update` knows this binary was installed by the
-# release installer and is eligible for self-update.
-New-Item -ItemType File -Path (Join-Path $installDir "$binary.release") -Force | Out-Null
+    New-Item -ItemType Directory -Force -Path $installDir | Out-Null
+    Move-Item -LiteralPath $download -Destination (Join-Path $installDir "hackai.exe") -Force
+    New-Item -ItemType File -Path (Join-Path $installDir "hackai.exe.release") -Force | Out-Null
 
-$env:PATH = "$installDir;$env:PATH"
-[Environment]::SetEnvironmentVariable("PATH", $env:PATH, "User")
+    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    if (($userPath -split ';') -notcontains $installDir) {
+        $newPath = (@($installDir, $userPath) | Where-Object { $_ }) -join ';'
+        [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
+    }
+    if (($env:Path -split ';') -notcontains $installDir) {
+        $env:Path = "$installDir;$env:Path"
+    }
 
-Write-Host "Installed $binary to $installDir"
-Write-Host "Run 'hackai --help' to get started"
+    Write-Host "Installed HackAI $Version to $installDir"
+    Write-Host "Run 'hackai --version' to verify the installation."
+} finally {
+    Remove-Item -LiteralPath $tempDir -Recurse -Force
+}

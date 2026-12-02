@@ -2,8 +2,8 @@
 
 ## Prerequisites
 
-- **Rust** 1.80+ (`rustup default stable`)
-- **Node.js** 20+ with **bun** (`curl -fsSL https://bun.sh/install | bash`)
+- **Rust** 1.85+ (`rustup default stable`; the workspace uses edition 2024)
+- **Node.js** 20.9+ with **bun** (`curl -fsSL https://bun.sh/install | bash`)
 - **PostgreSQL** 16+ (local or Docker)
 - **cargo-fuzz** for parser fuzzing: `cargo install cargo-fuzz`
 
@@ -26,13 +26,14 @@ docker run --name hackai-db -d \
 
 ## Environment
 
-Create `.env` at repo root:
+The Rust server reads these values from its process environment; it does not
+automatically load the repository `.env` file. Export them in the API terminal
+or source the file there:
 
 ```env
 DATABASE_URL=postgres://hackai:hackai@localhost:5432/hackai
-HACKAI_SERVER_URL=http://localhost:3000
-NEXT_PUBLIC_API_URL=http://localhost:3000
 FRONTEND_URL=http://localhost:3001
+HACKAI_PUBLIC_URL=http://localhost:3001
 RUST_LOG=info
 ```
 
@@ -41,10 +42,12 @@ RUST_LOG=info
 ```bash
 # Terminal 1: API server (port 3000)
 DATABASE_URL=postgres://hackai:hackai@localhost:5432/hackai \
-cargo run -p hackai-server
+FRONTEND_URL=http://localhost:3001 \
+HACKAI_PUBLIC_URL=http://localhost:3001 \
+cargo run -p hackai-server --bin hackai-server
 
 # Terminal 2: Web dashboard (port 3001)
-cd web && NEXT_PUBLIC_API_URL=http://localhost:3000 bun run dev -p 3001
+cd web && INTERNAL_API_URL=http://127.0.0.1:3000 bun run dev
 ```
 
 ## Database migrations
@@ -96,7 +99,6 @@ crates/
   scorer/       # PESDO scoring formula
   schema/       # Shared types
   gitx/         # Git utilities
-  paths/        # Path safety
   schemas/      # SQLx compile-time checked queries
 
 web/
@@ -124,3 +126,9 @@ web/
 ## Production deploy
 
 See `scripts/deploy.sh` and `deploy/` for systemd + Caddy setup on a VPS.
+
+The CLI release workflow attaches `trusted-cli-releases.sql` with the SHA-256
+hashes of the standalone release binaries. After reviewing a CLI release, an
+operator can register those exact builds with
+`psql "$DATABASE_URL" -f trusted-cli-releases.sql`; unknown builds remain
+usable but are marked for integrity review until registered.

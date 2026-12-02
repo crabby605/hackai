@@ -2,7 +2,7 @@
 
 //! Sync endpoint — pushes local tracking state to the server.
 //! Registers the project from the git remote origin and stores annotations,
-//! events, and checkpoints from local `.git/hackai/` state.
+//! events and derived records from local `.git/hackai/` state.
 
 use axum::{
     extract::State,
@@ -56,15 +56,16 @@ pub struct SyncRequest {
     /// Hash of this sync batch; re-sending the same batch is a no-op.
     #[serde(default)]
     pub batch_id: Option<String>,
+    #[serde(default)]
+    pub snapshot_at_ms: Option<i64>,
     /// Local annotations to sync
     #[serde(default)]
     pub annotations: Vec<LocalAnnotation>,
-    /// Local checkpoint state to sync
-    #[serde(default)]
-    pub checkpoints: Vec<LocalCheckpoint>,
     /// Privacy-preserving, locally derived productive-struggle episodes.
     #[serde(default)]
     pub episodes: Vec<LocalEpisode>,
+    #[serde(default)]
+    pub token_usage: Vec<hackai_schema::SessionTokenUsage>,
     /// Privacy-preserving prompt classifications; raw prompt text is rejected.
     #[serde(default)]
     pub prompt_events: Vec<LocalPromptEvent>,
@@ -92,20 +93,10 @@ pub struct BulkSyncRequest {
 }
 
 #[derive(Deserialize, Clone)]
-#[allow(dead_code)]
 pub struct LocalAnnotation {
     pub session_key: String,
     pub label: String,
     pub evidence: String,
-    #[serde(default)]
-    pub applied: Option<bool>,
-    #[serde(default)]
-    pub discount_permille: Option<i32>,
-}
-
-#[derive(Deserialize, Clone)]
-pub struct LocalCheckpoint {
-    pub cursor: String,
 }
 
 #[derive(Deserialize, Clone)]
@@ -125,6 +116,8 @@ pub struct LocalEpisode {
     pub files_touched: Vec<String>,
     pub human_edit_seconds: u64,
     pub agent_edit_seconds: u64,
+    #[serde(default)]
+    pub activity_seconds: std::collections::BTreeMap<String, u64>,
     pub resolved: bool,
     pub credited_seconds: u64,
     #[serde(default)]
@@ -146,7 +139,7 @@ pub struct LocalTranscriptTurn {
     pub fullcaps: bool,
     pub answers_question: bool,
     pub agent_state: String,
-    pub verification: String,
+    pub verification: hackai_schema::VerificationState,
     pub files_changed_bucket: u8,
     pub tool_errors: u8,
     #[serde(default)]
@@ -191,7 +184,7 @@ fn valid_harness_event(event: &LocalHarnessEvent) -> bool {
     event.schema_version == 1
         && matches!(
             event.harness.as_str(),
-            "codex" | "claude-code" | "opencode" | "antigravity" | "aider"
+            "codex" | "claude-code" | "opencode" | "antigravity" | "aider" | "cursor" | "windsurf"
         )
         && matches!(
             event.event.as_str(),
@@ -206,6 +199,8 @@ fn valid_harness_event(event: &LocalHarnessEvent) -> bool {
                 | "retry"
                 | "user-prompt"
                 | "prompt"
+                | "post-write-code"
+                | "subagent-stop"
         )
         && safe_metadata(&event.session_id, 128)
         && (0..=253_402_300_799_999).contains(&event.occurred_at_unix_ms)
@@ -218,6 +213,73 @@ fn valid_harness_event(event: &LocalHarnessEvent) -> bool {
             .prompt_id
             .as_deref()
             .is_none_or(|id| safe_metadata(id, 64))
+}
+
+fn valid_prompt_event(event: &LocalPromptEvent) -> bool {
+    safe_metadata(&event.harness, 64)
+        && safe_metadata(&event.session_id, 128)
+        && (0..=253_402_300_799_999).contains(&event.occurred_at_unix_ms)
+        && event.signals.is_object()
+        && serde_json::to_vec(&event.signals).is_ok_and(|signals| signals.len() <= 16 * 1024)
+        && !contains_prompt_text(&event.signals)
+}
+
+fn valid_commit_claim(commit: &SyncCommitClaim) -> bool {
+    valid_commit_hash(&commit.sha)
+        && valid_commit_hash(&commit.tree_hash)
+        && (0..=253_402_300_799_999).contains(&commit.committed_at_millis)
+        && commit.files_changed <= 1_000_000
+        && commit.lines_added <= 100_000_000
+        && commit.lines_deleted <= 100_000_000
+}
+
+fn valid_prompt_metric(metric: &LocalPromptMetric) -> bool {
+    (0..=253_402_300_799).contains(&metric.day_start_unix)
+        && (1..=1_000_000).contains(&metric.prompt_count)
+        && metric.proficiency_sum_permille >= 0
+        && metric.slop_sum_permille >= 0
+        && metric.proficiency_sum_permille <= metric.prompt_count * 1000
+        && metric.slop_sum_permille <= metric.prompt_count * 1000
+}
+
+fn valid_user_feedback(feedback: &LocalUserFeedback) -> bool {
+    let word_count = feedback.feedback.split_whitespace().count();
+    (0..=253_402_300_799_999).contains(&feedback.recorded_at_unix_ms)
+        && (1..=50).contains(&word_count)
+        && feedback.feedback.len() <= 600
+        && !feedback.feedback.chars().any(char::is_control)
+}
+
+fn valid_sync_records(req: &SyncRequest) -> bool {
+    req.episodes.iter().all(valid_episode)
+        && req.harness_events.iter().all(valid_harness_event)
+        && req.prompt_events.iter().all(valid_prompt_event)
+        && req.commits.len() <= 100
+        && req.commits.iter().all(valid_commit_claim)
+        && req
+            .head_sha
+            .as_deref()
+            .is_none_or(|sha| sha.is_empty() || valid_commit_hash(sha))
+        && req.annotations.iter().all(|annotation| {
+            crate::annotations::VALID_LABELS.contains(&annotation.label.as_str())
+                && safe_metadata(&annotation.session_key, 128)
+                && safe_metadata(&annotation.evidence, 1_024)
+                && !annotation.evidence.trim().is_empty()
+        })
+        && req.token_usage.iter().all(|usage| {
+            usage.session_digest.len() == 64
+                && usage
+                    .session_digest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+                && usage.input_tokens <= 1_000_000_000_000
+                && usage.output_tokens <= 1_000_000_000_000
+        })
+        && req.prompt_metrics.iter().all(valid_prompt_metric)
+        && req.user_feedback.iter().all(valid_user_feedback)
+        && req
+            .snapshot_at_ms
+            .is_none_or(|timestamp| (1..=253_402_300_799_999).contains(&timestamp))
 }
 
 #[derive(Deserialize, Clone)]
@@ -297,10 +359,8 @@ fn valid_transcript_turn(turn: &LocalTranscriptTurn) -> bool {
             | "tool_error"
             | "blocked"
             | "looping"
-    ) && matches!(
-        turn.verification.as_str(),
-        "green" | "red" | "none" | "unverified"
-    ) && safe_metadata(&turn.event_id, 256)
+    ) && turn.act_confidence_permille <= 1_000
+        && safe_metadata(&turn.event_id, 256)
         && turn.reason_codes.len() <= 16
         && turn.reason_codes.iter().all(|code| {
             (1..=64).contains(&code.len())
@@ -345,14 +405,17 @@ pub struct SyncResponse {
     pub api_version: &'static str,
     pub status: &'static str,
     pub project_id: i64,
+    pub user_id: i64,
     pub repository_id: Option<i64>,
     pub annotations_synced: i64,
-    pub checkpoints_synced: i64,
     pub episodes_synced: i64,
+    pub transcript_turns_synced: u64,
     pub prompt_events_synced: i64,
     pub harness_events_synced: i64,
+    pub token_usage_synced: usize,
     pub prompt_metrics_synced: i64,
     pub user_feedback_synced: i64,
+    pub hardware_review_required: bool,
     pub tampered_request: bool,
     pub github_url: Option<String>,
     pub commits_synced: usize,
@@ -370,7 +433,7 @@ pub fn routes() -> axum::Router<AppState> {
     // v2 is the canonical session-trace upload contract. v1 remains available
     // for installed CLIs and advertises deprecation headers until sunset.
     axum::Router::new()
-        .route("/api/v2/upload", post(sync))
+        .route(hackai_schema::routes::UPLOAD, post(sync))
         .route("/api/v2/upload/bulk", post(sync_bulk))
         .route("/api/v1/upload", post(sync_legacy))
         .route("/api/v1/sync", post(sync_legacy))
@@ -424,14 +487,10 @@ async fn sync(
     headers: HeaderMap,
     Json(req): Json<SyncRequest>,
 ) -> Result<Json<SyncResponse>, StatusCode> {
-    // Reject the complete request before any writes rather than acknowledging
-    // success while silently dropping invalid or oversized episode records.
-    if req.episodes.iter().any(|episode| !valid_episode(episode))
-        || req
-            .harness_events
-            .iter()
-            .any(|event| !valid_harness_event(event))
-    {
+    // Validate the complete request before writing anything. This keeps an
+    // invalid child record from being silently skipped while the CLI advances
+    // its event cursors or records the batch as complete.
+    if !valid_sync_records(&req) {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
     let sub = crate::auth::extract_current_user(&state.auth, &state.db, &headers)
@@ -471,35 +530,29 @@ async fn sync(
     {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
-    for hash in req.hardware_hashes.values() {
-        let banned: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM hardware_bans WHERE sha256_hash = $1)")
-                .bind(hash)
-                .fetch_one(&state.db)
-                .await
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        if banned {
-            // Flag for review instead of instant ban - create a review case
-            let cluster_key = format!("hardware-ban:{hash}");
-            let cluster_id: i64 = sqlx::query_scalar(
-                "INSERT INTO review_clusters (cluster_key) VALUES ($1) ON CONFLICT (cluster_key) DO UPDATE SET updated_at = now() RETURNING id"
-            )
-                .bind(&cluster_key)
-                .fetch_one(&state.db)
-                .await
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-            let dedupe_key = format!("hardware-ban:{user_id}:{hash}");
-            let _ = sqlx::query(
-                "INSERT INTO review_cases (cluster_id, subject_user_id, dedupe_key, priority, summary) VALUES ($1, $2, $3, 5, 'User hardware hash matches banned hash') ON CONFLICT (dedupe_key) DO UPDATE SET updated_at = now()"
-            )
-                .bind(cluster_id)
-                .bind(user_id)
-                .bind(&dedupe_key)
-                .execute(&state.db)
-                .await;
-            // Don't auto-ban, just flag for review
-        }
-    }
+    let presented_hashes: Vec<&str> = req.hardware_hashes.values().map(String::as_str).collect();
+    let presented_banned_hashes: Vec<String> = sqlx::query_scalar(
+        "SELECT rtrim(sha256_hash)::text FROM hardware_bans WHERE sha256_hash = ANY($1::bpchar[])",
+    )
+    .bind(&presented_hashes)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    // Keep account-level review signals sticky across collector changes or
+    // clients that stop reporting a previously seen identifier. A new
+    // fingerprint must not hide another banned hash already linked to the
+    // account; this flags review but never rejects the sync.
+    let linked_banned_hashes: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT rtrim(f.sha256_hash)::text FROM hardware_fingerprints f \
+         JOIN hardware_bans b USING (sha256_hash) WHERE f.user_id = $1",
+    )
+    .bind(user_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let hardware_review_hashes =
+        merge_hardware_review_hashes(presented_banned_hashes, linked_banned_hashes);
+    let hardware_review_required = !hardware_review_hashes.is_empty();
     for (kind, hash) in &req.hardware_hashes {
         sqlx::query(
             "INSERT INTO hardware_fingerprints (user_id, kind, sha256_hash, environment_class) VALUES ($1, $2, $3, $4) \
@@ -513,6 +566,9 @@ async fn sync(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         if req.environment_class == "physical" {
+            if hardware_review_hashes.iter().any(|banned| banned == hash) {
+                continue;
+            }
             let linked_users = sqlx::query_scalar::<_, i64>("SELECT user_id FROM hardware_fingerprints WHERE sha256_hash = $1 AND user_id <> $2")
                 .bind(hash)
                 .bind(user_id)
@@ -602,22 +658,9 @@ async fn sync(
         None
     };
 
-    if req.commits.len() > 100
-        || req.commits.iter().any(|commit| {
-            !valid_commit_hash(&commit.sha)
-                || !valid_commit_hash(&commit.tree_hash)
-                || commit.committed_at_millis < 0
-                || commit.files_changed > 1_000_000
-                || commit.lines_added > 100_000_000
-                || commit.lines_deleted > 100_000_000
-        })
-        || req
-            .head_sha
-            .as_deref()
-            .is_some_and(|sha| !sha.is_empty() && !valid_commit_hash(sha))
-    {
-        return Err(StatusCode::UNPROCESSABLE_ENTITY);
-    }
+    // Device bans create an admin-review signal, not a sync rejection. Store
+    // the flag independently so idempotent retries still surface it.
+    record_hardware_review_flags(&state.db, user_id, &hardware_review_hashes).await?;
 
     // Idempotent on batch hash: a batch already applied for this user is skipped
     // wholesale so retries never duplicate episodes or double-count credit.
@@ -637,14 +680,17 @@ async fn sync(
                 api_version: "v2",
                 status: "synced",
                 project_id,
+                user_id,
                 repository_id,
                 annotations_synced: 0,
-                checkpoints_synced: 0,
                 episodes_synced: 0,
+                transcript_turns_synced: 0,
                 prompt_events_synced: 0,
                 harness_events_synced: 0,
+                token_usage_synced: 0,
                 prompt_metrics_synced: 0,
                 user_feedback_synced: 0,
+                hardware_review_required,
                 tampered_request,
                 github_url: github_url.map(|(o, n)| format!("https://github.com/{}/{}", o, n)),
                 commits_synced: 0,
@@ -703,14 +749,17 @@ async fn sync(
                 api_version: "v2",
                 status: "synced",
                 project_id,
+                user_id,
                 repository_id,
                 annotations_synced: 0,
-                checkpoints_synced: 0,
                 episodes_synced: 0,
+                transcript_turns_synced: 0,
                 prompt_events_synced: 0,
                 harness_events_synced: 0,
+                token_usage_synced: 0,
                 prompt_metrics_synced: 0,
                 user_feedback_synced: 0,
+                hardware_review_required,
                 tampered_request,
                 github_url: github_url.map(|(o, n)| format!("https://github.com/{}/{}", o, n)),
                 commits_synced: 0,
@@ -818,44 +867,39 @@ async fn sync(
     // Sync annotations
     let mut annotations_synced: i64 = 0;
     for ann in &req.annotations {
-        if !crate::annotations::VALID_LABELS.contains(&ann.label.as_str())
-            || !safe_metadata(&ann.session_key, 128)
-            || !safe_metadata(&ann.evidence, 1_024)
-        {
-            continue;
-        }
-        sqlx::query(
-            "INSERT INTO annotations (user_id, session_key, label, evidence, applied, discount_permille) \
-             VALUES ($1, $2, $3, $4, $5, $6)",
+        let result = sqlx::query(
+            "INSERT INTO annotations (user_id, project_id, session_key, label, evidence, applied, discount_permille) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7) \
+             ON CONFLICT (user_id, (COALESCE(project_id, 0)), session_key, label, evidence) \
+             WHERE octet_length(session_key) <= 128 AND octet_length(evidence) <= 1_024 \
+             DO NOTHING",
         )
         .bind(user_id)
+        .bind(project_id)
         .bind(&ann.session_key)
         .bind(&ann.label)
         .bind(&ann.evidence)
-        .bind(false)    // applied is always server-forced; client value ignored
-        .bind(0)        // discount_permille is always server-forced; client value ignored
+        .bind(false)    // annotations begin unapplied
+        .bind(0)        // only server policy may apply discounts
         .execute(&mut *tx)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        annotations_synced += 1;
+        annotations_synced += i64::from(result.rows_affected() > 0);
     }
 
-    // Sync checkpoints
-    let mut checkpoints_synced: i64 = 0;
-    for cp in &req.checkpoints {
-        if !safe_metadata(&cp.cursor, 1_024) {
-            continue;
-        }
-        sqlx::query("INSERT INTO checkpoints (user_id, cursor) VALUES ($1, $2)")
-            .bind(user_id)
-            .bind(&cp.cursor)
-            .execute(&mut *tx)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        checkpoints_synced += 1;
-    }
-
+    let snapshot_at_ms = req
+        .snapshot_at_ms
+        .filter(|timestamp| *timestamp > 0)
+        .map(|timestamp| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| {
+                    i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+                });
+            timestamp.min(now)
+        });
     let mut episodes_synced: i64 = 0;
+    let mut transcript_turns_synced = 0_u64;
     for episode in &req.episodes {
         let started_seconds = episode.started_at.0 / 1_000;
         let ended_seconds = episode.ended_at.0 / 1_000;
@@ -874,18 +918,23 @@ async fn sync(
             .iter()
             .map(|path| hex::encode(hmac_sha256(files_hmac_secret(&state), path.as_bytes())))
             .collect();
-        let episode_id: i64 = sqlx::query_scalar(
+        let episode_id: Option<i64> = sqlx::query_scalar(
             "INSERT INTO productive_episodes \
              (user_id, project_id, session_key, harness, started_at, ended_at, attempts, signatures, files_touched, \
-              human_edit_seconds, agent_edit_seconds, resolved, credited_seconds, evidence_ids, formula_version, batch_id, outcome_factor_permille, pesdo_score_permille) \
-             VALUES ($1, $2, $3, $4, to_timestamp($5), to_timestamp($6), $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) \
+              human_edit_seconds, agent_edit_seconds, resolved, credited_seconds, evidence_ids, formula_version, batch_id, outcome_factor_permille, pesdo_score_permille, activity_seconds, snapshot_at_ms) \
+             VALUES ($1, $2, $3, $4, to_timestamp($5), to_timestamp($6), $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20) \
              ON CONFLICT (user_id, project_id, session_key, started_at) DO UPDATE SET \
                harness = EXCLUDED.harness, ended_at = EXCLUDED.ended_at, attempts = EXCLUDED.attempts, signatures = EXCLUDED.signatures, \
                files_touched = EXCLUDED.files_touched, human_edit_seconds = EXCLUDED.human_edit_seconds, \
                agent_edit_seconds = EXCLUDED.agent_edit_seconds, resolved = EXCLUDED.resolved, \
                credited_seconds = EXCLUDED.credited_seconds, evidence_ids = EXCLUDED.evidence_ids, \
                formula_version = EXCLUDED.formula_version, outcome_factor_permille = EXCLUDED.outcome_factor_permille, \
-               pesdo_score_permille = EXCLUDED.pesdo_score_permille \
+               pesdo_score_permille = EXCLUDED.pesdo_score_permille, activity_seconds = COALESCE(EXCLUDED.activity_seconds, productive_episodes.activity_seconds), \
+               snapshot_at_ms = EXCLUDED.snapshot_at_ms, batch_id = EXCLUDED.batch_id \
+             WHERE (EXCLUDED.snapshot_at_ms IS NOT NULL AND \
+                 (productive_episodes.snapshot_at_ms IS NULL OR EXCLUDED.snapshot_at_ms > productive_episodes.snapshot_at_ms)) \
+               OR (EXCLUDED.snapshot_at_ms IS NULL AND productive_episodes.snapshot_at_ms IS NULL \
+                   AND EXCLUDED.ended_at > productive_episodes.ended_at) \
              RETURNING id",
         )
         .bind(user_id)
@@ -906,21 +955,29 @@ async fn sync(
         .bind(req.batch_id.as_deref())
         .bind(gate.outcome_factor_permille)
         .bind(episode.pesdo_score_permille.map(i32::from))
-        .fetch_one(&mut *tx)
+        .bind((!episode.activity_seconds.is_empty()).then(|| serde_json::json!(episode.activity_seconds)))
+        .bind(snapshot_at_ms)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|error| {
             eprintln!("episode sync insert failed: {error}");
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
 
+        let Some(episode_id) = episode_id else {
+            continue;
+        };
+
         // Replace this episode's derived trace as a unit. The parent upsert
         // makes retries idempotent; deleting dependent rows prevents stale
         // classifications after the local processor is rerun.
-        sqlx::query("DELETE FROM derived_session_transcript_turns WHERE episode_id = $1")
-            .bind(episode_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        if snapshot_at_ms.is_some() || !episode.transcript_turns.is_empty() {
+            sqlx::query("DELETE FROM derived_session_transcript_turns WHERE episode_id = $1")
+                .bind(episode_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        }
         for (turn_index, turn) in episode.transcript_turns.iter().enumerate() {
             sqlx::query(
                 "INSERT INTO derived_session_transcript_turns \
@@ -939,7 +996,7 @@ async fn sync(
             .bind(turn.fullcaps)
             .bind(turn.answers_question)
             .bind(&turn.agent_state)
-            .bind(&turn.verification)
+            .bind(turn.verification.as_str())
             .bind(i16::from(turn.files_changed_bucket))
             .bind(i16::from(turn.tool_errors))
             .bind(serde_json::json!(turn.reason_codes))
@@ -948,42 +1005,42 @@ async fn sync(
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         }
         episodes_synced += 1;
+        transcript_turns_synced += episode.transcript_turns.len() as u64;
     }
 
     let mut harness_events_synced = 0;
     for event in &req.harness_events {
-        sqlx::query("INSERT INTO harness_events (user_id, project_id, harness, session_id, event, occurred_at, tool_category, outcome, prompt_id) VALUES ($1, $2, $3, $4, $5, to_timestamp($6::double precision / 1000), $7, $8, $9) ON CONFLICT DO NOTHING")
+        if event.tool_category == "other" && event.outcome == "observed" {
+            continue;
+        }
+        let result = sqlx::query("INSERT INTO harness_events (user_id, project_id, harness, session_id, event, occurred_at, tool_category, outcome, prompt_id) VALUES ($1, $2, $3, $4, $5, to_timestamp($6::double precision / 1000), $7, $8, $9) ON CONFLICT DO NOTHING")
             .bind(user_id).bind(project_id).bind(&event.harness).bind(&event.session_id)
             .bind(&event.event).bind(event.occurred_at_unix_ms).bind(&event.tool_category).bind(&event.outcome)
             .bind(&event.prompt_id)
             .execute(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        harness_events_synced += 1;
+        harness_events_synced += i64::from(result.rows_affected() > 0);
     }
     let mut prompt_events_synced = 0;
     for event in &req.prompt_events {
-        if event.session_id.is_empty()
-            || event.session_id.len() > 128
-            || event.occurred_at_unix_ms < 0
-            || contains_prompt_text(&event.signals)
-        {
-            continue;
-        }
         sqlx::query("INSERT INTO prompt_events (user_id, project_id, harness, session_id, occurred_at, pasted_environment_hint, tampered_request, signals) VALUES ($1, $2, $3, $4, to_timestamp($5::double precision / 1000), $6, $7, $8) ON CONFLICT (user_id, project_id, session_id, occurred_at) DO UPDATE SET harness = EXCLUDED.harness, pasted_environment_hint = EXCLUDED.pasted_environment_hint, tampered_request = EXCLUDED.tampered_request, signals = EXCLUDED.signals")
             .bind(user_id).bind(project_id).bind(&event.harness).bind(&event.session_id).bind(event.occurred_at_unix_ms).bind(event.pasted_environment_hint).bind(tampered_request).bind(&event.signals).execute(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         prompt_events_synced += 1;
     }
 
     let mut prompt_metrics_synced = 0;
+    for usage in &req.token_usage {
+        sqlx::query(
+            "INSERT INTO session_token_usage (user_id, project_id, session_digest, input_tokens, output_tokens)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (user_id, project_id, session_digest) DO UPDATE SET
+             input_tokens = GREATEST(session_token_usage.input_tokens, EXCLUDED.input_tokens),
+             output_tokens = GREATEST(session_token_usage.output_tokens, EXCLUDED.output_tokens)",
+        ).bind(user_id).bind(project_id).bind(&usage.session_digest)
+            .bind(usage.input_tokens as i64).bind(usage.output_tokens as i64)
+            .execute(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
+
     for metric in &req.prompt_metrics {
-        if metric.day_start_unix < 0
-            || metric.prompt_count <= 0
-            || metric.proficiency_sum_permille < 0
-            || metric.slop_sum_permille < 0
-            || metric.proficiency_sum_permille > metric.prompt_count * 1000
-            || metric.slop_sum_permille > metric.prompt_count * 1000
-        {
-            continue;
-        }
         sqlx::query(
             "INSERT INTO prompt_metrics (user_id, project_id, day_start, prompt_count, proficiency_sum_permille, slop_sum_permille) VALUES ($1, $2, to_timestamp($3), $4, $5, $6) ON CONFLICT (user_id, project_id, day_start) DO UPDATE SET prompt_count = EXCLUDED.prompt_count, proficiency_sum_permille = EXCLUDED.proficiency_sum_permille, slop_sum_permille = EXCLUDED.slop_sum_permille",
         )
@@ -997,15 +1054,7 @@ async fn sync(
 
     let mut user_feedback_synced = 0;
     for feedback in &req.user_feedback {
-        let word_count = feedback.feedback.split_whitespace().count();
-        if feedback.recorded_at_unix_ms < 0
-            || !(1..=50).contains(&word_count)
-            || feedback.feedback.len() > 600
-            || feedback.feedback.chars().any(char::is_control)
-        {
-            continue;
-        }
-        sqlx::query(
+        let result = sqlx::query(
             "INSERT INTO user_feedback (user_id, project_id, recorded_at, feedback) \
              VALUES ($1, $2, to_timestamp($3::double precision / 1000), $4) \
              ON CONFLICT (user_id, project_id, recorded_at) DO NOTHING",
@@ -1017,7 +1066,7 @@ async fn sync(
         .execute(&mut *tx)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        user_feedback_synced += 1;
+        user_feedback_synced += i64::from(result.rows_affected() > 0);
     }
 
     tx.commit()
@@ -1042,20 +1091,83 @@ async fn sync(
         api_version: "v2",
         status: "synced",
         project_id,
+        user_id,
         repository_id,
         annotations_synced,
-        checkpoints_synced,
         episodes_synced,
+        transcript_turns_synced,
         prompt_events_synced,
         harness_events_synced,
+        token_usage_synced: req.token_usage.len(),
         prompt_metrics_synced,
         user_feedback_synced,
+        hardware_review_required,
         tampered_request,
         github_url: github_url.map(|(o, n)| format!("https://github.com/{}/{}", o, n)),
         commits_synced,
         outcome_factor_permille: Some(gate.outcome_factor_permille),
         github_gate_reason: Some(gate.reason),
     }))
+}
+
+async fn record_hardware_review_flags(
+    db: &sqlx::PgPool,
+    user_id: i64,
+    hashes: &[String],
+) -> Result<(), StatusCode> {
+    if hashes.is_empty() {
+        return Ok(());
+    }
+    let mut tx = db
+        .begin()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    for hash in hashes {
+        let cluster_key = format!("banned-hardware:{hash}");
+        let cluster_id: i64 = sqlx::query_scalar(
+            "INSERT INTO review_clusters (cluster_key) VALUES ($1) \
+             ON CONFLICT (cluster_key) DO UPDATE SET updated_at = now() RETURNING id",
+        )
+        .bind(&cluster_key)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let dedupe_key = format!("banned-hardware:{user_id}:{hash}");
+        let case_id: i64 = sqlx::query_scalar(
+            "INSERT INTO review_cases (cluster_id, subject_user_id, dedupe_key, priority, summary) \
+             VALUES ($1, $2, $3, 50, 'Banned hardware identity observed during sync; review required') \
+             ON CONFLICT (dedupe_key) DO UPDATE SET updated_at = now(), \
+               status = CASE WHEN review_cases.status IN ('passed', 'closed') THEN 'open' ELSE review_cases.status END \
+             RETURNING id",
+        )
+        .bind(cluster_id)
+        .bind(user_id)
+        .bind(&dedupe_key)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        sqlx::query(
+            "INSERT INTO review_case_edges (case_id, edge_type, strength, subject_value) \
+             VALUES ($1, 'banned_hardware_identity', 'strong', $2) \
+             ON CONFLICT (case_id, edge_type, subject_value) WHERE related_user_id IS NULL \
+             DO UPDATE SET observed_at = now()",
+        )
+        .bind(case_id)
+        .bind(hash)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
+    tx.commit()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+fn merge_hardware_review_hashes(mut presented: Vec<String>, linked: Vec<String>) -> Vec<String> {
+    presented.extend(linked);
+    presented.sort_unstable();
+    presented.dedup();
+    presented
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1235,7 +1347,7 @@ fn valid_episode(episode: &LocalEpisode) -> bool {
         || episode.distinct_signatures.len() > 64
         || episode.files_touched.len() > 256
         || episode.buckets.len() > 512
-        || episode.transcript_turns.len() > 10_000
+        || episode.transcript_turns.len() > hackai_schema::routes::MAX_TRANSCRIPT_TURNS
         || episode
             .distinct_signatures
             .iter()
@@ -1269,7 +1381,17 @@ fn episode_claims_within_bounds(episode: &LocalEpisode) -> bool {
     }
     let max_credit: u64 = u64::try_from(i64::MAX).ok().unwrap_or(0);
     let elapsed_u64: u64 = u64::try_from(elapsed).ok().unwrap_or(0);
-    episode.human_edit_seconds <= max_credit
+    let timed_seconds = episode
+        .activity_seconds
+        .values()
+        .copied()
+        .fold(0_u64, u64::saturating_add);
+    episode
+        .activity_seconds
+        .keys()
+        .all(|kind| matches!(kind.as_str(), "writing" | "reading" | "waiting"))
+        && timed_seconds <= elapsed_u64.saturating_add(600)
+        && episode.human_edit_seconds <= max_credit
         && episode.agent_edit_seconds <= max_credit
         && episode.credited_seconds <= max_credit
         && episode.credited_seconds <= elapsed_u64
@@ -1282,6 +1404,45 @@ fn episode_claims_within_bounds(episode: &LocalEpisode) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn banned_hardware_is_deduplicated_for_review() {
+        let hashes = merge_hardware_review_hashes(
+            vec!["a".repeat(64), "b".repeat(64)],
+            vec!["b".repeat(64), "c".repeat(64)],
+        );
+        assert_eq!(hashes, ["a".repeat(64), "b".repeat(64), "c".repeat(64)]);
+        assert!(!hashes.is_empty());
+        assert!(merge_hardware_review_hashes(Vec::new(), Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn sync_accepts_cli_verification_and_legacy_none() -> Result<(), serde_json::Error> {
+        for label in [
+            serde_json::to_value(hackai_schema::VerificationState::NotApplicable)?,
+            serde_json::json!("none"),
+        ] {
+            let turn: LocalTranscriptTurn = serde_json::from_value(serde_json::json!({
+                "event_id": "turn-one",
+                "user_act": "specify",
+                "act_confidence_permille": 500,
+                "new_information": "high",
+                "prompt_length_bucket": 2,
+                "fullcaps": false,
+                "answers_question": false,
+                "agent_state": "blocked",
+                "verification": label,
+                "files_changed_bucket": 0,
+                "tool_errors": 0
+            }))?;
+            assert!(valid_transcript_turn(&turn));
+            assert_eq!(
+                turn.verification,
+                hackai_schema::VerificationState::NotApplicable
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn github_gate_requires_public_repo_and_observed_head() {
@@ -1321,6 +1482,7 @@ mod tests {
                 distinct_signatures: vec![],
                 files_touched: vec![],
                 human_edit_seconds: human,
+                activity_seconds: Default::default(),
                 agent_edit_seconds: agent,
                 resolved: false,
                 credited_seconds: credited,
