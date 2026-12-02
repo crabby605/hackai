@@ -15,12 +15,33 @@ pub fn cmd_track(
     let r = state::root(repo)?;
     let s = state::state_dir(&r);
     let first_setup = !state::is_tracked(&r);
+    let interactive = io::stdin().is_terminal() && io::stderr().is_terminal();
+    let confirm = |prompt: &str| {
+        Confirm::new()
+            .with_prompt(prompt)
+            .default(true)
+            .interact()
+            .map_err(io::Error::other)
+    };
+    if interactive && !confirm("Track this repository?")? {
+        return Ok(());
+    }
+    let feedback = if interactive {
+        confirm("Enable constructive feedback on how you collaborate with the AI?")?
+    } else {
+        !s.join("feedback-disabled").exists()
+    };
+    let parse_history = if interactive {
+        confirm("Parse previous harness sessions in this repository?")?
+    } else {
+        import_history
+    };
 
     let include_dashboard = if local_only {
         false
     } else if dashboard || !first_setup {
         dashboard || state::server_upload_consented(&r)
-    } else if io::stdin().is_terminal() && io::stderr().is_terminal() {
+    } else if interactive {
         Confirm::new()
             .with_prompt("Enable dashboard uploads and background sync where supported?")
             .default(true)
@@ -31,16 +52,6 @@ pub fn cmd_track(
         true
     };
 
-    let parse_history = import_history
-        || (first_setup
-            && io::stdin().is_terminal()
-            && io::stderr().is_terminal()
-            && Confirm::new()
-                .with_prompt("Parse previous harness sessions in this repository?")
-                .default(false)
-                .interact()
-                .map_err(io::Error::other)?);
-
     // Finish adapter setup before persisting a new tracking enrollment.
     harness::install_adapters(&r)?;
     if let Err(error) = state::exclude_local_config(&r) {
@@ -49,11 +60,18 @@ pub fn cmd_track(
     println!("Installed project-local harness hooks and MCP adapters.");
     println!("Codex may ask you to trust this project before running its hooks.");
     fs::create_dir_all(&s)?;
+    let feedback_marker = s.join("feedback-disabled");
+    if !feedback {
+        fs::write(&feedback_marker, b"")?;
+    } else if feedback_marker.exists() {
+        fs::remove_file(&feedback_marker)?;
+    }
+    let history_cutoff = s.join("history-cutoff-ms");
+    if parse_history && history_cutoff.exists() {
+        fs::remove_file(&history_cutoff)?;
+    }
     if first_setup && !parse_history {
-        fs::write(
-            s.join("history-cutoff-ms"),
-            state::clock_millis()?.to_string(),
-        )?;
+        fs::write(history_cutoff, state::clock_millis()?.to_string())?;
     }
     fs::write(s.join("tracked"), b"v1\n")?;
     state::write_server_upload_consent(&r, include_dashboard)?;
@@ -68,10 +86,7 @@ pub fn cmd_track(
             eprintln!("Annotation setup deferred: {error}");
         }
     }
-    if first_setup
-        && parse_history
-        && let Err(error) = crate::commands::collect::cmd_collect(&r)
-    {
+    if parse_history && let Err(error) = crate::commands::collect::cmd_collect(&r) {
         eprintln!("Initial collection deferred: {error}");
     }
 
