@@ -38,7 +38,7 @@ export default async function AdminPage() {
     ["Failed batches", insights?.failed_batches ?? 0, "Needs review if non-zero"],
   ]
   return <section className="dashboard">
-    <div className="dashboard-heading"><div><p className="eyebrow">Admin</p><h1>Workspace<br /><em>health.</em></h1><p className="heading-copy">Operational metrics from the data HackAI already records.</p></div></div>
+    <div className="dashboard-heading"><div><h1>Workspace health</h1></div></div>
     <div className="metrics-strip">{metrics.map(([label, value, note]) => <div key={String(label)}><span>{label}</span><strong>{value}</strong><small>{note}</small></div>)}</div>
 
     <section className="mt-10"><div className="section-heading"><div><h2>Last active</h2><p>The 10 most recently active accounts</p></div></div><div className="review-table-wrap mt-3"><Table className="review-table"><TableHeader><TableRow><TableHead>Account</TableHead><TableHead>Credited</TableHead><TableHead>Last active</TableHead></TableRow></TableHeader><TableBody>{insights?.recently_active.length ? insights.recently_active.map((account) => <TableRow key={account.id}><TableCell><a className="underline underline-offset-4" href={`/admin/users/${encodeURIComponent(account.id)}`}>{account.display_name ?? account.username}</a></TableCell><TableCell>{duration(account.credited_seconds)}</TableCell><TableCell>{account.last_active ? new Date(account.last_active).toLocaleString() : "—"}</TableCell></TableRow>) : <TableRow><TableCell colSpan={3} className="admin-empty">No activity recorded.</TableCell></TableRow>}</TableBody></Table></div></section>

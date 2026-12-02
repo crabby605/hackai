@@ -10,7 +10,7 @@ use crate::AppState;
 const SKILL: &str = include_str!("../../../annotations/SKILL.md");
 
 pub fn routes() -> axum::Router<AppState> {
-    axum::Router::new().route("/api/v1/policy/skill", get(skill))
+    axum::Router::new().route(hackai_schema::routes::POLICY, get(skill))
 }
 
 async fn skill() -> Response<String> {

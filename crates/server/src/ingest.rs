@@ -46,7 +46,6 @@ const MAX_EVENTS_PER_BATCH: usize = 100;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)]
 pub struct NativeEvent {
     pub id: String,
     pub occurred_at: i64,
@@ -55,42 +54,8 @@ pub struct NativeEvent {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)]
 pub struct NativeEventsBatch {
     pub events: Vec<NativeEvent>,
-}
-
-#[derive(Deserialize)]
-#[allow(dead_code)]
-pub struct Heartbeat {
-    pub id: String,
-    pub time: f64,
-    pub created_at: Option<String>,
-    pub category: Option<String>,
-    pub language: Option<String>,
-    pub editor: Option<String>,
-    pub is_write: Option<bool>,
-    pub path_id: Option<String>,
-    pub line_additions: Option<i32>,
-    pub line_deletions: Option<i32>,
-    pub ai_model: Option<String>,
-    pub ai_session: Option<String>,
-    pub ai_prompt_length: Option<i32>,
-    pub ai_line_changes: Option<i32>,
-    pub human_line_changes: Option<i32>,
-    pub source: Option<String>,
-    pub source_type: Option<String>,
-    pub machine_hash: Option<String>,
-    pub operating_system: Option<String>,
-    pub dedupe_key: String,
-}
-
-#[derive(Deserialize)]
-#[allow(dead_code)]
-pub struct HeartbeatsBulk {
-    #[serde(default)]
-    #[allow(dead_code)]
-    pub __ignore_unknown: Option<()>,
 }
 
 pub fn routes() -> axum::Router<AppState> {

@@ -91,7 +91,7 @@ pub async fn projects_list(
              to_char(MAX(r.day), 'YYYY-MM-DD') AS last_active, \
              (SELECT ROUND(AVG(e.pesdo_score_permille))::INTEGER FROM productive_episodes e WHERE e.project_id = p.id AND e.user_id = $1) AS avg_pesdo_score_permille \
           FROM projects p \
-          LEFT JOIN rollups r ON r.project_id = p.id AND r.user_id = $1 \
+          LEFT JOIN project_activity_days r ON r.project_id = p.id AND r.user_id = $1 \
           WHERE p.owner_id = $1 AND p.deleted_at IS NULL \
           GROUP BY p.id, p.name \
           ORDER BY last_active DESC NULLS LAST",
@@ -109,7 +109,7 @@ pub async fn projects_list(
              to_char(MAX(r.day), 'YYYY-MM-DD') AS last_active, \
              (SELECT ROUND(AVG(e.pesdo_score_permille))::INTEGER FROM productive_episodes e WHERE e.project_id = p.id AND e.user_id = $1) AS avg_pesdo_score_permille \
           FROM projects p \
-          LEFT JOIN rollups r ON r.project_id = p.id AND r.user_id = $1 \
+          LEFT JOIN project_activity_days r ON r.project_id = p.id AND r.user_id = $1 \
           WHERE p.owner_id = $1 AND p.deleted_at IS NULL \
           GROUP BY p.id, p.name \
           ORDER BY last_active ASC NULLS FIRST",
@@ -127,7 +127,7 @@ pub async fn projects_list(
              to_char(MAX(r.day), 'YYYY-MM-DD') AS last_active, \
              (SELECT ROUND(AVG(e.pesdo_score_permille))::INTEGER FROM productive_episodes e WHERE e.project_id = p.id AND e.user_id = $1) AS avg_pesdo_score_permille \
           FROM projects p \
-          LEFT JOIN rollups r ON r.project_id = p.id AND r.user_id = $1 \
+          LEFT JOIN project_activity_days r ON r.project_id = p.id AND r.user_id = $1 \
           WHERE p.owner_id = $1 AND p.deleted_at IS NULL \
           GROUP BY p.id, p.name \
           ORDER BY p.name ASC",
@@ -145,7 +145,7 @@ pub async fn projects_list(
              to_char(MAX(r.day), 'YYYY-MM-DD') AS last_active, \
              (SELECT ROUND(AVG(e.pesdo_score_permille))::INTEGER FROM productive_episodes e WHERE e.project_id = p.id AND e.user_id = $1) AS avg_pesdo_score_permille \
           FROM projects p \
-          LEFT JOIN rollups r ON r.project_id = p.id AND r.user_id = $1 \
+          LEFT JOIN project_activity_days r ON r.project_id = p.id AND r.user_id = $1 \
           WHERE p.owner_id = $1 AND p.deleted_at IS NULL \
           GROUP BY p.id, p.name \
           ORDER BY p.name DESC",
@@ -163,7 +163,7 @@ pub async fn projects_list(
              to_char(MAX(r.day), 'YYYY-MM-DD') AS last_active, \
              (SELECT ROUND(AVG(e.pesdo_score_permille))::INTEGER FROM productive_episodes e WHERE e.project_id = p.id AND e.user_id = $1) AS avg_pesdo_score_permille \
           FROM projects p \
-          LEFT JOIN rollups r ON r.project_id = p.id AND r.user_id = $1 \
+          LEFT JOIN project_activity_days r ON r.project_id = p.id AND r.user_id = $1 \
           WHERE p.owner_id = $1 AND p.deleted_at IS NULL \
           GROUP BY p.id, p.name \
           ORDER BY total_seconds ASC",
@@ -181,7 +181,7 @@ pub async fn projects_list(
              to_char(MAX(r.day), 'YYYY-MM-DD') AS last_active, \
              (SELECT ROUND(AVG(e.pesdo_score_permille))::INTEGER FROM productive_episodes e WHERE e.project_id = p.id AND e.user_id = $1) AS avg_pesdo_score_permille \
           FROM projects p \
-          LEFT JOIN rollups r ON r.project_id = p.id AND r.user_id = $1 \
+          LEFT JOIN project_activity_days r ON r.project_id = p.id AND r.user_id = $1 \
           WHERE p.owner_id = $1 AND p.deleted_at IS NULL \
           GROUP BY p.id, p.name \
           ORDER BY total_seconds DESC",
@@ -251,7 +251,7 @@ pub async fn project_detail(
                   SUM(human_seconds) AS human_seconds, \
                   SUM(agent_seconds) AS agent_seconds, \
                   to_char(MAX(day), 'YYYY-MM-DD') AS last_active \
-              FROM rollups WHERE user_id = $1 GROUP BY project_id \
+              FROM project_activity_days WHERE user_id = $1 GROUP BY project_id \
           ) r ON r.project_id = p.id \
           LEFT JOIN repositories repo ON repo.project_id = p.id \
           LEFT JOIN ( \
@@ -272,7 +272,7 @@ pub async fn project_detail(
                  COALESCE(credited_seconds, 0)::BIGINT AS total_seconds, \
                  COALESCE(human_seconds, 0)::BIGINT AS human_seconds, \
                  COALESCE(agent_seconds, 0)::BIGINT AS agent_seconds \
-          FROM rollups \
+          FROM project_activity_days \
           WHERE project_id = $1 AND user_id = $2 \
           ORDER BY day DESC \
           LIMIT 60",
@@ -335,7 +335,7 @@ pub async fn project_detail_by_name(
                   SUM(human_seconds) AS human_seconds, \
                   SUM(agent_seconds) AS agent_seconds, \
                   to_char(MAX(day), 'YYYY-MM-DD') AS last_active \
-              FROM rollups WHERE user_id = $1 GROUP BY project_id \
+              FROM project_activity_days WHERE user_id = $1 GROUP BY project_id \
           ) r ON r.project_id = p.id \
           LEFT JOIN repositories repo ON repo.project_id = p.id \
           LEFT JOIN ( \
@@ -357,7 +357,7 @@ pub async fn project_detail_by_name(
                  COALESCE(credited_seconds, 0)::BIGINT AS total_seconds, \
                  COALESCE(human_seconds, 0)::BIGINT AS human_seconds, \
                  COALESCE(agent_seconds, 0)::BIGINT AS agent_seconds \
-          FROM rollups \
+          FROM project_activity_days \
           WHERE project_id = $1 AND user_id = $2 \
           ORDER BY day DESC \
           LIMIT 60",
@@ -411,7 +411,7 @@ pub async fn project_episodes(
                  to_char(started_at, 'YYYY-MM-DD HH24:MI') AS started_at, \
                  to_char(ended_at, 'YYYY-MM-DD HH24:MI') AS ended_at, \
                  EXTRACT(EPOCH FROM (ended_at - started_at))::BIGINT AS duration, \
-                human_edit_seconds, agent_edit_seconds, credited_seconds, resolved, attempts, pesdo_score_permille \
+                human_edit_seconds, agent_edit_seconds, (credited_seconds * outcome_factor_permille / 1000)::BIGINT AS credited_seconds, resolved, attempts, pesdo_score_permille \
           FROM productive_episodes \
           WHERE project_id = $1 AND user_id = $2 \
           ORDER BY started_at DESC \
@@ -469,7 +469,7 @@ pub async fn project_episodes_by_name(
                  to_char(started_at, 'YYYY-MM-DD HH24:MI') AS started_at, \
                  to_char(ended_at, 'YYYY-MM-DD HH24:MI') AS ended_at, \
                  EXTRACT(EPOCH FROM (ended_at - started_at))::BIGINT AS duration, \
-                human_edit_seconds, agent_edit_seconds, credited_seconds, resolved, attempts, pesdo_score_permille \
+                human_edit_seconds, agent_edit_seconds, (credited_seconds * outcome_factor_permille / 1000)::BIGINT AS credited_seconds, resolved, attempts, pesdo_score_permille \
           FROM productive_episodes \
           WHERE project_id = $1 AND user_id = $2 \
           ORDER BY started_at DESC \

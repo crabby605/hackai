@@ -4,6 +4,13 @@ use crate::state;
 use std::{io, path::Path};
 
 pub fn run_checkpoint_nudge(repo: &Path) -> io::Result<()> {
+    if let Some(message) = checkpoint_message(repo)? {
+        println!("{message}");
+    }
+    Ok(())
+}
+
+pub fn checkpoint_message(repo: &Path) -> io::Result<Option<&'static str>> {
     let r = state::root(repo)?;
     let config = state::tracker_config(&r)?;
     let now = std::time::SystemTime::now()
@@ -20,12 +27,7 @@ pub fn run_checkpoint_nudge(repo: &Path) -> io::Result<()> {
     }
     state::write_checkpoint_state(&r, &checkpoint)?;
     state::audit(&r, "checkpoint_nudge")?;
-    if due {
-        println!(
-            "Checkpoint due: in 50 words or fewer, give constructive feedback on the user's collaboration in this task. Then call the HackAI MCP `record_user_feedback` tool with only that feedback. Do not include prompt excerpts, secrets, code, paths, or award time."
-        );
-    }
-    Ok(())
+    Ok(due.then_some("Checkpoint due: in 50 words or fewer, give constructive feedback on the user's collaboration in this task. Then call the HackAI MCP `record_user_feedback` tool with only that feedback. Do not include prompt excerpts, secrets, code, paths, or award time."))
 }
 
 pub fn set_checkpoint_interval(repo: &Path, value: u16) -> io::Result<()> {

@@ -1,55 +1,77 @@
 use crate::{api, harness, state, tokio_rt};
 use dialoguer::Confirm;
-use std::{fs, io, path::Path};
+use std::{
+    fs,
+    io::{self, IsTerminal},
+    path::Path,
+};
 
 pub fn cmd_track(repo: &Path, local_only: bool, dashboard: bool) -> io::Result<()> {
     let r = state::root(repo)?;
     let s = state::state_dir(&r);
-    let first_setup = !s.exists();
+    let first_setup = !state::is_tracked(&r);
 
-    let include_dashboard = !local_only;
-    if include_dashboard && !dashboard && !Confirm::new()
-        .with_prompt("Track with project MCP and automatic background dashboard sync (uploads derived activity and dialogue signals)?")
-        .default(true)
-        .interact()
-        .map_err(io::Error::other)?
-    {
-        println!("Nothing changed. Use hackai track --local-only for offline tracking.");
-        return Ok(());
+    let include_dashboard = if local_only {
+        false
+    } else if dashboard || !first_setup {
+        dashboard || state::server_upload_consented(&r)
+    } else if io::stdin().is_terminal() && io::stderr().is_terminal() {
+        Confirm::new()
+            .with_prompt("Enable dashboard uploads and background sync where supported?")
+            .default(true)
+            .interact()
+            .map_err(io::Error::other)?
+    } else {
+        println!("Dashboard upload is enabled. Run `hackai login` to connect your account.");
+        true
+    };
+
+    // Finish adapter setup before persisting a new tracking enrollment.
+    harness::install_adapters(&r)?;
+    if let Err(error) = state::exclude_local_config(&r) {
+        eprintln!("Could not exclude .hackai.cfg from Git: {error}");
     }
-
-    println!(
-        "Plan: create local tracking state at {}.",
-        state::safe_terminal(&s.display().to_string())
-    );
+    println!("Installed project-local harness hooks and MCP adapters.");
+    println!("Codex may ask you to trust this project before running its hooks.");
     fs::create_dir_all(&s)?;
     fs::write(s.join("tracked"), b"v1\n")?;
     state::write_server_upload_consent(&r, include_dashboard)?;
     state::audit(&r, "track")?;
 
-    harness::install_adapters(&r)?;
-    if first_setup || !r.join("annotations/SKILL.md").is_file() {
-        // Local adapters are always safe to install: their payloads are
-        // reduced locally and no data leaves the machine from this step.
-        let server_url = std::env::var("HACKAI_SERVER_URL")
-            .unwrap_or_else(|_| "https://hackai.crabby605.hackclub.app".into());
-        match api::fetch_annotation_policy(&server_url) {
-            Ok(policy) => harness::install_skill(&r, harness::InstallScope::Project, &policy)?,
-            Err(error) => eprintln!(
-                "Adapters installed; optional annotation skill will retry when online: {error}"
-            ),
+    if include_dashboard && !r.join("annotations/SKILL.md").is_file() {
+        let installed = api::read_local_config(&r)
+            .and_then(|config| api::resolve_server_url(&config))
+            .and_then(|server| api::fetch_annotation_policy(&server))
+            .and_then(|policy| harness::install_skill(&r, harness::InstallScope::Project, &policy));
+        if let Err(error) = installed {
+            eprintln!("Annotation setup deferred: {error}");
         }
-        if let Err(error) = crate::commands::collect::cmd_collect(&r) {
-            eprintln!("Initial local collection deferred: {error}");
-        }
+    }
+    if first_setup && let Err(error) = crate::commands::collect::cmd_collect(&r) {
+        eprintln!("Initial collection deferred: {error}");
     }
 
     if include_dashboard {
-        crate::commands::sync::install_background_worker(&r)?;
-        println!(
-            "Background sync is ready. Run `hackai login` when you want to authorize server access."
-        );
+        if cfg!(any(
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "windows"
+        )) {
+            match crate::commands::sync::install_background_worker(&r) {
+                Ok(()) => println!("Background sync is ready once you connect your account."),
+                Err(error) => eprintln!(
+                    "Tracking is enabled. Background sync could not start: {error}. Use `hackai sync` to upload manually."
+                ),
+            }
+        } else {
+            println!(
+                "Dashboard tracking is ready. Run `hackai sync` after connecting your account."
+            );
+        }
     } else {
+        if let Err(error) = crate::commands::sync::remove_background_worker(&r) {
+            eprintln!("Upload consent is off. Could not remove the background worker: {error}");
+        }
         println!(
             "Tracking was not enabled for server upload. Run `hackai track --dashboard` when you want to opt in."
         );
@@ -78,45 +100,59 @@ pub fn cmd_untrack(repo: &Path, local_only: bool, dashboard: bool) -> io::Result
             .map_err(io::Error::other)?
     };
 
-    if delete_from_dashboard {
-        let (server_url, token) = match api::resolve_credentials(&r) {
-            Ok(c) => c,
-            Err(_) => {
-                println!("Not authenticated. Skipping dashboard deletion.");
-                return Ok(()); // Early return to avoid panic
-            }
-        };
-        let project_name = r.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        let rt = tokio_rt()?;
-        let projects = rt
-            .block_on(api::api_get_projects(&server_url, &token))
-            .unwrap_or_default();
-        if let Some(proj) = projects
-            .iter()
-            .find(|p| p.get("name").and_then(|v| v.as_str()) == Some(project_name))
-            && let Some(id) = proj.get("id").and_then(|v| v.as_str())
-        {
-            let _ = rt.block_on(api::api_delete_project(&server_url, &token, id));
-            println!("Project deleted from dashboard.");
-        }
-    }
+    let dashboard_result = if delete_from_dashboard {
+        delete_dashboard_project(&r)
+    } else {
+        Ok(())
+    };
 
+    state::write_server_upload_consent(&r, false)?;
+    if let Err(error) = crate::commands::sync::remove_background_worker(&r) {
+        eprintln!("Could not remove the background worker: {error}");
+    }
     fs::remove_dir_all(&s)?;
     println!("Local HackAI state removed; existing git hooks were not changed.");
+    dashboard_result
+}
+
+fn delete_dashboard_project(root: &Path) -> io::Result<()> {
+    let (server_url, token) = api::resolve_credentials(root)?;
+    let project_name = root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    let rt = tokio_rt()?;
+    let projects = rt.block_on(api::api_get_projects(&server_url, &token))?;
+    if let Some(project) = projects
+        .iter()
+        .find(|project| project["name"].as_str() == Some(project_name))
+    {
+        let id = project["id"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| project["id"].as_i64().map(|id| id.to_string()))
+            .ok_or_else(|| io::Error::other("dashboard project response has no ID"))?;
+        rt.block_on(api::api_delete_project(&server_url, &token, &id))?;
+        println!("Project deleted from dashboard.");
+    } else {
+        println!("No dashboard project found with the name {project_name}.");
+    }
     Ok(())
 }
 
 pub fn cmd_status(repo: &Path) -> io::Result<()> {
     let r = state::root(repo)?;
-    let tracked = state::state_dir(&r).join("tracked").exists();
+    let tracked = state::is_tracked(&r);
     let upload_enabled = tracked && state::server_upload_consented(&r);
     println!(
         "{}",
         if !tracked {
             "not tracked"
+        } else if state::tracking_paused(&r)? {
+            "tracked (collection paused)"
         } else if !upload_enabled {
             "tracked (local-only)"
-        } else if !state::server_upload_authorized(&r) {
+        } else if api::resolve_credentials(&r).is_err() {
             "tracked (dashboard upload enabled, run `hackai login`)"
         } else {
             "tracked (dashboard upload enabled)"

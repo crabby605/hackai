@@ -1,7 +1,25 @@
 #![forbid(unsafe_code)]
 
+/// Shared HTTP paths used by the CLI and API router.
+pub mod routes {
+    pub const PAIR: &str = "/api/v1/cli/pairings";
+    pub const PAIR_STATUS: &str = "/api/v1/cli/pairings/status";
+    pub const ME: &str = "/api/v1/me";
+    pub const MAX_TRANSCRIPT_TURNS: usize = 10_000;
+    pub const UPLOAD: &str = "/api/v2/upload";
+    pub const POLICY: &str = "/api/v1/policy/skill";
+    pub const EVIDENCE: &str = "/api/v1/evidence-bundles";
+}
+
 use serde::{Deserialize, Serialize};
 use std::fmt;
+
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SessionTokenUsage {
+    pub session_digest: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -31,7 +49,7 @@ pub enum ActorRole {
     /// evidence.  Never defaults to human.
     Unknown,
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub enum EventSource {
     ClaudeCode,
     Codex,
@@ -217,6 +235,9 @@ pub struct PromptFeatures {
     pub char_len: u32,
     pub has_attachment: bool,
     pub has_code_fence: bool,
+    /// Locally derived from the raw prompt, which is not retained here.
+    #[serde(default)]
+    pub fullcaps: bool,
     pub is_approval: bool,
     #[serde(default)]
     pub is_hypothesis: bool,
@@ -263,7 +284,19 @@ pub enum VerificationState {
     Green,
     Red,
     Unverified,
+    #[serde(alias = "none")]
     NotApplicable,
+}
+
+impl VerificationState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Green => "green",
+            Self::Red => "red",
+            Self::Unverified => "unverified",
+            Self::NotApplicable => "not_applicable",
+        }
+    }
 }
 
 /// State of the preceding agent turn.  Implementations should derive these
@@ -307,7 +340,6 @@ pub struct DialogueTurn {
     pub new_information: InformationBucket,
     pub prompt_length_bucket: u8,
     pub fullcaps: bool,
-    pub repeat_distance_bucket: u8,
     pub answers_question: bool,
     pub latency_bucket: u8,
     pub agent_state: AgentState,

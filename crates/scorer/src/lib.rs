@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Deterministic integer-only scoring formula, version 1.
+//! Deterministic integer-only scoring formula, version 4.
 //! All constants live in `FormulaConfig` so they can be calibrated without code changes.
 use hackai_schema::{
     ActorRole, AgentState, ErrorSignatureHash, EventId, EventKind, FailureContext, NormalizedEvent,
@@ -8,7 +8,7 @@ use hackai_schema::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-pub const FORMULA_VERSION: u16 = 1;
+pub const FORMULA_VERSION: u16 = 4;
 
 /// Whether outcome verification is a submission gate (v1) or a future soft
 /// factor.  Keeping both modes in the serialized formula makes a mode change
@@ -133,7 +133,8 @@ pub fn process_delta(
             .map_or(0, |rule| i32::from(rule.delta));
         total.saturating_add(delta)
     });
-    total.clamp(-limit.abs(), limit.abs())
+    let limit = limit.saturating_abs();
+    total.clamp(-limit, limit)
 }
 
 /// Deterministic, harness-agnostic time accounting. This intentionally sits
@@ -159,8 +160,13 @@ impl Default for TimeAccountingConfig {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, Default)]
 pub struct TimeAccounting {
     pub human_active_millis: u64,
+    /// Capped elapsed time from the last agent response to the next same-session prompt.
+    #[serde(default)]
+    pub response_to_prompt_millis: u64,
     pub agent_attended_millis: u64,
     pub union_millis: u64,
+    #[serde(default)]
+    pub credited_millis: u64,
     pub sum_interval_millis: u64,
     /// `sum / union` in permille, useful for detecting concurrent-session
     /// inflation while keeping credited time a union rather than a sum.
@@ -196,7 +202,7 @@ pub struct FormulaConfig {
 impl Default for FormulaConfig {
     fn default() -> Self {
         Self {
-            version: FORMULA_VERSION,
+            version: 4,
             pesdo: PesdoConfig::default(),
             transition_rules: default_transition_rules(),
             bucket_millis: 5 * 60 * 1_000,
@@ -854,10 +860,11 @@ pub fn account_time<P, I>(
     let mut timeline: Vec<_> = events.iter().collect();
     timeline.sort_unstable_by_key(|event| event.occurred_at.0);
     let is_presence = |event: &&NormalizedEvent<P, I>| {
-        matches!(
-            event.kind,
-            EventKind::PromptSubmitted | EventKind::HumanEdit | EventKind::GitCommit
-        )
+        event.role == ActorRole::Human
+            && matches!(
+                event.kind,
+                EventKind::PromptSubmitted | EventKind::HumanEdit | EventKind::GitCommit
+            )
     };
     let presence: Vec<_> = timeline.iter().filter(|event| is_presence(event)).collect();
     let mut human = Vec::new();
@@ -871,21 +878,28 @@ pub fn account_time<P, I>(
     }
 
     let mut agent = Vec::new();
+    let mut attended = Vec::new();
+    let mut follow_up_intervals = Vec::new();
     for (index, prompt) in timeline.iter().enumerate() {
-        if prompt.kind != EventKind::PromptSubmitted {
+        if prompt.kind != EventKind::PromptSubmitted || prompt.role != ActorRole::Human {
             continue;
         }
         let next_prompt = timeline[index + 1..]
             .iter()
-            .position(|event| event.kind == EventKind::PromptSubmitted)
+            .position(|event| {
+                event.kind == EventKind::PromptSubmitted
+                    && event.source == prompt.source
+                    && event.session == prompt.session
+            })
             .map(|offset| index + 1 + offset)
             .unwrap_or(timeline.len());
-        let last_agent = timeline[index + 1..next_prompt]
-            .iter()
-            .rev()
-            .find(|event| event.role == ActorRole::Agent);
+        let last_agent = timeline[index + 1..next_prompt].iter().rev().find(|event| {
+            event.role == ActorRole::Agent
+                && event.source == prompt.source
+                && event.session == prompt.session
+        });
         if let Some(last_agent) = last_agent {
-            agent.push((
+            let interval = (
                 prompt.occurred_at.0,
                 last_agent.occurred_at.0.min(
                     prompt
@@ -893,7 +907,32 @@ pub fn account_time<P, I>(
                         .0
                         .saturating_add(config.agent_wait_cap_millis),
                 ),
-            ));
+            );
+            agent.push(interval);
+            if let Some(next) = timeline.get(next_prompt)
+                && next.role == ActorRole::Human
+                && next.occurred_at.0.saturating_sub(last_agent.occurred_at.0)
+                    <= config.follow_up_idle_limit_millis
+            {
+                let start = last_agent.occurred_at.0;
+                let end = next
+                    .occurred_at
+                    .0
+                    .min(start.saturating_add(config.human_gap_cap_millis));
+                follow_up_intervals.push((start, end));
+            }
+            let follow_ups = &presence[presence
+                .partition_point(|event| event.occurred_at.0 <= last_agent.occurred_at.0)..];
+            if follow_ups
+                .iter()
+                .take_while(|event| {
+                    event.occurred_at.0.saturating_sub(last_agent.occurred_at.0)
+                        <= config.follow_up_idle_limit_millis
+                })
+                .any(|event| event.source == prompt.source && event.session == prompt.session)
+            {
+                attended.push(interval);
+            }
         }
     }
     let human = merge_intervals(human);
@@ -905,8 +944,12 @@ pub fn account_time<P, I>(
     let sum_interval_millis = interval_measure(&human).saturating_add(interval_measure(&agent));
     TimeAccounting {
         human_active_millis,
+        response_to_prompt_millis: interval_measure(&merge_intervals(follow_up_intervals)),
         agent_attended_millis,
         union_millis,
+        credited_millis: interval_measure(&merge_intervals(
+            human.iter().copied().chain(attended).collect(),
+        )),
         sum_interval_millis,
         concurrency_ratio_permille: sum_interval_millis
             .saturating_mul(1_000)
@@ -1261,6 +1304,7 @@ mod tests {
         // 0..120s plus 180..190s for human presence; the attended agent
         // interval is wholly inside the first human interval.
         assert_eq!(accounting.human_active_millis, 130_000);
+        assert_eq!(accounting.response_to_prompt_millis, 120_000);
         assert_eq!(accounting.agent_attended_millis, 0);
         assert_eq!(accounting.union_millis, 130_000);
         assert!(accounting.concurrency_ratio_permille > 1_000);
@@ -1276,6 +1320,27 @@ mod tests {
         let accounting = account_time(&events, TimeAccountingConfig::default());
         assert_eq!(accounting.agent_attended_millis, 0);
         assert_eq!(accounting.human_active_millis, 120_000);
+    }
+
+    #[test]
+    fn agent_runtime_only_adds_credit_after_a_same_session_follow_up() {
+        let prompt = event("prompt", 0, EventKind::PromptSubmitted, ActorRole::Human);
+        let agent = event("agent", 240_000, EventKind::ToolFinished, ActorRole::Agent);
+        let mut follow_up = event(
+            "follow-up",
+            250_000,
+            EventKind::PromptSubmitted,
+            ActorRole::Human,
+        );
+        let config = TimeAccountingConfig::default();
+        let unattended = account_time(&[prompt.clone(), agent.clone()], config);
+        assert_eq!(unattended.union_millis, 240_000);
+        assert_eq!(unattended.credited_millis, 0);
+        let attended = account_time(&[prompt.clone(), agent.clone(), follow_up.clone()], config);
+        assert_eq!(attended.credited_millis, 240_000);
+        follow_up.session = "unrelated".into();
+        let unrelated = account_time(&[prompt, agent, follow_up], config);
+        assert_eq!(unrelated.credited_millis, 120_000);
     }
 
     #[test]
@@ -1308,6 +1373,7 @@ mod tests {
                 char_len: 20,
                 has_attachment: false,
                 has_code_fence: false,
+                fullcaps: false,
                 is_approval: false,
                 is_hypothesis: true,
                 is_low_effort: false,
@@ -1341,6 +1407,7 @@ mod tests {
                     char_len: 100,
                     has_attachment: false,
                     has_code_fence: false,
+                    fullcaps: false,
                     is_approval: false,
                     is_hypothesis: true,
                     is_low_effort: false,
@@ -1672,6 +1739,7 @@ mod tests {
             char_len: 20,
             has_attachment: false,
             has_code_fence: false,
+            fullcaps: false,
             is_approval: false,
             is_hypothesis: true,
             is_low_effort: false,
@@ -1680,6 +1748,7 @@ mod tests {
             char_len: 20,
             has_attachment: false,
             has_code_fence: false,
+            fullcaps: false,
             is_approval: false,
             is_hypothesis: true,
             is_low_effort: false,

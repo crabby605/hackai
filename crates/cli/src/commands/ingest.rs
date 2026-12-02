@@ -1,5 +1,6 @@
 use crate::{TranscriptHarness, processor, state};
 use hackai_parser::{
+    claude_token_usage, codex_token_usage, gemini_token_usage, opencode_sqlite_token_usage,
     parse_aider_markdown, parse_claude_jsonl, parse_codex_jsonl, parse_copilot_jsonl,
     parse_gemini_jsonl, parse_kimi_code_jsonl, parse_opencode_jsonl,
     parse_opencode_sqlite_for_directory, parse_qwen_code_jsonl, parse_z_code_jsonl,
@@ -16,32 +17,63 @@ pub fn cmd_ingest(
     session_started_ms: Option<i64>,
 ) -> io::Result<()> {
     let root = state::root(repo)?;
+    if state::tracking_paused(&root)? {
+        println!("Collection paused.");
+        return Ok(());
+    }
     let project = root
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("project")
         .to_owned();
     let events = match harness {
-        TranscriptHarness::Claude => parse_claude_jsonl(
-            &fs::read_to_string(source)?,
-            project,
-            None::<String>,
-            session,
-        ),
-        TranscriptHarness::Codex => parse_codex_jsonl(
-            &fs::read_to_string(source)?,
-            project,
-            None::<String>,
-            session,
-        ),
-        TranscriptHarness::Gemini => parse_gemini_jsonl(
-            &fs::read_to_string(source)?,
-            project,
-            None::<String>,
-            session,
-        ),
+        TranscriptHarness::Claude => {
+            let transcript = fs::read_to_string(source)?;
+            let events = parse_claude_jsonl(&transcript, project, None::<String>, session.clone());
+            if events.is_ok()
+                && let Some(usage) =
+                    claude_token_usage(&transcript, &session, &state::pause_windows(&root)?)
+            {
+                state::save_token_usage(&root, vec![usage])?;
+            }
+            events
+        }
+        TranscriptHarness::Codex => {
+            let transcript = fs::read_to_string(source)?;
+            let events = parse_codex_jsonl(&transcript, project, None::<String>, session.clone());
+            if events.is_ok()
+                && let Some(usage) =
+                    codex_token_usage(&transcript, &session, &state::pause_windows(&root)?)
+            {
+                state::save_token_usage(&root, vec![usage])?;
+            }
+            events
+        }
+        TranscriptHarness::Gemini => {
+            let transcript = fs::read_to_string(source)?;
+            let events = parse_gemini_jsonl(&transcript, project, None::<String>, session.clone());
+            if events.is_ok() {
+                let usage =
+                    gemini_token_usage(&transcript, &session, &state::pause_windows(&root)?);
+                state::save_token_usage(&root, usage)?;
+            }
+            events
+        }
         TranscriptHarness::Opencode if source.extension().is_some_and(|ext| ext == "db") => {
-            parse_opencode_sqlite_for_directory(source, &root, project, None::<String>, session)
+            let events = parse_opencode_sqlite_for_directory(
+                source,
+                &root,
+                project,
+                None::<String>,
+                session,
+            );
+            if events.is_ok() {
+                let usage =
+                    opencode_sqlite_token_usage(source, &root, &state::pause_windows(&root)?)
+                        .map_err(io::Error::other)?;
+                state::save_token_usage(&root, usage)?;
+            }
+            events
         }
         TranscriptHarness::Opencode => parse_opencode_jsonl(
             &fs::read_to_string(source)?,
@@ -100,7 +132,8 @@ pub fn cmd_ingest(
     let processed = processor::process_and_write(&root)?;
     state::audit(&root, "ingest")?;
     println!(
-        "Stored {stored} normalized event(s). Credited union: {} ms (human {} ms, attended agent {} ms); derived {} dialogue turn(s) across {} episode(s).",
+        "Stored {stored} normalized event(s). Credited: {} ms. Recorded: {} ms (human {} ms, agent {} ms). Derived {} dialogue turn(s) across {} episode(s).",
+        accounting.credited_millis,
         accounting.union_millis,
         accounting.human_active_millis,
         accounting.agent_attended_millis,

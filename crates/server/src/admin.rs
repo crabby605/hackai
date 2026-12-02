@@ -158,7 +158,10 @@ pub fn routes() -> axum::Router<AppState> {
         .route("/api/v1/admin/users/{id}/shadow-ban", post(shadow_ban_user))
         .route("/api/v1/admin/users/{id}/unshadow", post(unshadow_user))
         .route("/api/v1/admin/users/{id}/cooldown", post(set_cooldown))
-        .route("/api/v1/admin/hardware-ban", post(ban_hardware))
+        .route(
+            "/api/v1/admin/hardware-ban",
+            post(ban_hardware).delete(unban_hardware),
+        )
 }
 
 /// Detailed derived-only collaboration profile for staff review. This is never
@@ -632,28 +635,59 @@ async fn ban_hardware(
     headers: HeaderMap,
     Json(body): Json<HardwareBanBody>,
 ) -> Result<StatusCode, StatusCode> {
-    let admin_user_id = require_admin(&state, &headers).await?;
-    let hash = body.sha256_hash.to_ascii_lowercase();
+    set_hardware_ban(&state, &headers, body, true).await
+}
+
+async fn unban_hardware(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<HardwareBanBody>,
+) -> Result<StatusCode, StatusCode> {
+    set_hardware_ban(&state, &headers, body, false).await
+}
+
+async fn set_hardware_ban(
+    state: &AppState,
+    headers: &HeaderMap,
+    body: HardwareBanBody,
+    banned: bool,
+) -> Result<StatusCode, StatusCode> {
+    let admin_id = require_admin(state, headers).await?;
+    let hash = body.sha256_hash.trim().to_ascii_lowercase();
     if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
-    sqlx::query("INSERT INTO hardware_bans (sha256_hash, banned_by) VALUES ($1, $2) ON CONFLICT (sha256_hash) DO NOTHING")
-        .bind(&hash)
-        .bind(admin_user_id)
-        .execute(&state.db)
+    let mut tx = state
+        .db
+        .begin()
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    // Never hardware-ban an admin; lockouts must be reversible by another admin.
-    sqlx::query(
-        "UPDATE users SET banned = TRUE, banned_until = NULL \
-             WHERE id IN (SELECT user_id FROM hardware_fingerprints WHERE sha256_hash = $1) \
-               AND is_admin = FALSE",
-    )
-    .bind(&hash)
-    .execute(&state.db)
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    audit_mutation(&state, admin_user_id, "ban_hardware", admin_user_id).await;
+    let target: Option<i64> = sqlx::query_scalar(
+        "SELECT user_id FROM hardware_fingerprints WHERE sha256_hash = $1 ORDER BY last_seen_at DESC LIMIT 1",
+    ).bind(&hash).fetch_optional(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if banned && target.is_none() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let changed = if banned {
+        sqlx::query("INSERT INTO hardware_bans (sha256_hash, banned_by) VALUES ($1, $2) ON CONFLICT DO NOTHING")
+            .bind(&hash).bind(admin_id).execute(&mut *tx).await
+    } else {
+        sqlx::query("DELETE FROM hardware_bans WHERE sha256_hash = $1")
+            .bind(&hash).execute(&mut *tx).await
+    }.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if changed.rows_affected() > 0 {
+        let action = if banned {
+            "ban_hardware"
+        } else {
+            "unban_hardware"
+        };
+        sqlx::query("INSERT INTO admin_audit_log (admin_user_id, action, target_user_id) VALUES ($1, $2, $3)")
+            .bind(admin_id).bind(format!("{action}:{hash}")).bind(target.unwrap_or(admin_id))
+            .execute(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
+    tx.commit()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1025,7 +1059,7 @@ async fn get_user_review(
         .collect();
 
     let hardware_rows = sqlx::query(
-        "SELECT kind, sha256_hash FROM hardware_fingerprints WHERE user_id = $1 ORDER BY kind, last_seen_at DESC",
+        "SELECT f.kind, f.sha256_hash, b.sha256_hash IS NOT NULL AS banned, f.last_seen_at::text AS last_seen_at FROM hardware_fingerprints f LEFT JOIN hardware_bans b USING (sha256_hash) WHERE f.user_id = $1 ORDER BY f.kind, f.last_seen_at DESC",
     )
     .bind(id)
     .fetch_all(&state.db)
@@ -1036,7 +1070,9 @@ async fn get_user_review(
         .map(|row| {
             serde_json::json!({
                 "kind": row.try_get::<String, _>("kind").unwrap_or_default(),
-            "sha256_hash": row.try_get::<String, _>("sha256_hash").unwrap_or_default(),
+                "sha256_hash": row.try_get::<String, _>("sha256_hash").unwrap_or_default(),
+                "banned": row.try_get::<bool, _>("banned").unwrap_or_default(),
+                "last_seen_at": row.try_get::<String, _>("last_seen_at").ok(),
             })
         })
         .collect();

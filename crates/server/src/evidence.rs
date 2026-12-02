@@ -13,6 +13,7 @@ use axum::{
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::Row;
 
 use crate::AppState;
@@ -232,11 +233,53 @@ pub enum ReasonCode {
     ClockSkew,
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReceiptClaims {
+    domain: String,
+    user_id: i64,
+    bundle_id: String,
+    events_sha256: String,
+}
+
+fn receipt_claims(
+    user_id: i64,
+    bundle_id: &str,
+    mut events: Vec<serde_json::Value>,
+) -> ReceiptClaims {
+    events.sort_by_cached_key(serde_json::Value::to_string);
+    let canonical = serde_json::Value::Array(events).to_string();
+    ReceiptClaims {
+        domain: "hackai-evidence-v1".to_owned(),
+        user_id,
+        bundle_id: bundle_id.to_owned(),
+        events_sha256: format!("{:x}", Sha256::digest(canonical.as_bytes())),
+    }
+}
+
+fn receipt_key() -> Option<String> {
+    std::env::var("HACKAI_EVIDENCE_SIGNING_KEY")
+        .ok()
+        .filter(|key| key.len() >= 32)
+}
+
+fn verify_receipt(key: &str, receipt: &str, expected: &ReceiptClaims) -> bool {
+    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
+    validation.required_spec_claims.clear();
+    validation.validate_exp = false;
+    jsonwebtoken::decode::<ReceiptClaims>(
+        receipt,
+        &jsonwebtoken::DecodingKey::from_secret(key.as_bytes()),
+        &validation,
+    )
+    .is_ok_and(|decoded| decoded.claims == *expected)
+}
+
 #[derive(Serialize)]
 pub struct EvidenceBundleResponse {
     pub status: &'static str,
     pub bundle_id: String,
     pub events_stored: usize,
+    pub integrity_receipt: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -258,6 +301,7 @@ pub struct EvidenceBundleDetail {
     pub batch_seq: Option<i64>,
     pub prev_batch_hash: Option<String>,
     pub events: Vec<StoredDerivedEvent>,
+    pub integrity_status: &'static str,
 }
 
 #[derive(Serialize)]
@@ -272,7 +316,7 @@ pub struct StoredDerivedEvent {
 pub fn routes() -> axum::Router<AppState> {
     axum::Router::new()
         .route(
-            "/api/v1/evidence-bundles",
+            hackai_schema::routes::EVIDENCE,
             post(ingest_bundle).get(list_mine),
         )
         .route("/api/v1/evidence-bundles/{bundle_id}", get(get_mine))
@@ -306,15 +350,47 @@ async fn ingest_bundle(
         .ok_or(StatusCode::UNAUTHORIZED)?
         .try_get("id")
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let key = receipt_key();
+    let records = request
+        .events
+        .iter()
+        .map(serde_json::to_value)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let claims = receipt_claims(user_id, &request.bundle_id, records);
+    let receipt = key
+        .as_ref()
+        .map(|key| {
+            jsonwebtoken::encode(
+                &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+                &claims,
+                &jsonwebtoken::EncodingKey::from_secret(key.as_bytes()),
+            )
+        })
+        .transpose()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let mut transaction = state
         .db
         .begin()
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let bundle = sqlx::query("INSERT INTO evidence_bundles (user_id, bundle_id, schema_version, processor_version, processor_hash, formula_version, client_version, generated_at, batch_seq, prev_batch_hash, preview_approved) VALUES ($1,$2,$3,$4,$5,$6,$7,to_timestamp($8::double precision / 1000),$9,$10,$11) ON CONFLICT (user_id, bundle_id) DO NOTHING RETURNING id")
-        .bind(user_id).bind(&request.bundle_id).bind(i32::from(request.schema_version)).bind(&request.processor_version).bind(&request.processor_hash).bind(&request.formula_version).bind(&request.client_version).bind(request.generated_at_unix_ms).bind(request.batch_seq).bind(&request.prev_batch_hash).bind(request.preview_approved)
+    let bundle = sqlx::query("INSERT INTO evidence_bundles (user_id, bundle_id, schema_version, processor_version, processor_hash, formula_version, client_version, generated_at, batch_seq, prev_batch_hash, preview_approved, integrity_receipt) VALUES ($1,$2,$3,$4,$5,$6,$7,to_timestamp($8::double precision / 1000),$9,$10,$11,$12) ON CONFLICT (user_id, bundle_id) DO NOTHING RETURNING id")
+        .bind(user_id).bind(&request.bundle_id).bind(i32::from(request.schema_version)).bind(&request.processor_version).bind(&request.processor_hash).bind(&request.formula_version).bind(&request.client_version).bind(request.generated_at_unix_ms).bind(request.batch_seq).bind(&request.prev_batch_hash).bind(request.preview_approved).bind(&receipt)
         .fetch_optional(&mut *transaction).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let Some(bundle) = bundle else {
+        let existing: Option<String> = sqlx::query_scalar(
+            "SELECT integrity_receipt FROM evidence_bundles WHERE user_id = $1 AND bundle_id = $2",
+        )
+        .bind(user_id)
+        .bind(&request.bundle_id)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        if let (Some(key), Some(existing)) = (&key, &existing)
+            && !verify_receipt(key, existing, &claims)
+        {
+            return Err(StatusCode::CONFLICT);
+        }
         transaction
             .commit()
             .await
@@ -323,6 +399,7 @@ async fn ingest_bundle(
             status: "already_ingested",
             bundle_id: request.bundle_id,
             events_stored: 0,
+            integrity_receipt: existing,
         }));
     };
     let bundle_id: i64 = bundle
@@ -341,6 +418,7 @@ async fn ingest_bundle(
         status: "ingested",
         bundle_id: request.bundle_id,
         events_stored: request.events.len(),
+        integrity_receipt: receipt,
     }))
 }
 
@@ -434,7 +512,7 @@ async fn bundle_detail(
     user_id: i64,
     requested_bundle_id: &str,
 ) -> Result<EvidenceBundleDetail, StatusCode> {
-    let row = sqlx::query("SELECT b.id, b.bundle_id, b.processor_version, b.processor_hash, b.formula_version, b.generated_at::TEXT AS generated_at, b.received_at::TEXT AS received_at, b.preview_approved, b.batch_seq, b.prev_batch_hash, COUNT(e.id) AS event_count FROM evidence_bundles b LEFT JOIN evidence_bundle_events e ON e.bundle_id = b.id WHERE b.user_id = $1 AND b.bundle_id = $2 GROUP BY b.id")
+    let row = sqlx::query("SELECT b.id, b.bundle_id, b.processor_version, b.processor_hash, b.formula_version, b.generated_at::TEXT AS generated_at, b.received_at::TEXT AS received_at, b.preview_approved, b.batch_seq, b.prev_batch_hash, b.integrity_receipt, COUNT(e.id) AS event_count FROM evidence_bundles b LEFT JOIN evidence_bundle_events e ON e.bundle_id = b.id WHERE b.user_id = $1 AND b.bundle_id = $2 GROUP BY b.id")
         .bind(user_id).bind(requested_bundle_id).fetch_optional(&state.db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?.ok_or(StatusCode::NOT_FOUND)?;
     let id: i64 = row
         .try_get("id")
@@ -462,8 +540,28 @@ async fn bundle_detail(
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let receipt: Option<String> = row
+        .try_get("integrity_receipt")
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let integrity_status = match (receipt, receipt_key()) {
+        (None, _) => "unsigned",
+        (Some(_), None) => "key_unavailable",
+        (Some(receipt), Some(key)) => {
+            let claims = receipt_claims(
+                user_id,
+                requested_bundle_id,
+                events.iter().map(|event| event.record.clone()).collect(),
+            );
+            if verify_receipt(&key, &receipt, &claims) {
+                "verified"
+            } else {
+                "mismatch"
+            }
+        }
+    };
     Ok(EvidenceBundleDetail {
         summary: summary_from_row(&row)?,
+        integrity_status,
         batch_seq: row
             .try_get("batch_seq")
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
@@ -595,6 +693,39 @@ fn validate_bundle(bundle: &EvidenceBundleRequest) -> Result<(), ()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn receipt_covers_event_content_and_account_without_requiring_order()
+    -> Result<(), jsonwebtoken::errors::Error> {
+        let key = "synthetic-key-for-receipt-verification";
+        let first = serde_json::json!({"event_id": "one", "value": 1});
+        let second = serde_json::json!({"event_id": "two", "value": 2});
+        let claims = super::receipt_claims(10, "bundle", vec![first.clone(), second.clone()]);
+        let token = jsonwebtoken::encode(
+            &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+            &claims,
+            &jsonwebtoken::EncodingKey::from_secret(key.as_bytes()),
+        )?;
+        assert!(super::verify_receipt(
+            key,
+            &token,
+            &super::receipt_claims(10, "bundle", vec![second, first.clone()])
+        ));
+        assert!(!super::verify_receipt(
+            key,
+            &token,
+            &super::receipt_claims(10, "bundle", vec![first])
+        ));
+        assert!(!super::verify_receipt(
+            "another-synthetic-key",
+            &token,
+            &claims
+        ));
+        let mut other_owner = claims;
+        other_owner.user_id = 20;
+        assert!(!super::verify_receipt(key, &token, &other_owner));
+        Ok(())
+    }
+
     use super::*;
     #[test]
     fn rejects_raw_or_non_derived_bundle_values() {

@@ -1,6 +1,6 @@
 import "./globals.css"
 import { cookies } from "next/headers"
-import { getJson } from "@/app/lib/api"
+import { getJson, isDemoModeEnabled } from "@/app/lib/api"
 import { cn } from "@/lib/utils";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { WorkspaceShell } from "@/components/workspace-shell";
@@ -40,10 +40,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const cookieStore = await cookies()
   // Production HTTPS uses the __Host cookie; local HTTP uses this fallback.
   const cookie = cookieStore.get("__Host-hackai_session")?.value ?? cookieStore.get("hackai_session")?.value
-  // The standalone local UI preview runs without the Rust API. Keep its
-  // workspace shell visible so routes can be reviewed in their real chrome.
-  if (process.env.NODE_ENV === "development" && !viewer) {
-    viewer = { display_name: "Vihaan", username: "vihaan", email: null, country_code: "IN", avatar_url: null, is_admin: true }
+  const demo = await isDemoModeEnabled()
+  if (demo && !viewer) {
+    viewer = { display_name: "Demo Builder", username: "demo-builder", email: null, country_code: null, avatar_url: null, is_admin: false }
   }
   const name = viewer?.display_name ?? viewer?.username
 
@@ -51,7 +50,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   // The sidebar is only meaningful once a session exists.
   // A stale/invalid cookie must not expose workspace navigation on public or
   // auth pages. Only a verified API viewer gets the sidebar.
-  if ((!cookie || !viewer) && process.env.NODE_ENV !== "development") {
+  if ((!cookie || !viewer) && !demo) {
     return (
       <html lang="en" className={cn("dark font-sans")}>
         <body className="public-shell">{children}</body>

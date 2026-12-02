@@ -12,6 +12,7 @@
 //! - processor: deterministic dialogue processor
 //! - evidence_export: privacy-safe evidence bundle construction
 
+mod activity;
 mod api;
 mod classifier;
 mod commands;
@@ -37,20 +38,17 @@ fn tokio_rt() -> io::Result<tokio::runtime::Runtime> {
         .map_err(|e| io::Error::other(format!("tokio runtime: {e}")))
 }
 
-fn read_stored_token(root: &Path) -> Option<String> {
-    api::read_local_config(root).ok().and_then(|c| c.api_key)
-}
-
-fn write_stored_token(root: &Path, token: &str) -> io::Result<()> {
-    api::write_local_api_key(root, token)
-}
-
 fn clear_stored_token(root: &Path) -> io::Result<()> {
     api::clear_local_api_key(root)
 }
 
 #[derive(Parser)]
-#[command(name = "hackai", version, about = "Local-first AI coding time tracker")]
+#[command(
+    name = "hackai",
+    version,
+    about = "Track your AI-assisted coding sessions",
+    after_help = "GET STARTED\n  hackai track   Set up the current project\n  hackai login   Connect your Hack Club account\n  hackai status  Check tracking and sync\n  hackai dash    Open the terminal dashboard"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -66,7 +64,7 @@ enum Command {
         #[arg(long)]
         local_only: bool,
         /// Also sync to dashboard (requires auth)
-        #[arg(long)]
+        #[arg(long, conflicts_with = "local_only")]
         dashboard: bool,
     },
     /// Stop tracking a repository (interactive: asks about dashboard deletion)
@@ -79,6 +77,23 @@ enum Command {
         /// Also delete from dashboard (requires auth)
         #[arg(long)]
         dashboard: bool,
+    },
+    /// Time prompt writing, review, or waiting in the current project.
+    Activity {
+        #[command(subcommand)]
+        command: ActivityCommand,
+    },
+    /// Pause collection in a tracked project and resume automatically.
+    Pause {
+        #[arg(default_value = ".")]
+        repo: PathBuf,
+        #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u16).range(1..=1440))]
+        minutes: u16,
+    },
+    /// Resume collection in a tracked project.
+    Resume {
+        #[arg(default_value = ".")]
+        repo: PathBuf,
     },
     Status {
         #[arg(default_value = ".")]
@@ -211,23 +226,9 @@ enum Command {
     Logout,
     /// Show current authentication status and user info
     Whoami,
-    Annotate {
-        #[arg(default_value = ".")]
-        repo: PathBuf,
-        #[arg(long)]
-        window: String,
-        #[arg(long)]
-        label: String,
-        #[arg(long)]
-        user_role: String,
-        #[arg(long, value_delimiter = ',')]
-        evidence: Vec<String>,
-        #[arg(long)]
-        chapter_title: Option<String>,
-    },
     /// Run the local stdio MCP server for advisory annotations.
     Mcp,
-    /// Set up MCP for all Coding IDEs and store a nonce.
+    /// Install HackAI MCP configuration, supported harness adapters, and policy.
     Install {
         #[arg(default_value = ".")]
         repo: PathBuf,
@@ -283,6 +284,13 @@ enum TranscriptHarness {
 }
 
 #[derive(Subcommand)]
+enum ActivityCommand {
+    Start { kind: activity::ActivityKind },
+    Stop,
+    Status,
+}
+
+#[derive(Subcommand)]
 enum ConfigCommand {
     CheckpointTurnInterval {
         value: u16,
@@ -303,7 +311,7 @@ enum QueueCommand {
 
 #[derive(Subcommand)]
 enum HarnessCommand {
-    /// Install project-local hooks for Codex, Claude Code, OpenCode, and Antigravity.
+    /// Install supported project-local harness hooks and MCP adapters.
     Install {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
@@ -473,21 +481,6 @@ fn format_transcript(output: &processor::ProcessorOutput) -> String {
     rendered
 }
 
-fn cmd_annotate(
-    repo: &Path,
-    window: String,
-    label: String,
-    user_role: String,
-    evidence: Vec<String>,
-    chapter_title: Option<String>,
-) -> io::Result<()> {
-    let _ = (repo, window, label, user_role, evidence, chapter_title);
-    Err(io::Error::new(
-        io::ErrorKind::PermissionDenied,
-        "annotations are agent-only; use the HackAI MCP annotate tool from the coding harness",
-    ))
-}
-
 fn cmd_mcp() -> io::Result<()> {
     mcp::run_mcp()
 }
@@ -518,8 +511,7 @@ fn cmd_queue_process(repo: &Path) -> io::Result<()> {
 
 fn cmd_install(repo: &Path, global: bool) -> io::Result<()> {
     let r = state::root(repo)?;
-    let server_url = std::env::var("HACKAI_SERVER_URL")
-        .unwrap_or_else(|_| "https://hackai.crabby605.hackclub.app".into());
+    let server_url = api::resolve_server_url(&api::read_local_config(&r)?)?;
     let policy = api::fetch_annotation_policy(&server_url)
         .map_err(|error| io::Error::other(format!("could not fetch the server policy: {error}")))?;
     crate::harness::install(
@@ -557,7 +549,17 @@ fn should_check_for_updates(command: &Command) -> bool {
     )
 }
 
-fn main() -> io::Result<()> {
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("hackai: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> io::Result<std::process::ExitCode> {
     let cli = Cli::parse();
     // Automatic update check for interactive user-facing invocations only.
     // Nonfatal and gated to once per 24 hours.
@@ -576,6 +578,22 @@ fn main() -> io::Result<()> {
             local_only,
             dashboard,
         } => cmd_untrack(&repo, local_only, dashboard)?,
+        Command::Activity { command } => {
+            let root = state::root(Path::new("."))?;
+            match command {
+                ActivityCommand::Start { kind } => activity::start(&root, kind)?,
+                ActivityCommand::Stop => activity::stop(&root)?,
+                ActivityCommand::Status => activity::status(&root)?,
+            }
+        }
+        Command::Pause { repo, minutes } => {
+            state::set_tracking_pause(&state::root(&repo)?, Some(minutes))?;
+            println!("Collection paused for {minutes} minutes.");
+        }
+        Command::Resume { repo } => {
+            state::set_tracking_pause(&state::root(&repo)?, None)?;
+            println!("Collection resumed.");
+        }
         Command::Status { repo } => cmd_status(&repo)?,
         Command::Audit { repo } => cmd_audit(&repo)?,
         Command::Export {
@@ -633,29 +651,19 @@ fn main() -> io::Result<()> {
             path,
             body,
         } => cmd_api(&repo, method, path, body)?,
-        Command::Annotate {
-            repo,
-            window,
-            label,
-            user_role,
-            evidence,
-            chapter_title,
-        } => cmd_annotate(&repo, window, label, user_role, evidence, chapter_title)?,
         Command::Mcp => cmd_mcp()?,
         Command::Harness { command } => match command {
-            HarnessCommand::Install { repo } => crate::harness::install(
-                &repo,
-                crate::harness::InstallScope::Project,
-                &crate::api::fetch_annotation_policy(
-                    &std::env::var("HACKAI_SERVER_URL")
-                        .unwrap_or_else(|_| "https://hackai.crabby605.hackclub.app".into()),
-                )?,
-            )?,
+            HarnessCommand::Install { repo } => cmd_install(&repo, false)?,
             HarnessCommand::Hook {
                 repo,
                 harness,
                 event,
-            } => harness::handle_hook(&repo, &harness, &event)?,
+            } => {
+                let blocked = harness::handle_hook(&repo, &harness, &event)?;
+                if blocked && harness == "windsurf" {
+                    return Ok(std::process::ExitCode::from(2));
+                }
+            }
             HarnessCommand::Aider { repo, args } => harness::run_aider(&repo, &args)?,
         },
         Command::CheckpointNudge { repo } => cmd_checkpoint_nudge(&repo)?,
@@ -677,7 +685,7 @@ fn main() -> io::Result<()> {
         Command::Install { repo, global } => cmd_install(&repo, global)?,
         Command::Update { yes } => crate::commands::update::cmd_update(yes)?,
     };
-    Ok(())
+    Ok(std::process::ExitCode::SUCCESS)
 }
 
 #[cfg(test)]
@@ -726,7 +734,6 @@ mod tests {
                 new_information: InformationBucket::High,
                 prompt_length_bucket: 2,
                 fullcaps: false,
-                repeat_distance_bucket: 0,
                 answers_question: false,
                 latency_bucket: 1,
                 agent_state: AgentState::EditedRed,
@@ -747,9 +754,12 @@ mod tests {
                 pesdo_score_permille: 0,
                 outcome: Outcome::EndedRed,
                 resolved: false,
+                response_to_prompt_millis: 0,
+                activity_seconds: Default::default(),
                 human_active_millis: 0,
                 attended_agent_millis: 0,
                 union_millis: 0,
+                credited_millis: 0,
             }],
         };
         let rendered = crate::format_transcript(&output);

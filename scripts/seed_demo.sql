@@ -1,6 +1,14 @@
 -- Local-development demo data. Every account is explicitly prefixed `demo-`.
--- Apply only to a disposable/local `hackai` database.
+-- Apply only to the disposable local `hackai_demo` database.
 BEGIN;
+
+DO $$
+BEGIN
+  IF current_database() <> 'hackai_demo' THEN
+    RAISE EXCEPTION 'Demo seed requires the hackai_demo database';
+  END IF;
+END
+$$;
 
 INSERT INTO users (username, auth_subject, display_name, profile_public)
 VALUES
@@ -47,20 +55,30 @@ ON CONFLICT (user_id, project_id, day) DO UPDATE SET
 
 INSERT INTO productive_episodes
   (user_id, project_id, session_key, started_at, ended_at, attempts, signatures, files_touched,
-   human_edit_seconds, agent_edit_seconds, resolved, credited_seconds, evidence_ids, formula_version)
-SELECT users.id, projects.id, demo.session_key, NOW() - demo.started_ago, NOW() - demo.ended_ago,
+   human_edit_seconds, agent_edit_seconds, resolved, credited_seconds, evidence_ids, formula_version, pesdo_score_permille, harness)
+SELECT users.id, projects.id, demo.session_key, CURRENT_DATE - demo.started_ago, CURRENT_DATE - demo.ended_ago,
        demo.attempts, demo.signatures::JSONB, demo.files::JSONB, demo.human_edit_seconds,
-       demo.agent_edit_seconds, demo.resolved, demo.credited_seconds, demo.evidence::JSONB, 1
+       demo.agent_edit_seconds, demo.resolved, demo.credited_seconds, demo.evidence::JSONB, 3, demo.score, demo.harness
 FROM (VALUES
   ('demo-ada', 'orbit-ui', 'demo-orbit-1', interval '4 hours', interval '3 hours 25 minutes', 4,
    '["a1b2c3d4e5f60123456789abcdef0123456789abcdef0123456789abcdef0123"]', '["src/routes/editor.tsx"]',
-   930::BIGINT, 180::BIGINT, TRUE, 870::BIGINT, '["demo-event-1","demo-event-2"]'),
+   930::BIGINT, 180::BIGINT, TRUE, 870::BIGINT, '["demo-event-1","demo-event-2"]', 824, 'codex'),
   ('demo-sam', 'lumen-api', 'demo-lumen-1', interval '2 hours', interval '1 hour 5 minutes', 6,
    '["b1b2c3d4e5f60123456789abcdef0123456789abcdef0123456789abcdef0123"]', '["src/auth/session.rs","src/auth/token.rs"]',
-   1400::BIGINT, 260::BIGINT, TRUE, 1260::BIGINT, '["demo-event-3","demo-event-4"]')
-) AS demo(owner, project_name, session_key, started_ago, ended_ago, attempts, signatures, files, human_edit_seconds, agent_edit_seconds, resolved, credited_seconds, evidence)
+   1400::BIGINT, 260::BIGINT, TRUE, 1260::BIGINT, '["demo-event-3","demo-event-4"]', 771, 'claude-code')
+) AS demo(owner, project_name, session_key, started_ago, ended_ago, attempts, signatures, files, human_edit_seconds, agent_edit_seconds, resolved, credited_seconds, evidence, score, harness)
 JOIN users ON users.username = demo.owner
 JOIN projects ON projects.owner_id = users.id AND projects.name = demo.project_name
 ON CONFLICT (user_id, project_id, session_key, started_at) DO NOTHING;
+
+UPDATE productive_episodes AS episode
+SET activity_seconds = CASE session_key
+  WHEN 'demo-orbit-1' THEN '{"writing": 540, "reading": 330, "waiting": 180}'::JSONB
+  WHEN 'demo-lumen-1' THEN '{"writing": 780, "reading": 480, "waiting": 260}'::JSONB
+END
+FROM users
+WHERE episode.user_id = users.id
+  AND ((users.auth_subject = 'demo-user-ada' AND episode.session_key = 'demo-orbit-1')
+    OR (users.auth_subject = 'demo-user-sam' AND episode.session_key = 'demo-lumen-1'));
 
 COMMIT;

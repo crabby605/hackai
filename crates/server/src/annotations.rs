@@ -50,8 +50,20 @@ async fn annotate(
         return Err(StatusCode::BAD_REQUEST);
     }
 
-    // Validate evidence is non-empty (must point to real transcript/git evidence).
-    if req.evidence.trim().is_empty() {
+    // Bound metadata so it matches sync validation and remains indexable.
+    if req.session_key.is_empty()
+        || req.session_key.len() > 128
+        || req.session_key.chars().any(|character| {
+            character.is_control()
+                || matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        || req.evidence.trim().is_empty()
+        || req.evidence.len() > 1_024
+        || req.evidence.chars().any(|character| {
+            character.is_control()
+                || matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+    {
         return Err(StatusCode::BAD_REQUEST);
     }
 
@@ -64,6 +76,9 @@ async fn annotate(
     let row = sqlx::query(
         "INSERT INTO annotations (user_id, session_key, label, evidence, applied, discount_permille) \
          VALUES ($1, $2, $3, $4, false, 0) \
+         ON CONFLICT (user_id, (COALESCE(project_id, 0)), session_key, label, evidence) \
+         WHERE octet_length(session_key) <= 128 AND octet_length(evidence) <= 1_024 \
+         DO UPDATE SET evidence = EXCLUDED.evidence \
          RETURNING id",
     )
     .bind(user_id)

@@ -2,16 +2,16 @@
 
 ## Base URL
 - **Development**: `http://localhost:3000`
-- **Production**: `https://hackclub.app`
+- **Production**: `https://hackai.crabby605.hackclub.app`
 
 ## Interactive API Reference
 
 An interactive Scalar reference is served by the API:
 
 - **Development**: `http://localhost:3000/docs` (OpenAPI at `/api/openapi.json`)
-- **Production**: `https://hackclub.app/docs` (OpenAPI at `/api/openapi.json`)
+- **Production**: `https://hackai.crabby605.hackclub.app/docs` (OpenAPI at `/api/openapi.json`)
 
-The OpenAPI document is a hand-maintained static spec (`crates/server/openapi.json`) kept accurate to the routes in `crates/server/src/main.rs` and its route modules; no codegen framework is used.
+The OpenAPI document is hand-maintained (`crates/server/openapi.json`); endpoint paths and methods are cross-checked against the route modules. No codegen framework is used.
 
 ## Authentication
 All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), set via `/auth/callback` after Hack Club OIDC login. HTTPS uses `__Host-hackai_session` with `Secure`; local HTTP development uses `hackai_session` without `Secure`.
@@ -26,7 +26,6 @@ All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), s
 | GET | `/callback`, `/auth/callback` | Public | OIDC callback, sets session cookie |
 | GET | `/healthz` | Public | Health check (plain text "ok") |
 | GET | `/api/v1/health` | Public | Detailed health status (version, components, uptime) |
-| GET | `/api/v2/teapot` | Public | Returns HTTP 418, for tea-related diagnostics |
 
 ### User
 
@@ -44,6 +43,7 @@ All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), s
 |--------|------|------|-------------|
 | GET | `/api/v1/dashboard/stats` | Session | Last-24h stats, mean PESDO when available; habit labels are null until synced |
 | GET | `/api/v1/dashboard/insights` | Session | Insights (harness, language, active day, PESDO) |
+| GET | `/api/v1/dashboard/snapshot` | Session | All-time tracked totals, prompt count, writing/reading/waiting seconds, tokens, subagent calls, and feedback |
 | GET | `/api/v1/coach` | Session | Privacy-safe coaching patterns from opt-in derived evidence; never returns prompt text |
 | GET | `/api/v1/risk-findings` | Session | Always-on review-only findings from synced episodes, prompts and commits; optional granular bundles add preview findings only |
 | GET | `/api/v1/rollups` | Session | Daily rollups for user |
@@ -55,6 +55,7 @@ All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), s
 |--------|------|------|-------------|
 | GET | `/api/v1/projects?sort=time_desc` | Session | List projects; sort by time, last worked, or name in either direction |
 | DELETE | `/api/v1/projects/{id}` | Session | Soft-delete project |
+| PATCH | `/api/v1/projects/{id}` | Session | Update project name or Git URL |
 | GET | `/api/v1/projects/{id}/detail` | Session | Project totals and last 60 daily rollups |
 | GET | `/api/v1/projects/{id}/episodes` | Session | Last 100 episodes for project |
 | GET | `/api/v1/projects/by-name/{name}/detail` | Session | Project totals by name |
@@ -86,6 +87,7 @@ All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), s
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | GET | `/api/v1/users/{username}` | Public | Public profile (username, display_name, avatar, country) |
+| GET | `/api/v1/users/{username}/stats` | Public | Public profile statistics for the GitHub README card; private profiles return 404 |
 
 ### Admin (requires `is_admin=true`)
 
@@ -99,8 +101,11 @@ All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), s
 | GET | `/api/v1/admin/activity` | Admin | Recent activity feed (query: `limit`) |
 | POST | `/api/v1/admin/users/{id}/ban` | Admin | Ban user (body: `{until?}`) |
 | POST | `/api/v1/admin/users/{id}/unban` | Admin | Unban user |
+| POST | `/api/v1/admin/users/{id}/shadow-ban` | Admin | Hide a user from public profile and leaderboard results |
+| POST | `/api/v1/admin/users/{id}/unshadow` | Admin | Restore public visibility after shadow ban |
 | POST | `/api/v1/admin/users/{id}/cooldown` | Admin | Set ingest cooldown (body: `{until}`) |
-| POST | `/api/v1/admin/hardware-ban` | Admin | Ban all users matching a SHA-256 hardware digest (body: `{sha256_hash}`) |
+| POST | `/api/v1/admin/hardware-ban` | Admin | Flag syncs presenting an observed SHA-256 hardware digest for review; uploads continue (body: `{sha256_hash}`) |
+| DELETE | `/api/v1/admin/hardware-ban` | Admin | Remove the hardware review flag (body: `{sha256_hash}`) |
 | POST | `/api/v1/admin/users/{id}/admin` | Admin | Grant/revoke admin role (body: `{is_admin}`) |
 | GET | `/api/v1/admin/sessions` | Admin | Session integrity review (query: `limit`) |
 | GET | `/api/v1/admin/harness-integrity` | Admin | Harness hook integrity review (query: `limit`) |
@@ -159,9 +164,8 @@ All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), s
     "lines_deleted": 5
   }],
   "annotations": [
-    {"session_key": "...", "label": "debugging", "evidence": "...", "applied": false, "discount_permille": 0}
+    {"session_key": "...", "label": "debugging", "evidence": "..."}
   ],
-  "checkpoints": [{"cursor": "..."}],
   "episodes": [
     {
       "formula_version": 1,
@@ -185,7 +189,10 @@ All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), s
 
 ## Response Format
 
-Success: `{ "status": "synced", "project_id": 1, "outcome_factor_permille": 1000, "github_gate_reason": "verified", ... }`
+Success includes `annotations_synced`, `episodes_synced`, `transcript_turns_synced`, `prompt_events_synced`, `harness_events_synced`, `token_usage_synced`, `prompt_metrics_synced`, and `user_feedback_synced` counts, plus the project ID and review/gating fields. These acknowledgement counts let the CLI retain unconfirmed records for retry.
+
+When a submitted device digest is flagged, sync still succeeds and
+`hardware_review_required` is `true`; an admin review case is opened.
 
 The CLI sends at most 100 commits from the last seven days, without messages,
 authors, paths, or code. On each new sync batch the server checks the submitted
@@ -202,3 +209,13 @@ Errors use appropriate HTTP statuses; most status-only failures have an empty bo
 ## Rate Limits
 
 Only per-user ingest cooldowns are currently enforced; global auth/API/sync rate limits are not implemented.
+
+
+### Evidence integrity receipts
+
+Set `HACKAI_EVIDENCE_SIGNING_KEY` to a dedicated random secret of at least
+32 bytes before enabling receipts. New evidence uploads return a server-signed
+receipt covering the account ID, bundle ID and SHA-256 digest of derived event
+records. Keep the same key to verify historical receipts. Unsigned legacy
+bundles remain readable. A verified receipt confirms stored event integrity
+since ingestion. Event provenance and hardware fingerprints are client claims.

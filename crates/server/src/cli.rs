@@ -29,10 +29,10 @@ const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 pub fn routes() -> axum::Router<AppState> {
     axum::Router::new()
-        .route("/api/v1/cli/pairings", post(create_pairing))
+        .route(hackai_schema::routes::PAIR, post(create_pairing))
         .route("/api/v1/cli/pairings/complete", post(complete_pairing))
-        .route("/api/v1/cli/pairings/status", post(pairing_status))
-        .route("/api/v1/me", get(me))
+        .route(hackai_schema::routes::PAIR_STATUS, post(pairing_status))
+        .route(hackai_schema::routes::ME, get(me))
         .route("/api/v1/me/profile", post(set_profile))
         .route(
             "/api/v1/me/username-availability/{username}",
@@ -49,6 +49,9 @@ pub struct CompleteBody {
 #[derive(Deserialize)]
 pub struct PairingStatusBody {
     pub device_code: String,
+    #[serde(default)]
+    pub retryable_delivery: bool,
+    pub received_token_sha256: Option<String>,
 }
 
 /// Public profile of the currently authenticated user. Fields mirror what the
@@ -95,6 +98,13 @@ fn user_code(device_code: &str) -> String {
 async fn create_pairing(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
+    let public_url = std::env::var("HACKAI_PUBLIC_URL")
+        .or_else(|_| std::env::var("FRONTEND_URL"))
+        .ok()
+        .filter(|url| !url.trim().is_empty())
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    sqlx::query("UPDATE cli_pairings SET pending_token = NULL WHERE expires_at <= now() AND pending_token IS NOT NULL")
+        .execute(&state.db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let device_code = Uuid::new_v4().to_string();
     let code = user_code(&device_code);
     let expires_at = (now_secs() + PAIRING_TTL_SECS) as f64;
@@ -113,7 +123,7 @@ async fn create_pairing(
     Ok(Json(serde_json::json!({
         "device_code": device_code,
         "user_code": code,
-        "verification_uri": format!("{}/cli/pair?code={code}", std::env::var("HACKAI_PUBLIC_URL").unwrap_or_else(|_| "https://hackai.crabby605.hackclub.app".to_string())),
+        "verification_uri": format!("{}/cli/pair?code={code}", public_url.trim_end_matches('/')),
         "expires_in": PAIRING_TTL_SECS,
     })))
 }
@@ -161,6 +171,11 @@ async fn complete_pairing(
 
     // Keep the durable hash, plus a short-lived handoff value for the polling
     // CLI. pairing_status atomically clears the handoff on first consumption.
+    let mut tx = state
+        .db
+        .begin()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let approved = sqlx::query(
         "UPDATE cli_pairings \
              SET user_id = $1, status = 'approved', completed_at = now(), token_hash = $2, pending_token = $3 \
@@ -171,7 +186,7 @@ async fn complete_pairing(
     .bind(token_hash.as_slice())
     .bind(&token)
     .bind(code)
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .is_some();
@@ -183,19 +198,20 @@ async fn complete_pairing(
     // Keep one active credential per account. Persist only the hash.
     sqlx::query("UPDATE api_keys SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL")
         .bind(user_id)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let _ = sqlx::query("INSERT INTO api_keys (user_id, token_hash) VALUES ($1, $2)")
+    sqlx::query("INSERT INTO api_keys (user_id, token_hash) VALUES ($1, $2)")
         .bind(user_id)
         .bind(token_hash.as_slice())
-        .execute(&state.db)
-        .await;
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    // Return plaintext token once to the authenticated browser session.
-    Ok(Json(
-        serde_json::json!({ "status": "approved", "token": token }),
-    ))
+    tx.commit()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(serde_json::json!({ "status": "approved" })))
 }
 
 async fn pairing_status(
@@ -211,65 +227,76 @@ async fn pairing_status(
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
 
-    // Read and consume the handoff in one database transaction. A data
-    // modifying CTE cannot safely update the same Postgres row twice, which
-    // previously let the first update change the status to `consumed` before
-    // the token could be returned to the CLI.
+    // Serialize polls and acknowledgements so only the approved handoff can be consumed.
     let mut transaction = state
         .db
         .begin()
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let claimed = sqlx::query(
-        "SELECT id, pending_token FROM cli_pairings \
-         WHERE device_code = $1 AND status = 'approved' FOR UPDATE",
+    let row = sqlx::query(
+        "SELECT id, pending_token, CASE WHEN status IN ('pending', 'approved') \
+         AND expires_at <= now() THEN 'expired' ELSE status END AS status \
+         FROM cli_pairings WHERE device_code = $1 FOR UPDATE",
     )
     .bind(code)
     .fetch_optional(&mut *transaction)
     .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(StatusCode::NOT_FOUND)?;
+    let status: String = row
+        .try_get("status")
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    if let Some(row) = claimed {
+    if status == "approved" {
         let id: i64 = row
             .try_get("id")
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let token: Option<String> = row
+        let token: String = row
             .try_get("pending_token")
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        sqlx::query(
-            "UPDATE cli_pairings \
-             SET consumed_at = COALESCE(consumed_at, now()), status = 'consumed', pending_token = NULL \
-             WHERE id = $1",
-        )
-        .bind(id)
-        .execute(&mut *transaction)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let acknowledging = body.received_token_sha256.is_some();
+        if let Some(proof) = &body.received_token_sha256 {
+            let digest = hex::decode(proof).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+            let matched: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM cli_pairings WHERE id = $1 AND token_hash = $2)",
+            )
+            .bind(id)
+            .bind(digest)
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            if !matched {
+                return Err(StatusCode::UNAUTHORIZED);
+            }
+        }
+        if acknowledging || !body.retryable_delivery {
+            sqlx::query(
+                "UPDATE cli_pairings SET consumed_at = now(), status = 'consumed', pending_token = NULL WHERE id = $1",
+            ).bind(id).execute(&mut *transaction).await
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        }
         transaction
             .commit()
             .await
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        return Ok(Json(
-            serde_json::json!({ "status": "approved", "token": token }),
-        ));
+        return Ok(Json(if acknowledging {
+            serde_json::json!({ "status": "consumed" })
+        } else {
+            serde_json::json!({ "status": "approved", "token": token, "ack_required": body.retryable_delivery })
+        }));
+    }
+    if status == "expired" {
+        sqlx::query("UPDATE cli_pairings SET pending_token = NULL WHERE device_code = $1")
+            .bind(code)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
     transaction
         .commit()
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    let row = sqlx::query(
-        "SELECT CASE WHEN status = 'pending' AND expires_at <= now() THEN 'expired' ELSE status END AS status FROM cli_pairings WHERE device_code = $1",
-    )
-    .bind(code)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    .ok_or(StatusCode::NOT_FOUND)?;
-
-    let status: String = row
-        .try_get("status")
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(serde_json::json!({ "status": status })))
 }
 

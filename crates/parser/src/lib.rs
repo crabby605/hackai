@@ -359,6 +359,80 @@ fn is_hypothesis_prompt(content: &str) -> bool {
         && !matches!(value.trim(), "continue" | "fix it" | "try again")
 }
 
+fn is_fullcaps_prompt(content: &str) -> bool {
+    hackai_scorer::assess_fullcaps(content, std::iter::empty::<&str>()).is_fullcaps
+}
+
+/// Claude Code may write more than one assistant record for the same API
+/// response. Keep its final counts once, including cached input.
+pub fn claude_token_usage(
+    transcript: &str,
+    fallback_session: &str,
+    pauses: &[(i64, i64)],
+) -> Option<hackai_schema::SessionTokenUsage> {
+    let mut session = fallback_session.to_owned();
+    let mut messages = std::collections::HashMap::<String, (u64, u64, bool)>::new();
+    for line in transcript.lines() {
+        let Ok(record) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let message = &record["message"];
+        if record["type"] != "assistant" || message["role"] != "assistant" {
+            continue;
+        }
+        let Some(id) = message["id"].as_str().filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        if let Some(id) = record["sessionId"].as_str().filter(|id| !id.is_empty()) {
+            session = id.to_owned();
+        }
+        let timestamp = parse_timestamp(record.get("timestamp").cloned());
+        let excluded = !pauses.is_empty()
+            && timestamp.is_none_or(|time| {
+                pauses
+                    .iter()
+                    .any(|&(start, end)| start <= time && time < end)
+            });
+        let entry = messages.entry(id.to_owned()).or_default();
+        entry.2 |= excluded;
+        let usage = &message["usage"];
+        if let (Some(input), Some(output)) = (
+            usage["input_tokens"].as_u64(),
+            usage["output_tokens"].as_u64(),
+        ) {
+            let input = input
+                .saturating_add(
+                    usage["cache_creation_input_tokens"]
+                        .as_u64()
+                        .unwrap_or_default(),
+                )
+                .saturating_add(
+                    usage["cache_read_input_tokens"]
+                        .as_u64()
+                        .unwrap_or_default(),
+                );
+            entry.0 = entry.0.max(input);
+            entry.1 = entry.1.max(output);
+        }
+    }
+    let mut input_tokens = 0_u64;
+    let mut output_tokens = 0_u64;
+    for (input, output, excluded) in messages.into_values() {
+        if !excluded {
+            input_tokens = input_tokens.saturating_add(input);
+            output_tokens = output_tokens.saturating_add(output);
+        }
+    }
+    (input_tokens > 0 || output_tokens > 0).then(|| hackai_schema::SessionTokenUsage {
+        session_digest: format!(
+            "{:x}",
+            Sha256::digest(format!("claude:{session}").as_bytes())
+        ),
+        input_tokens,
+        output_tokens,
+    })
+}
+
 pub fn parse_claude_jsonl<P: Clone, I: Clone>(
     jsonl: &str,
     project: I,
@@ -424,6 +498,7 @@ pub fn parse_claude_jsonl<P: Clone, I: Clone>(
                     char_len: content.chars().count().try_into().unwrap_or(u32::MAX),
                     has_attachment: false,
                     has_code_fence: content.contains("```"),
+                    fullcaps: is_fullcaps_prompt(&content),
                     is_approval: matches!(
                         content.trim().to_ascii_lowercase().as_str(),
                         "yes" | "y" | "approve" | "approved"
@@ -573,6 +648,17 @@ pub fn parse_harness_jsonl<P: Clone, I: Clone>(
     session: String,
     source: EventSource,
 ) -> Result<Vec<NormalizedEvent<P, I>>, ParseError> {
+    parse_harness_jsonl_with_sessions(jsonl, project, rel_path, session, source, &[])
+}
+
+fn parse_harness_jsonl_with_sessions<P: Clone, I: Clone>(
+    jsonl: &str,
+    project: I,
+    rel_path: Option<P>,
+    session: String,
+    source: EventSource,
+    sessions: &[Option<String>],
+) -> Result<Vec<NormalizedEvent<P, I>>, ParseError> {
     let mut parsed = Vec::new();
     let line_count = jsonl.lines().count();
     let mut record_count = 0_usize;
@@ -624,12 +710,16 @@ pub fn parse_harness_jsonl<P: Clone, I: Clone>(
             role: actor_role,
             source,
             project: project.clone(),
-            session: session.clone(),
+            session: sessions
+                .get(index)
+                .and_then(Clone::clone)
+                .unwrap_or_else(|| session.clone()),
             rel_path: rel_path.clone(),
             prompt: (!is_assistant).then_some(PromptFeatures {
                 char_len: content.chars().count().try_into().unwrap_or(u32::MAX),
                 has_attachment: false,
                 has_code_fence: content.contains("```"),
+                fullcaps: is_fullcaps_prompt(&content),
                 is_approval: matches!(
                     content.trim().to_ascii_lowercase().as_str(),
                     "yes" | "y" | "approve" | "approved"
@@ -724,6 +814,63 @@ fn find_exit_code(value: &Value) -> Option<i32> {
     }
 }
 
+/// Return the most recent cumulative Codex sample that does not span a pause.
+pub fn codex_token_usage(
+    transcript: &str,
+    fallback_session: &str,
+    pauses: &[(i64, i64)],
+) -> Option<hackai_schema::SessionTokenUsage> {
+    let mut session = fallback_session.to_owned();
+    let mut latest = None;
+    let mut session_start = None;
+    for line in transcript.lines() {
+        let Ok(record) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let payload = &record["payload"];
+        if record["type"] == "session_meta"
+            && let Some(id) = payload["id"].as_str()
+        {
+            session = id.to_owned();
+            session_start = parse_timestamp(record.get("timestamp").cloned());
+        }
+        if record["type"] != "event_msg" || payload["type"] != "token_count" {
+            continue;
+        }
+        if !pauses.is_empty() {
+            let Some((start, end)) =
+                session_start.zip(parse_timestamp(record.get("timestamp").cloned()))
+            else {
+                continue;
+            };
+            if end < start
+                || pauses
+                    .iter()
+                    .any(|&(from, until)| from <= end && start < until)
+            {
+                continue;
+            }
+        }
+        let usage = &payload["info"]["total_token_usage"];
+        if let (Some(input), Some(output)) = (
+            usage["input_tokens"].as_u64(),
+            usage["output_tokens"].as_u64(),
+        ) {
+            latest = Some((input, output));
+        }
+    }
+    latest.map(
+        |(input_tokens, output_tokens)| hackai_schema::SessionTokenUsage {
+            session_digest: format!(
+                "{:x}",
+                <sha2::Sha256 as sha2::Digest>::digest(format!("codex:{session}").as_bytes())
+            ),
+            input_tokens,
+            output_tokens,
+        },
+    )
+}
+
 /// Codex CLI rollout adapter.  Rollouts include metadata, compaction, state,
 /// and token-count records.  Only documented response/event message and tool
 /// records become normalized events; unknown future records are ignored.
@@ -797,6 +944,7 @@ pub fn parse_codex_jsonl<P: Clone, I: Clone>(
                     char_len: content.chars().count().try_into().unwrap_or(u32::MAX),
                     has_attachment: false,
                     has_code_fence: content.contains("```"),
+                    fullcaps: is_fullcaps_prompt(&content),
                     is_approval: matches!(
                         content.trim().to_ascii_lowercase().as_str(),
                         "yes" | "y" | "approve" | "approved"
@@ -853,7 +1001,261 @@ pub fn parse_gemini_jsonl<P: Clone, I: Clone>(
     rel_path: Option<P>,
     session: String,
 ) -> Result<Vec<NormalizedEvent<P, I>>, ParseError> {
-    parse_harness_jsonl(jsonl, project, rel_path, session, EventSource::Gemini)
+    let mut session_id = session.clone();
+    let mut messages = std::collections::BTreeMap::<String, Value>::new();
+    let mut record_count = 0_usize;
+
+    for (index, line) in jsonl.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if line.len() > MAX_JSONL_LINE_BYTES {
+            return Err(ParseError::LineTooLong { line: index + 1 });
+        }
+        record_count = record_count.saturating_add(1);
+        if record_count > MAX_JSONL_RECORDS {
+            return Err(ParseError::TooManyRecords);
+        }
+        let record: Value = match serde_json::from_str(line) {
+            Ok(record) => record,
+            Err(_) if index + 1 == jsonl.lines().count() && !jsonl.ends_with('\n') => continue,
+            Err(source) => {
+                return Err(ParseError::Json {
+                    line: index + 1,
+                    source,
+                });
+            }
+        };
+        if let Some(id) = record.get("sessionId").and_then(Value::as_str) {
+            session_id = id.to_owned();
+        }
+        if let Some(id) = record.pointer("/$set/sessionId").and_then(Value::as_str) {
+            session_id = id.to_owned();
+        }
+        if let Some(items) = record.get("messages").and_then(Value::as_array) {
+            messages.clear();
+            for message in items {
+                insert_gemini_message(&mut messages, message);
+            }
+        }
+        if let Some(items) = record.pointer("/$set/messages").and_then(Value::as_array) {
+            messages.clear();
+            for message in items {
+                insert_gemini_message(&mut messages, message);
+            }
+        } else if let Some(message) = gemini_message(&record) {
+            insert_gemini_message(&mut messages, message);
+        }
+        if let Some(patch) = record.get("$patch") {
+            apply_gemini_patch(&mut messages, patch);
+        }
+        if let Some(rewind_to) = record.get("$rewindTo").and_then(Value::as_str)
+            && let Some(rewind_time) = messages.get(rewind_to).and_then(find_timestamp)
+        {
+            messages.retain(|_, message| {
+                find_timestamp(message).is_some_and(|time| time <= rewind_time)
+            });
+        }
+    }
+
+    // Older Gemini logs and compatible JSONL formats use `role` fields. Keep
+    // those working while consuming current Gemini MessageRecord entries.
+    let mut parsed = parse_harness_jsonl(
+        jsonl,
+        project.clone(),
+        rel_path.clone(),
+        session.clone(),
+        EventSource::Gemini,
+    )?;
+    let mut current = messages
+        .into_iter()
+        .filter_map(|(id, message)| {
+            let role = match message.get("type").and_then(Value::as_str)? {
+                "user" => ActorRole::Human,
+                "gemini" => ActorRole::Agent,
+                _ => return None,
+            };
+            let time = find_timestamp(&message)?;
+            let content = value_text(&message);
+            let is_human = role == ActorRole::Human;
+            Some(NormalizedEvent {
+                schema_version: 1,
+                id: hackai_schema::EventId(format!("Gemini-{session_id}-{id}")),
+                occurred_at: UnixMillis(time),
+                kind: if is_human {
+                    EventKind::PromptSubmitted
+                } else {
+                    EventKind::Annotation
+                },
+                role,
+                source: EventSource::Gemini,
+                project: project.clone(),
+                session: session_id.clone(),
+                rel_path: rel_path.clone(),
+                prompt: is_human.then_some(PromptFeatures {
+                    char_len: content.chars().count().try_into().unwrap_or(u32::MAX),
+                    has_attachment: false,
+                    has_code_fence: content.contains("```"),
+                    fullcaps: is_fullcaps_prompt(&content),
+                    is_approval: matches!(
+                        content.trim().to_ascii_lowercase().as_str(),
+                        "yes" | "y" | "approve" | "approved"
+                    ),
+                    is_hypothesis: is_hypothesis_prompt(&content),
+                    is_low_effort: matches!(
+                        content.trim().to_ascii_lowercase().as_str(),
+                        "continue" | "fix it" | "try again" | "go on"
+                    ),
+                }),
+                tool: None,
+                change: None,
+                commit: None,
+            })
+        })
+        .collect::<Vec<_>>();
+    parsed.append(&mut current);
+    parsed.sort_by_key(|event| event.occurred_at);
+    Ok(parsed)
+}
+
+fn gemini_message(record: &Value) -> Option<&Value> {
+    matches!(
+        record.get("type").and_then(Value::as_str),
+        Some("user" | "gemini")
+    )
+    .then_some(record)
+}
+
+fn insert_gemini_message(messages: &mut std::collections::BTreeMap<String, Value>, value: &Value) {
+    if let Some(id) = value.get("id").and_then(Value::as_str)
+        && gemini_message(value).is_some()
+    {
+        messages.insert(id.to_owned(), value.clone());
+    }
+}
+
+fn apply_gemini_patch(messages: &mut std::collections::BTreeMap<String, Value>, patch: &Value) {
+    if let Some(id) = patch.get("id").and_then(Value::as_str)
+        && let Some(message) = messages.get_mut(id)
+    {
+        merge_gemini_message(message, patch);
+    }
+    if let Some(updates) = patch.get("updates").and_then(Value::as_array) {
+        for update in updates {
+            if let Some(id) = update.get("id").and_then(Value::as_str)
+                && let Some(message) = messages.get_mut(id)
+            {
+                merge_gemini_message(message, update);
+            }
+        }
+    }
+    if let Some(remove_ids) = patch.get("removeIds").and_then(Value::as_array) {
+        for id in remove_ids.iter().filter_map(Value::as_str) {
+            messages.remove(id);
+        }
+    }
+}
+
+fn merge_gemini_message(message: &mut Value, patch: &Value) {
+    if let (Some(target), Some(changes)) = (message.as_object_mut(), patch.as_object()) {
+        for (key, value) in changes {
+            if key != "id" {
+                target.insert(key.clone(), value.clone());
+            }
+        }
+    }
+}
+
+/// Sum Gemini CLI's per-message token summaries while the transcript is local.
+/// Repeated message IDs keep their latest usage; only the session digest/counts
+/// leave the device.
+pub fn gemini_token_usage(
+    jsonl: &str,
+    fallback_session: &str,
+    pauses: &[(i64, i64)],
+) -> Vec<hackai_schema::SessionTokenUsage> {
+    let mut session = fallback_session.to_owned();
+    let mut per_message = std::collections::BTreeMap::<String, (u64, u64, i64)>::new();
+    for line in jsonl.lines() {
+        let Ok(record) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if let Some(id) = record.get("sessionId").and_then(Value::as_str) {
+            session = id.to_owned();
+        }
+        if let Some(id) = record.pointer("/$set/sessionId").and_then(Value::as_str) {
+            session = id.to_owned();
+        }
+        if let Some(items) = record.get("messages").and_then(Value::as_array) {
+            per_message.clear();
+            for message in items {
+                collect_gemini_tokens(message, pauses, &mut per_message);
+            }
+        }
+        if let Some(items) = record.pointer("/$set/messages").and_then(Value::as_array) {
+            per_message.clear();
+            for message in items {
+                collect_gemini_tokens(message, pauses, &mut per_message);
+            }
+        } else if let Some(message) = gemini_message(&record) {
+            collect_gemini_tokens(message, pauses, &mut per_message);
+        }
+        if let Some(patch) = record.get("$patch")
+            && let Some(remove_ids) = patch.get("removeIds").and_then(Value::as_array)
+        {
+            for id in remove_ids.iter().filter_map(Value::as_str) {
+                per_message.remove(id);
+            }
+        }
+        if let Some(rewind_to) = record.get("$rewindTo").and_then(Value::as_str)
+            && let Some((_, _, rewind_time)) = per_message.get(rewind_to).copied()
+        {
+            per_message.retain(|_, (_, _, time)| *time <= rewind_time);
+        }
+    }
+    let (input_tokens, output_tokens) =
+        per_message.values().fold((0_u64, 0_u64), |totals, usage| {
+            (
+                totals.0.saturating_add(usage.0),
+                totals.1.saturating_add(usage.1),
+            )
+        });
+    (input_tokens > 0 || output_tokens > 0)
+        .then(|| hackai_schema::SessionTokenUsage {
+            session_digest: format!(
+                "{:x}",
+                Sha256::digest(format!("gemini:{session}").as_bytes())
+            ),
+            input_tokens,
+            output_tokens,
+        })
+        .into_iter()
+        .collect()
+}
+
+fn collect_gemini_tokens(
+    message: &Value,
+    pauses: &[(i64, i64)],
+    totals: &mut std::collections::BTreeMap<String, (u64, u64, i64)>,
+) {
+    if message.get("type").and_then(Value::as_str) != Some("gemini") {
+        return;
+    }
+    let Some(id) = message.get("id").and_then(Value::as_str) else {
+        return;
+    };
+    let Some(at) = find_timestamp(message) else {
+        return;
+    };
+    if pauses.iter().any(|&(start, end)| start <= at && at < end) {
+        return;
+    }
+    let tokens = &message["tokens"];
+    if let (Some(input), Some(output)) = (tokens["input"].as_u64(), tokens["output"].as_u64())
+        && (input != 0 || output != 0)
+    {
+        totals.insert(id.to_owned(), (input, output, at));
+    }
 }
 
 /// OpenCode's older storage format is JSON/JSONL. Its record schema is close
@@ -938,6 +1340,88 @@ pub fn parse_opencode_sqlite_for_directory<P: Clone, I: Clone>(
     parse_opencode_sqlite_scoped(database, Some(&directory), project, rel_path, session)
 }
 
+/// Read OpenCode V1's stored assistant counters for exactly one project.
+pub fn opencode_sqlite_token_usage(
+    database: &Path,
+    directory: &Path,
+    pauses: &[(i64, i64)],
+) -> Result<Vec<hackai_schema::SessionTokenUsage>, ParseError> {
+    let db_error = |error: rusqlite::Error| ParseError::OpenCodeDatabase(error.to_string());
+    let connection =
+        rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(db_error)?;
+    let mut statement = connection
+        .prepare(
+            "SELECT m.session_id, m.time_created, m.data
+         FROM message m JOIN session s ON s.id = m.session_id WHERE s.directory = ?1",
+        )
+        .map_err(db_error)?;
+    let rows = statement
+        .query_map([directory.to_string_lossy().as_ref()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(db_error)?;
+    let mut totals = std::collections::BTreeMap::<String, (u64, u64)>::new();
+    for (index, row) in rows.enumerate() {
+        if index >= MAX_JSONL_RECORDS {
+            return Err(ParseError::TooManyRecords);
+        }
+        let (session, created, data) = row.map_err(db_error)?;
+        if data.len() > MAX_JSONL_LINE_BYTES {
+            return Err(ParseError::LineTooLong { line: index + 1 });
+        }
+        let Ok(record) = serde_json::from_str::<Value>(&data) else {
+            continue;
+        };
+        if record["role"] != "assistant" {
+            continue;
+        }
+        let start = if created.unsigned_abs() < 10_000_000_000 {
+            created.saturating_mul(1_000)
+        } else {
+            created
+        };
+        if !pauses.is_empty()
+            && record["time"]["completed"].as_i64().is_none_or(|end| {
+                end < start
+                    || pauses
+                        .iter()
+                        .any(|&(from, until)| from <= end && start < until)
+            })
+        {
+            continue;
+        }
+        let usage = &record["tokens"];
+        if let (Some(input), Some(output)) = (usage["input"].as_u64(), usage["output"].as_u64()) {
+            let input = input
+                .saturating_add(usage["cache"]["read"].as_u64().unwrap_or_default())
+                .saturating_add(usage["cache"]["write"].as_u64().unwrap_or_default());
+            if input != 0 || output != 0 {
+                let counts = totals.entry(session).or_default();
+                counts.0 = counts.0.saturating_add(input);
+                counts.1 = counts.1.saturating_add(output);
+            }
+        }
+    }
+    Ok(totals
+        .into_iter()
+        .map(
+            |(session, (input_tokens, output_tokens))| hackai_schema::SessionTokenUsage {
+                session_digest: format!(
+                    "{:x}",
+                    Sha256::digest(format!("opencode:{session}").as_bytes())
+                ),
+                input_tokens,
+                output_tokens,
+            },
+        )
+        .collect())
+}
+
 fn parse_opencode_sqlite_scoped<P: Clone, I: Clone>(
     database: &Path,
     directory: Option<&str>,
@@ -951,22 +1435,27 @@ fn parse_opencode_sqlite_scoped<P: Clone, I: Clone>(
     )
     .map_err(|error| ParseError::OpenCodeDatabase(error.to_string()))?;
     let query = if directory.is_some() {
-        "SELECT m.time_created, m.data FROM message m JOIN session s ON s.id = m.session_id WHERE s.directory = ?1 ORDER BY m.time_created"
+        "SELECT m.time_created, m.data, m.session_id FROM message m JOIN session s ON s.id = m.session_id WHERE s.directory = ?1 ORDER BY m.time_created"
     } else {
-        "SELECT time_created, data FROM message ORDER BY time_created"
+        "SELECT time_created, data, NULL FROM message ORDER BY time_created"
     };
     let mut statement = connection
         .prepare(query)
         .map_err(|error| ParseError::OpenCodeDatabase(error.to_string()))?;
     let rows = statement
         .query_map(rusqlite::params_from_iter(directory), |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
         })
         .map_err(|error| ParseError::OpenCodeDatabase(error.to_string()))?;
     let mut jsonl = String::new();
+    let mut sessions = Vec::new();
     let mut record_count = 0_usize;
     for (index, row) in rows.enumerate() {
-        let (timestamp, data) =
+        let (timestamp, data, event_session) =
             row.map_err(|error| ParseError::OpenCodeDatabase(error.to_string()))?;
         if data.len() > MAX_JSONL_LINE_BYTES {
             return Err(ParseError::LineTooLong { line: index + 1 });
@@ -978,7 +1467,7 @@ fn parse_opencode_sqlite_scoped<P: Clone, I: Clone>(
         if record_count > MAX_JSONL_RECORDS {
             return Err(ParseError::TooManyRecords);
         }
-        let timestamp = if timestamp.abs() < 10_000_000_000 {
+        let timestamp = if timestamp.unsigned_abs() < 10_000_000_000 {
             timestamp.saturating_mul(1_000)
         } else {
             timestamp
@@ -989,8 +1478,16 @@ fn parse_opencode_sqlite_scoped<P: Clone, I: Clone>(
         }
         jsonl.push_str(&record);
         jsonl.push('\n');
+        sessions.push(event_session);
     }
-    parse_opencode_jsonl(&jsonl, project, rel_path, session)
+    parse_harness_jsonl_with_sessions(
+        &jsonl,
+        project,
+        rel_path,
+        session,
+        EventSource::OpenCode,
+        &sessions,
+    )
 }
 
 /// Aider's default markdown history has no per-message timestamps. Callers
@@ -1026,6 +1523,7 @@ pub fn parse_aider_markdown<P: Clone, I: Clone>(
                     char_len: prompt.chars().count().try_into().unwrap_or(u32::MAX),
                     has_attachment: false,
                     has_code_fence: prompt.contains("```"),
+                    fullcaps: is_fullcaps_prompt(prompt),
                     is_approval: matches!(
                         prompt.trim().to_ascii_lowercase().as_str(),
                         "yes" | "y" | "approve" | "approved"
@@ -1138,6 +1636,62 @@ pub fn visit_claude_prompts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gemini_current_jsonl_messages_and_token_usage_are_imported() {
+        let transcript = r#"
+{"sessionId":"gemini-session","projectHash":"project-hash","startTime":"2026-12-02T00:00:00.000Z"}
+{"id":"user-1","type":"user","timestamp":"2026-12-02T00:00:00.000Z","content":[{"text":"Fix the sync bug"}]}
+{"id":"assistant-1","type":"gemini","timestamp":"2026-12-02T00:00:01.000Z","content":[{"text":"Checking the request"}],"tokens":{"input":100,"output":20,"cached":10,"total":120}}
+{"id":"assistant-1","type":"gemini","timestamp":"2026-12-02T00:00:01.500Z","content":[{"text":"Checking the request"}],"tokens":{"input":120,"output":25,"cached":10,"total":145}}
+{"id":"assistant-2","type":"gemini","timestamp":"2026-12-02T00:00:02.000Z","content":[{"text":"Fixed"}],"tokens":{"input":7,"output":3,"total":10}}
+"#;
+        let events = parse_gemini_jsonl(transcript, "project", None::<String>, "fallback".into())
+            .unwrap_or_default();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0].role, ActorRole::Human);
+        assert_eq!(
+            events[0].prompt.as_ref().map(|prompt| prompt.char_len),
+            Some(16)
+        );
+        assert_eq!(events[1].role, ActorRole::Agent);
+        assert_eq!(events[1].session, "gemini-session");
+
+        let usage = gemini_token_usage(transcript, "fallback", &[]);
+        assert_eq!(usage.len(), 1);
+        assert_eq!(usage[0].session_digest.len(), 64);
+        assert_eq!((usage[0].input_tokens, usage[0].output_tokens), (127, 28));
+
+        let pause_start = parse_timestamp(Some(serde_json::json!("2026-12-02T00:00:01.750Z")))
+            .unwrap_or_default();
+        let pause_end = parse_timestamp(Some(serde_json::json!("2026-12-02T00:00:02.500Z")))
+            .unwrap_or_default();
+        let paused_usage = gemini_token_usage(transcript, "fallback", &[(pause_start, pause_end)]);
+        assert_eq!(
+            (paused_usage[0].input_tokens, paused_usage[0].output_tokens),
+            (120, 25)
+        );
+    }
+
+    #[test]
+    fn claude_usage_counts_all_input_sources_and_deduplicates_messages() {
+        let transcript = r#"
+{"type":"assistant","sessionId":"test","timestamp":100,"message":{"role":"assistant","id":"first","usage":{"input_tokens":10,"cache_creation_input_tokens":20,"cache_read_input_tokens":30,"output_tokens":2}}}
+{"type":"assistant","sessionId":"test","timestamp":200,"message":{"role":"assistant","id":"first","usage":{"input_tokens":10,"cache_creation_input_tokens":20,"cache_read_input_tokens":30,"output_tokens":5}}}
+{"type":"assistant","sessionId":"test","timestamp":300,"message":{"role":"assistant","id":"second","usage":{"input_tokens":7,"output_tokens":3}}}
+"#;
+        assert_eq!(
+            claude_token_usage(transcript, "fallback", &[])
+                .map(|usage| (usage.input_tokens, usage.output_tokens)),
+            Some((67, 8))
+        );
+        assert_eq!(
+            claude_token_usage(transcript, "fallback", &[(150, 250)])
+                .map(|usage| (usage.input_tokens, usage.output_tokens)),
+            Some((7, 3))
+        );
+    }
+
     #[test]
     fn drops_prompt_text() {
         let events = parse_claude_jsonl(
@@ -1274,6 +1828,59 @@ mod tests {
         let encoded = serde_json::to_string(&events).unwrap_or_else(|_| unreachable!());
         assert!(!encoded.contains("PRIVATE_AIDER"));
     }
+    #[test]
+    fn opencode_tokens_stay_project_scoped_and_exclude_pauses()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let path =
+            std::env::temp_dir().join(format!("hackai-parser-usage-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = rusqlite::Connection::open(&path)?;
+        db.execute_batch(
+            "CREATE TABLE session(id TEXT, directory TEXT);
+            CREATE TABLE message(session_id TEXT, time_created INTEGER, data TEXT);
+            INSERT INTO session VALUES ('demo', '/work'), ('next', '/work'), ('other', '/outside');",
+        )?;
+        let now = 1_735_689_600_000_i64;
+        for (session, start) in [("demo", now), ("demo", now + 200), ("other", now)] {
+            let data = serde_json::json!({"role":"assistant","time":{"completed":start+100},
+                "tokens":{"input":20,"output":3,"cache":{"read":10,"write":5}}});
+            db.execute(
+                "INSERT INTO message VALUES (?1, ?2, ?3)",
+                rusqlite::params![session, start, data.to_string()],
+            )?;
+        }
+        db.execute(
+            "INSERT INTO message VALUES (?1, ?2, ?3)",
+            rusqlite::params![
+                "next",
+                now + 150,
+                r#"{"role":"user","content":"synthetic"}"#
+            ],
+        )?;
+        drop(db);
+        let usage =
+            opencode_sqlite_token_usage(&path, Path::new("/work"), &[(now + 250, now + 350)])?;
+        let events = parse_opencode_sqlite_for_directory(
+            &path,
+            Path::new("/work"),
+            (),
+            None::<()>,
+            "legacy".into(),
+        )?;
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| event.session.as_str())
+                .collect::<Vec<_>>(),
+            vec!["demo", "next", "demo"]
+        );
+        assert_eq!(events[1].id.0, "OpenCode-legacy-1");
+        std::fs::remove_file(path)?;
+        assert_eq!(usage.len(), 1);
+        assert_eq!((usage[0].input_tokens, usage[0].output_tokens), (35, 3));
+        Ok(())
+    }
+
     #[test]
     fn reads_opencode_sqlite_read_only() {
         let path = std::env::temp_dir().join(format!("hackai-parser-{}.db", std::process::id()));

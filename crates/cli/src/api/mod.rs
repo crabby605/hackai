@@ -1,14 +1,13 @@
 // API client functions
 use crate::git::{git_head_sha, git_remote_url};
-use crate::state::{
-    read_local_annotations, read_local_checkpoints, read_local_episodes, read_user_feedback,
-};
+use crate::state::{read_local_annotations, read_local_episodes};
+use hackai_schema::routes;
 use reqwest::blocking::Client;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -27,6 +26,8 @@ pub struct SyncPayload {
     /// Stable id for this queued batch; retries are idempotent on the server.
     #[serde(default)]
     pub batch_id: Option<String>,
+    #[serde(default)]
+    pub snapshot_at_ms: Option<i64>,
     /// SHA-256 of the locally installed, agent-readable annotation policy.
     pub annotation_policy_sha256: String,
     /// SHA-256 of the running HackAI release, verified against the server's
@@ -43,8 +44,9 @@ pub struct SyncPayload {
     #[serde(default)]
     pub commits: Vec<SyncCommitClaim>,
     pub annotations: Vec<Value>,
-    pub checkpoints: Vec<Value>,
     pub episodes: Vec<Value>,
+    #[serde(default)]
+    pub token_usage: Vec<hackai_schema::SessionTokenUsage>,
     /// Daily aggregate prompt metrics only; raw prompt text never syncs.
     pub prompt_metrics: Vec<Value>,
     /// Stripped harness events; never includes prompt text.
@@ -72,8 +74,10 @@ pub struct LocalConfig {
 /// are never logged; users should keep this file out of version control.
 pub fn read_local_config(root: &Path) -> io::Result<LocalConfig> {
     let path = root.join(".hackai.cfg");
-    let Ok(contents) = fs::read_to_string(path) else {
-        return Ok(LocalConfig::default());
+    let contents = match fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(LocalConfig::default()),
+        Err(error) => return Err(error),
     };
     let mut config = LocalConfig::default();
     for line in contents.lines() {
@@ -94,23 +98,74 @@ pub fn read_local_config(root: &Path) -> io::Result<LocalConfig> {
     Ok(config)
 }
 
-pub fn write_local_api_key(root: &Path, api_key: &str) -> io::Result<()> {
-    let existing = read_local_config(root)?;
-    let mut lines = vec![format!("api_key={api_key}")];
-    if let Some(server_url) = existing.server_url {
-        lines.push(format!("server_url={server_url}"));
+pub fn write_local_api_key(root: &Path, api_key: &str, server_url: &str) -> io::Result<()> {
+    let temporary = root.join(format!(".hackai.cfg.{}.tmp", uuid::Uuid::new_v4()));
+    let mut options = fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    fs::write(root.join(".hackai.cfg"), format!("{}\n", lines.join("\n")))
+    let mut file = options.open(&temporary)?;
+    let written = writeln!(file, "api_key={api_key}\nserver_url={server_url}");
+    drop(file);
+    let destination = root.join(".hackai.cfg");
+    let result = written.and_then(|()| crate::state::replace_file(&temporary, &destination));
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result?;
+    if let Err(error) = crate::state::exclude_local_config(root) {
+        eprintln!("Could not exclude .hackai.cfg from Git: {error}");
+    }
+    Ok(())
 }
 
-/// Centralized credential and server URL resolution.
-/// Precedence: env var > project config > default.
+const DEFAULT_SERVER: &str = "https://hackai.crabby605.hackclub.app";
+
+fn normalize_server_url(value: &str) -> io::Result<String> {
+    let url = reqwest::Url::parse(value.trim()).map_err(io::Error::other)?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid HackAI server URL",
+        ));
+    }
+    Ok(url.as_str().trim_end_matches('/').to_owned())
+}
+
+pub fn resolve_server_url(config: &LocalConfig) -> io::Result<String> {
+    let override_url = std::env::var("HACKAI_SERVER_URL").ok();
+    normalize_server_url(
+        override_url
+            .as_deref()
+            .or(config.server_url.as_deref())
+            .unwrap_or(DEFAULT_SERVER),
+    )
+}
+
+/// Environment credentials apply to the selected server. Stored credentials
+/// apply only to the server where they were saved.
 pub fn resolve_credentials(root: &Path) -> io::Result<(String, String)> {
     let config = read_local_config(root)?;
-    let server_url = std::env::var("HACKAI_SERVER_URL")
-        .ok()
-        .or(config.server_url)
-        .unwrap_or_else(|| "https://hackai.crabby605.hackclub.app".to_string());
+    let server_url = resolve_server_url(&config)?;
+    if std::env::var_os("HACKAI_API_KEY").is_none()
+        && config.api_key.is_some()
+        && normalize_server_url(config.server_url.as_deref().unwrap_or(DEFAULT_SERVER))?
+            != server_url
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "saved key belongs to another server; run hackai login for the selected server",
+        ));
+    }
     let token = std::env::var("HACKAI_API_KEY")
         .ok()
         .or(config.api_key)
@@ -159,6 +214,7 @@ pub fn api_request(
     let client = Client::new();
     let method = reqwest::Method::from_bytes(method.as_bytes())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid HTTP method"))?;
+    let method_label = method.as_str().to_owned();
     let mut request = client
         .request(method, format!("{server_url}{normalized}"))
         .bearer_auth(token)
@@ -187,27 +243,51 @@ pub fn api_request(
     }
     let value: Value = serde_json::from_str(&text).unwrap_or(Value::String(text));
     if !status.is_success() {
+        let detail = api_error_detail(&value).unwrap_or_else(|| "no error details".to_owned());
+        let hint = match status.as_u16() {
+            401 => " Check the selected server and run `hackai login` again.",
+            404 => " Check the server URL and whether its proxy routes this API path.",
+            _ => "",
+        };
         return Err(io::Error::other(format!(
-            "API request failed: HTTP {status}"
+            "{method_label} {server_url}{normalized} returned HTTP {status}: {detail}.{hint}"
         )));
     }
     Ok(value)
 }
 
+fn api_error_detail(value: &Value) -> Option<String> {
+    let detail = ["error", "message", "detail", "title"]
+        .iter()
+        .find_map(|key| value.get(key).and_then(Value::as_str))
+        .or_else(|| value.as_str())?;
+    let sanitized = detail
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(180)
+        .collect::<String>();
+    (!sanitized.trim().is_empty()).then_some(sanitized)
+}
+
 /// Build sync payload using event log cursors for incremental upload.
 /// Returns (payload, new_cursors).
-pub fn build_sync_payload(repo_root: &Path) -> io::Result<(SyncPayload, crate::state::EventLogCursors)> {
+pub fn build_sync_payload(
+    repo_root: &Path,
+) -> io::Result<(SyncPayload, crate::state::EventLogCursors)> {
+    let snapshot_at_ms = crate::state::clock_millis()?;
     let cursors = crate::state::read_event_log_cursors(repo_root)?;
-    let (prompt_events, prompt_offset) = crate::state::read_event_log_since(repo_root, "prompt-events.jsonl", cursors.prompt_events_offset)?;
-    let (harness_events, harness_offset) = crate::state::read_event_log_since(repo_root, "harness-events.jsonl", cursors.harness_events_offset)?;
+    let (prompt_events, prompt_offset) =
+        crate::state::read_event_log_since(repo_root, "prompt-events.jsonl", &cursors.prompt)?;
+    let (harness_events, harness_offset) =
+        crate::state::read_event_log_since(repo_root, "harness-events.jsonl", &cursors.harness)?;
+    let (user_feedback, feedback_offset) =
+        crate::state::read_event_log_since(repo_root, "user-feedback.jsonl", &cursors.feedback)?;
 
     let remote_url = git_remote_url(repo_root).unwrap_or_default();
     let head_sha = git_head_sha(repo_root).unwrap_or_default();
     let annotations = read_local_annotations(repo_root);
-    let checkpoints = read_local_checkpoints(repo_root);
     let episodes = read_local_episodes(repo_root);
     let prompt_metrics = read_prompt_metrics(repo_root);
-    let user_feedback = read_user_feedback(repo_root);
     let week_ago_millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(io::Error::other)?
@@ -230,13 +310,15 @@ pub fn build_sync_payload(repo_root: &Path) -> io::Result<(SyncPayload, crate::s
         .collect();
 
     let new_cursors = crate::state::EventLogCursors {
-        prompt_events_offset: prompt_offset,
-        harness_events_offset: harness_offset,
+        prompt: prompt_offset,
+        harness: harness_offset,
+        feedback: feedback_offset,
     };
 
     Ok((
         SyncPayload {
             batch_id: Some(uuid::Uuid::new_v4().to_string()),
+            snapshot_at_ms: Some(snapshot_at_ms),
             annotation_policy_sha256: annotation_policy_sha256(repo_root)?,
             cli_release_sha256: cli_release_sha256()?,
             adapter_sha256: adapter_sha256(repo_root),
@@ -248,8 +330,8 @@ pub fn build_sync_payload(repo_root: &Path) -> io::Result<(SyncPayload, crate::s
             head_sha: Some(head_sha),
             commits,
             annotations,
-            checkpoints,
             episodes,
+            token_usage: crate::state::read_token_usage(repo_root)?,
             prompt_metrics,
             prompt_events,
             harness_events,
@@ -373,6 +455,8 @@ fn adapter_sha256(repo_root: &Path) -> BTreeMap<String, String> {
         ("claude-code", ".claude/settings.local.json"),
         ("antigravity", ".agents/hooks.json"),
         ("opencode", ".opencode/plugins/hackai.ts"),
+        ("cursor", ".cursor/hooks.json"),
+        ("windsurf", ".windsurf/hooks.json"),
     ]
     .into_iter()
     .filter_map(|(harness, relative)| {
@@ -383,42 +467,8 @@ fn adapter_sha256(repo_root: &Path) -> BTreeMap<String, String> {
     .collect()
 }
 
-#[allow(dead_code)]
-fn read_event_log(repo_root: &Path, name: &str) -> io::Result<Vec<Value>> {
-    let path = crate::state::state_dir(repo_root).join(name);
-    let content = match fs::read_to_string(path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error),
-    };
-    parse_event_log(&content)
-}
-
-#[allow(dead_code)]
-fn parse_event_log(content: &str) -> io::Result<Vec<Value>> {
-    let lines: Vec<_> = content.lines().collect();
-    let mut events = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        match serde_json::from_str(line) {
-            Ok(event) => events.push(event),
-            // An async hook may still be appending its final record.
-            Err(_) if index + 1 == lines.len() && !content.ends_with('\n') => {}
-            Err(error) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("invalid hook event on line {}: {error}", index + 1),
-                ));
-            }
-        }
-    }
-    Ok(events)
-}
-
 fn read_prompt_metrics(repo_root: &Path) -> Vec<Value> {
-    let path = repo_root.join("ml/prompt-lab.local.jsonl");
+    let path = crate::state::state_dir(repo_root).join("prompt-events.jsonl");
     let Ok(content) = fs::read_to_string(path) else {
         return Vec::new();
     };
@@ -427,25 +477,27 @@ fn read_prompt_metrics(repo_root: &Path) -> Vec<Value> {
         let Ok(record) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        let Some(recorded_at) = record.get("recorded_at_unix").and_then(Value::as_u64) else {
+        let Some(recorded_at_ms) = record.get("occurred_at_unix_ms").and_then(Value::as_u64) else {
             continue;
         };
-        let level = record
-            .pointer("/classification/ai_coding_prompt_proficiency/level")
+        let Some(signals) = record.get("signals").filter(|signals| signals.is_object()) else {
+            continue;
+        };
+        let level = signals
+            .get("ai_coding_prompt_proficiency")
             .and_then(Value::as_str);
         let proficiency = match level {
-            Some("developing") => 500,
-            Some("proficient") => 1000,
-            Some("new") => 0,
-            _ => continue,
+            Some("low") => 0,
+            Some("medium") => 500,
+            Some("high") => 1_000,
+            _ => 500,
         };
-        let Some(slop) = record
-            .pointer("/classification/slop_likelihood/likelihood_permille")
+        let slop = signals
+            .pointer("/slop_likelihood/likelihood_permille")
             .and_then(Value::as_u64)
             .filter(|value| *value <= 1000)
-        else {
-            continue;
-        };
+            .unwrap_or(0);
+        let recorded_at = recorded_at_ms / 1_000;
         let day = recorded_at / 86_400 * 86_400;
         let metric = days.entry(day).or_default();
         metric.0 += 1;
@@ -477,7 +529,7 @@ const SYNC_PAYLOAD_LIMIT: usize = 4_718_592; // 4.5 MiB, leaves headroom under s
 const EVIDENCE_BUNDLE_LIMIT: usize = 4_718_592; // 4.5 MiB
 
 pub fn sync_to_server(server_url: &str, token: &str, payload: SyncPayload) -> io::Result<Value> {
-    let batches = split_sync_payload(payload, SYNC_PAYLOAD_LIMIT)?;
+    let (batches, deferred) = split_sync_payload(payload, SYNC_PAYLOAD_LIMIT)?;
     let mut result = Value::Null;
     let mut counts = BTreeMap::<String, u64>::new();
     for batch in batches {
@@ -497,19 +549,20 @@ pub fn sync_to_server(server_url: &str, token: &str, payload: SyncPayload) -> io
     for (name, count) in counts {
         result[name] = json!(count);
     }
+    result["episodes_deferred"] = json!(deferred);
     Ok(result)
 }
 
 /// Partition the immutable snapshot below the server's 5 MiB request limit.
 /// Child IDs are deterministic, so a partially acknowledged upload is safe
 /// to retry without reapplying its successful children.
-fn split_sync_payload(payload: SyncPayload, limit: usize) -> io::Result<Vec<SyncPayload>> {
+fn split_sync_payload(payload: SyncPayload, limit: usize) -> io::Result<(Vec<SyncPayload>, usize)> {
     let mut template = serde_json::to_value(payload).map_err(io::Error::other)?;
     let mut records = Vec::new();
     for key in [
         "annotations",
-        "checkpoints",
         "episodes",
+        "token_usage",
         "prompt_metrics",
         "prompt_events",
         "harness_events",
@@ -529,8 +582,17 @@ fn split_sync_payload(payload: SyncPayload, limit: usize) -> io::Result<Vec<Sync
     let mut chunk = template.clone();
     let mut size = overhead;
     let mut chunks = Vec::new();
+    let mut deferred = 0;
     for (key, value) in records {
         let bytes = serde_json::to_vec(&value).map_err(io::Error::other)?.len() + 1;
+        let too_many_turns = value
+            .get("transcript_turns")
+            .and_then(Value::as_array)
+            .is_some_and(|turns| turns.len() > hackai_schema::routes::MAX_TRANSCRIPT_TURNS);
+        if key == "episodes" && (overhead + bytes > limit || too_many_turns) {
+            deferred += 1;
+            continue;
+        }
         if overhead + bytes > limit {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -548,8 +610,8 @@ fn split_sync_payload(payload: SyncPayload, limit: usize) -> io::Result<Vec<Sync
         size += bytes;
     }
     chunks.push(chunk);
-    let multipart = chunks.len() > 1;
-    chunks
+    let multipart = chunks.len() > 1 || deferred > 0;
+    let batches = chunks
         .into_iter()
         .enumerate()
         .map(|(index, mut chunk)| {
@@ -562,51 +624,49 @@ fn split_sync_payload(payload: SyncPayload, limit: usize) -> io::Result<Vec<Sync
             }
             serde_json::from_value(chunk).map_err(io::Error::other)
         })
-        .collect()
+        .collect::<io::Result<Vec<_>>>()?;
+    Ok((batches, deferred))
 }
 
 fn send_sync_batch(server_url: &str, token: &str, payload: &SyncPayload) -> io::Result<Value> {
-    let client = Client::new();
-    let response = client
-        .post(format!("{server_url}/api/v2/upload"))
-        .header("Content-Type", "application/json")
-        .bearer_auth(token)
-        .json(&payload)
-        .timeout(Duration::from_secs(30))
-        .send();
-
-    match response {
-        Ok(resp) if resp.status().is_success() => {
-            let body: Value = resp.json().map_err(|error| {
-                io::Error::other(format!("invalid sync acknowledgement: {error}"))
-            })?;
-            if body.get("status").and_then(Value::as_str) != Some("synced")
-                || body.get("project_id").and_then(Value::as_i64).is_none()
-            {
-                return Err(io::Error::other(
-                    "server did not acknowledge sync; retained for retry",
-                ));
-            }
-            if !payload.harness_events.is_empty() && body.get("harness_events_synced").is_none() {
-                return Err(io::Error::other(
-                    "server needs the harness-event migration; retained for retry",
-                ));
-            }
-            Ok(body)
-        }
-        Ok(resp) => {
-            let status = resp.status();
-            let body: Value = resp.json().unwrap_or_default();
-            let reason = body
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("sync_failed");
-            Err(io::Error::other(format!(
-                "sync failed: HTTP {status} ({reason})"
-            )))
-        }
-        Err(error) => Err(io::Error::other(format!("sync request failed: {error}"))),
+    let request = serde_json::to_value(payload).map_err(io::Error::other)?;
+    let body = api_request(server_url, token, "POST", routes::UPLOAD, Some(request))?;
+    if body.get("status").and_then(Value::as_str) != Some("synced")
+        || body.get("project_id").and_then(Value::as_i64).is_none()
+    {
+        return Err(io::Error::other(
+            "server did not acknowledge sync; retained for retry",
+        ));
     }
+    let has_transcript_turns = payload.episodes.iter().any(|episode| {
+        episode
+            .get("transcript_turns")
+            .and_then(Value::as_array)
+            .is_some_and(|turns| !turns.is_empty())
+    });
+    let required_acknowledgements = [
+        ("annotations_synced", !payload.annotations.is_empty()),
+        ("commits_synced", !payload.commits.is_empty()),
+        ("episodes_synced", !payload.episodes.is_empty()),
+        ("transcript_turns_synced", has_transcript_turns),
+        ("prompt_events_synced", !payload.prompt_events.is_empty()),
+        ("harness_events_synced", !payload.harness_events.is_empty()),
+        ("token_usage_synced", !payload.token_usage.is_empty()),
+        ("prompt_metrics_synced", !payload.prompt_metrics.is_empty()),
+        ("user_feedback_synced", !payload.user_feedback.is_empty()),
+        (
+            "hardware_review_required",
+            !payload.hardware_hashes.is_empty(),
+        ),
+    ];
+    for (field, required) in required_acknowledgements {
+        if required && body.get(field).is_none() {
+            return Err(io::Error::other(format!(
+                "server does not acknowledge {field}; data retained for retry"
+            )));
+        }
+    }
+    Ok(body)
 }
 
 /// Upload an evidence bundle with automatic batching under the server's 5 MiB limit.
@@ -615,16 +675,23 @@ pub fn upload_evidence_bundle(server_url: &str, token: &str, bundle: Value) -> i
     let mut total_events = 0_u64;
     let mut last_response = Value::Null;
     for batch in batches {
-        let response = api_request(
-            server_url,
-            token,
-            "POST",
-            "/api/v1/evidence-bundles",
-            Some(batch),
-        )?;
-        if let Some(events_stored) = response.get("events_stored").and_then(Value::as_u64) {
-            total_events = total_events.saturating_add(events_stored);
+        let bundle_id = batch["bundle_id"].clone();
+        let expected_count = batch["events"]
+            .as_array()
+            .map_or(0, |events| events.len() as u64);
+        let response = api_request(server_url, token, "POST", routes::EVIDENCE, Some(batch))?;
+        let count = response.get("events_stored").and_then(Value::as_u64);
+        let acknowledged = match response.get("status").and_then(Value::as_str) {
+            Some("ingested") => count == Some(expected_count),
+            Some("already_ingested") => count == Some(0),
+            _ => false,
+        };
+        if response.get("bundle_id") != Some(&bundle_id) || !acknowledged {
+            return Err(io::Error::other(
+                "server did not acknowledge the evidence bundle",
+            ));
         }
+        total_events = total_events.saturating_add(count.unwrap_or_default());
         last_response = response;
     }
     last_response["events_stored"] = json!(total_events);
@@ -673,6 +740,14 @@ fn split_evidence_bundle(bundle: Value, limit: usize) -> io::Result<Vec<Value>> 
         size += bytes;
     }
     chunks.push(chunk);
+    if chunks.len() > 1 {
+        let parent_id = bundle["bundle_id"]
+            .as_str()
+            .ok_or_else(|| io::Error::other("evidence bundle missing ID"))?;
+        for (index, chunk) in chunks.iter_mut().enumerate() {
+            chunk["bundle_id"] = json!(format!("{parent_id}-part-{}", index + 1));
+        }
+    }
     Ok(chunks)
 }
 
@@ -681,7 +756,7 @@ fn split_evidence_bundle(bundle: Value, limit: usize) -> io::Result<Vec<Value>> 
 /// from a mutable local checkout.
 pub fn fetch_annotation_policy(server_url: &str) -> io::Result<String> {
     let response = Client::new()
-        .get(format!("{server_url}/api/v1/policy/skill"))
+        .get(format!("{server_url}{}", routes::POLICY))
         .timeout(Duration::from_secs(15))
         .send()
         .map_err(|error| io::Error::other(format!("policy request failed: {error}")))?;
@@ -753,7 +828,7 @@ pub async fn api_merge_projects(
 pub async fn api_cli_pair(server_url: &str) -> io::Result<Value> {
     let client = reqwest::Client::new();
     let resp = client
-        .post(format!("{server_url}/api/v1/cli/pairings"))
+        .post(format!("{server_url}{}", routes::PAIR))
         .timeout(Duration::from_secs(15))
         .send()
         .await
@@ -767,13 +842,42 @@ pub async fn api_cli_pair(server_url: &str) -> io::Result<Value> {
 }
 
 pub async fn api_cli_pair_status(server_url: &str, device_code: &str) -> io::Result<Value> {
+    send_pairing_status(
+        server_url,
+        json!({"device_code": device_code, "retryable_delivery": true}),
+    )
+    .await
+}
+
+pub async fn acknowledge_pairing(
+    server_url: &str,
+    device_code: &str,
+    token: &str,
+) -> io::Result<()> {
+    let result = send_pairing_status(
+        server_url,
+        json!({
+            "device_code": device_code,
+            "received_token_sha256": sha256_hex(token),
+        }),
+    )
+    .await?;
+    if result["status"] != "consumed" {
+        return Err(io::Error::other(
+            "server did not acknowledge pairing completion",
+        ));
+    }
+    Ok(())
+}
+
+async fn send_pairing_status(server_url: &str, body: Value) -> io::Result<Value> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .build()
         .map_err(io::Error::other)?;
     let resp = client
-        .post(format!("{server_url}/api/v1/cli/pairings/status"))
-        .json(&json!({ "device_code": device_code }))
+        .post(format!("{server_url}{}", routes::PAIR_STATUS))
+        .json(&body)
         .send()
         .await
         .map_err(|e| io::Error::other(format!("request failed: {e}")))?;
@@ -800,7 +904,7 @@ pub async fn api_cli_pair_status(server_url: &str, device_code: &str) -> io::Res
 pub async fn api_get_me(server_url: &str, token: &str) -> io::Result<Value> {
     let client = reqwest::Client::new();
     let resp = client
-        .get(format!("{server_url}/api/v1/me"))
+        .get(format!("{server_url}{}", routes::ME))
         .bearer_auth(token)
         .send()
         .await
@@ -819,6 +923,47 @@ mod sync_tests {
     use std::collections::HashSet;
 
     #[test]
+    fn oversized_episode_does_not_block_other_records() -> io::Result<()> {
+        let payload: SyncPayload = serde_json::from_value(json!({
+            "batch_id": "snapshot", "annotation_policy_sha256": "", "cli_release_sha256": "",
+            "adapter_sha256": {}, "annotations": [],
+            "episodes": [{"session":"too-large","trace":"x".repeat(2048)}, {"session":"fits"}],
+            "prompt_metrics": [], "prompt_events": [{"index":1}], "harness_events": [],
+        }))
+        .map_err(io::Error::other)?;
+        let (batches, deferred) = split_sync_payload(payload, 1024)?;
+        assert_eq!(deferred, 1);
+        assert_eq!(batches[0].episodes, vec![json!({"session":"fits"})]);
+        assert_eq!(batches[0].prompt_events, vec![json!({"index":1})]);
+        Ok(())
+    }
+
+    #[test]
+    fn evidence_parts_have_unique_stable_bundle_ids() -> io::Result<()> {
+        let bundle = json!({"bundle_id": "bundle-example", "events": [
+            {"event_id": "a", "payload": "x".repeat(100)},
+            {"event_id": "b", "payload": "y".repeat(100)}
+        ]});
+        let chunks = split_evidence_bundle(bundle.clone(), 260)?;
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0]["bundle_id"], "bundle-example-part-1");
+        assert_eq!(chunks[1]["bundle_id"], "bundle-example-part-2");
+        assert_eq!(chunks, split_evidence_bundle(bundle, 260)?);
+        Ok(())
+    }
+
+    #[test]
+    fn server_url_normalizes_trailing_slashes_and_rejects_credentials() -> io::Result<()> {
+        assert_eq!(
+            normalize_server_url("  https://EXAMPLE.com///  ")?,
+            "https://example.com"
+        );
+        assert!(normalize_server_url("https://user:secret@example.com").is_err());
+        assert!(normalize_server_url("https://example.com/?bad=yes").is_err());
+        Ok(())
+    }
+
+    #[test]
     fn multipart_retries_keep_all_hook_events_and_identical_batch_ids() -> io::Result<()> {
         let payload: SyncPayload = serde_json::from_value(json!({
             "batch_id": "snapshot",
@@ -826,15 +971,15 @@ mod sync_tests {
             "cli_release_sha256": "",
             "adapter_sha256": {},
             "annotations": [],
-            "checkpoints": [],
             "episodes": [],
             "prompt_metrics": [],
             "prompt_events": (0..501).map(|index| json!({"index": index})).collect::<Vec<_>>(),
             "harness_events": vec![json!({"event": "post-tool"}); 501],
         }))
         .map_err(io::Error::other)?;
-        let batches = split_sync_payload(payload.clone(), 1024)?;
-        let retry = split_sync_payload(payload, 1024)?;
+        let (batches, deferred) = split_sync_payload(payload.clone(), 1024)?;
+        let (retry, retry_deferred) = split_sync_payload(payload, 1024)?;
+        assert_eq!((deferred, retry_deferred), (0, 0));
         let ids: Vec<_> = batches.iter().map(|batch| &batch.batch_id).collect();
         assert_eq!(ids.len(), ids.iter().collect::<HashSet<_>>().len());
         assert_eq!(

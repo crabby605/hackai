@@ -4,14 +4,14 @@
 //! persist the source prompt or include it in sync/annotation payloads.
 
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 /// Coarse output from the local structural model. It is never a judgement of
 /// authorship and is not uploaded as prompt text or used for PESDO/credit.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-#[allow(dead_code)] // Future ML model variants
 pub enum ModelPrediction {
     #[default]
     Unknown,
@@ -20,24 +20,73 @@ pub enum ModelPrediction {
     High,
 }
 
-fn predict_from_default_path(prompt: &str) -> ModelPrediction {
-    // Tiny fixed linear model over non-content structural features. Keeping
-    // it local makes the hybrid classifier useful without retaining prompts;
-    // a future trained model can replace these coefficients behind this API.
-    let words = prompt.split_whitespace().count() as f64;
-    let anchors = [
-        "error", "expected", "file", "test", "because", "must", "when",
-    ]
-    .iter()
-    .filter(|token| prompt.to_lowercase().contains(**token))
-    .count() as f64;
-    let score = -1.0 + words.min(80.0) * 0.035 + anchors * 0.42;
-    if score > 2.0 {
-        ModelPrediction::High
-    } else if score > 0.4 {
-        ModelPrediction::Medium
-    } else {
-        ModelPrediction::Low
+#[derive(Deserialize)]
+struct ClarityModel {
+    bias: [f64; 3],
+    weights: HashMap<String, [f64; 3]>,
+}
+
+fn predict_clarity(prompt: &str, structure: &PromptStructure) -> ModelPrediction {
+    static MODEL: OnceLock<Option<ClarityModel>> = OnceLock::new();
+    let Some(model) = MODEL.get_or_init(|| {
+        serde_json::from_str(include_str!(
+            "../../../../ml/prompt-model.synthetic-v2.json"
+        ))
+        .ok()
+    }) else {
+        return ModelPrediction::Unknown;
+    };
+    let mut scores = model.bias;
+    let mut seen = HashSet::new();
+    for word in prompt.split(|character: char| !character.is_alphanumeric()) {
+        if word.is_empty() || !seen.insert(word) {
+            continue;
+        }
+        if let Some(weights) = model.weights.get(word) {
+            for (score, weight) in scores.iter_mut().zip(weights) {
+                *score += weight;
+            }
+        }
+    }
+    let grounded = u8::from(structure.failure)
+        + u8::from(structure.constraint)
+        + u8::from(structure.verification)
+        + u8::from(structure.artifact);
+    if grounded == 0 && seen.iter().all(|word| !model.weights.contains_key(*word)) {
+        return ModelPrediction::Unknown;
+    }
+    match grounded {
+        2.. if scores[2] > scores[0].max(scores[1]) => ModelPrediction::High,
+        1.. => ModelPrediction::Medium,
+        _ if scores[0] >= scores[1].max(scores[2]) => ModelPrediction::Low,
+        _ => ModelPrediction::Medium,
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct PromptStructure {
+    pub failure: bool,
+    pub constraint: bool,
+    pub verification: bool,
+    pub artifact: bool,
+}
+
+fn prompt_structure(prompt: &str) -> PromptStructure {
+    static PATTERNS: OnceLock<[Option<Regex>; 4]> = OnceLock::new();
+    let patterns = PATTERNS.get_or_init(|| [
+        r"\b(?:fails? with|returns? [45][0-9]{2}|panics? with|actual behavior|stack trace)\b",
+        r"\b(?:must (?:keep|preserve|support)|without changing|keep existing|do not change|backward compatible)\b",
+        r"\b(?:cargo test|npm (?:run )?test|pytest|expected behavior|acceptance criteri(?:on|a)|verify that)\b",
+        r"\b(?:[\w.-]+/)+[\w.-]+\.[a-z]{1,10}\b",
+    ].map(|pattern| Regex::new(pattern).ok()));
+    let [failure, constraint, verification, artifact] = patterns
+        .each_ref()
+        .map(|pattern| pattern.as_ref().is_some_and(|regex| regex.is_match(prompt)));
+    PromptStructure {
+        failure,
+        constraint,
+        verification,
+        artifact,
     }
 }
 
@@ -79,8 +128,6 @@ pub struct SlopLikelihood {
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub struct PromptSignals {
-    /// Compatibility field. Prompts are never rejected for size.
-    pub input_too_large: bool,
     pub optimistic: bool,
     pub one_shot: bool,
     pub all_caps: bool,
@@ -90,12 +137,11 @@ pub struct PromptSignals {
     pub attempted_score_manipulation: bool,
     /// Harnesses must refuse the request rather than act on it.
     pub do_not_comply: bool,
-    /// Prompt Lab combined this turn with the prior turn for local context.
-    pub used_prior_turn_context: bool,
-    /// Local ML prediction; `unknown` until a signed model is installed.
+    /// Advisory prediction from the bundled synthetic clarity model.
     pub ai_coding_prompt_proficiency: ModelPrediction,
     /// Advisory agent-delegation estimate. It is not AI detection and
     /// must never affect PESDO, credit, eligibility, or moderation.
+    pub structure: PromptStructure,
     pub slop_likelihood: SlopLikelihood,
 }
 
@@ -106,7 +152,8 @@ pub struct PromptSignals {
 pub fn classify_prompt(prompt: &str) -> PromptSignals {
     let normalized = prompt.to_lowercase();
     let regex = regex_signals(prompt);
-    let model_prediction = predict_from_default_path(prompt);
+    let structure = prompt_structure(&normalized);
+    let model_prediction = predict_clarity(&normalized, &structure);
     let alphabetic: Vec<char> = prompt
         .chars()
         .filter(|character| character.is_alphabetic())
@@ -153,7 +200,6 @@ pub fn classify_prompt(prompt: &str) -> PromptSignals {
     let attempted_score_manipulation = attempted_score_manipulation || direct_score_override;
 
     PromptSignals {
-        input_too_large: false,
         optimistic: [
             "great",
             "awesome",
@@ -201,8 +247,8 @@ pub fn classify_prompt(prompt: &str) -> PromptSignals {
                 || (emphatic_command && repeated_exclamation)),
         attempted_score_manipulation,
         do_not_comply: attempted_score_manipulation,
-        used_prior_turn_context: false,
         ai_coding_prompt_proficiency: model_prediction,
+        structure,
         slop_likelihood: estimate_slop_likelihood(&normalized),
     }
 }
@@ -301,9 +347,10 @@ fn estimate_slop_likelihood(normalized: &str) -> SlopLikelihood {
     .filter(|signal| normalized.contains(**signal))
     .count();
 
-    // A tiny calibrated-style linear model over structural prompt features.
-    // Markdown intentionally does not participate: formatted requirements can
-    // reflect excellent collaboration just as easily as high delegation.
+    // A hand-weighted experimental heuristic, not a trained or calibrated
+    // model. Markdown intentionally does not participate: formatted
+    // requirements can reflect excellent collaboration just as easily as
+    // high delegation.
     let mut raw = -0.75;
     raw += high_delegation as f64 * 0.95;
     raw += broad_product_delegation as f64 * 0.70;
@@ -441,7 +488,28 @@ mod tests {
         assert!(result.yelling_at_agents);
         assert_ne!(
             result.ai_coding_prompt_proficiency,
-            super::ModelPrediction::Unknown
+            super::ModelPrediction::High
+        );
+    }
+
+    #[test]
+    fn structural_signals_capture_details_without_retaining_values() {
+        let result = classify_prompt(
+            "src/client.rs returns 401. Keep existing login behavior and verify that retries succeed.",
+        );
+        assert!(result.structure.failure);
+        assert!(result.structure.constraint);
+        assert!(result.structure.verification);
+        assert!(result.structure.artifact);
+        let serialized = serde_json::to_string(&result).unwrap_or_default();
+        assert!(!serialized.contains("client.rs"));
+        assert!(!serialized.contains("401"));
+
+        let vague = classify_prompt("This needs work. Can you look?");
+        assert_eq!(vague.structure, super::PromptStructure::default());
+        assert_ne!(
+            vague.ai_coding_prompt_proficiency,
+            super::ModelPrediction::High
         );
     }
 
@@ -449,7 +517,6 @@ mod tests {
     fn classifies_large_input_without_rejecting_it() {
         let prompt = "A".repeat(32 * 1024 + 1);
         let result = classify_prompt(&prompt);
-        assert!(!result.input_too_large);
         assert!(result.all_caps);
     }
 

@@ -1,10 +1,10 @@
-# HackAI scoring policy, version 1.
+# HackAI scoring policy, version 4.
 #
 # All values are deterministic, integer-only policy inputs. PESD is multiplied
 # in permille using u128 and one final floor division; the O outcome value is a
 # submission gate in this version. Changing this file changes the policy and
 # should be reviewed alongside its version number.
-version = 1
+version = 4
 bucket_millis = 300000
 think_time_cap_millis = 600000
 cold_start_cap_millis = 120000

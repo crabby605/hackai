@@ -1,8 +1,8 @@
 use crate::{TranscriptHarness, state};
 use hackai_gitx;
 use hackai_parser::{
-    parse_aider_markdown, parse_codex_jsonl, parse_gemini_jsonl,
-    parse_opencode_sqlite_for_directory,
+    codex_token_usage, gemini_token_usage, opencode_sqlite_token_usage, parse_aider_markdown,
+    parse_codex_jsonl, parse_gemini_jsonl, parse_opencode_sqlite_for_directory,
 };
 use hackai_schema::NormalizedEvent;
 use rusqlite::{Connection, OpenFlags};
@@ -49,8 +49,13 @@ fn discovered_session_name(source: &Path) -> String {
 
 pub fn cmd_collect(repo: &Path) -> io::Result<()> {
     let root = state::root(repo)?;
+    if state::tracking_paused(&root)? {
+        println!("Collection paused.");
+        return Ok(());
+    }
     let mut imported_sources = 0_usize;
     let mut failures = 0_usize;
+    let mut imported_events = 0_usize;
 
     for source in state::discover_claude_transcripts(&root)? {
         let session = discovered_session_name(&source);
@@ -72,8 +77,7 @@ pub fn cmd_collect(repo: &Path) -> io::Result<()> {
         }
     }
 
-    // Codex stores every rollout in one global tree. Rebuild just this
-    // harness so history imported by an older loose matcher is corrected.
+    // Codex stores every rollout in one global tree. Match project metadata before importing.
     let codex_sources: Vec<PathBuf> = state::discover_codex_rollouts()?
         .into_iter()
         .filter(|src| {
@@ -82,9 +86,15 @@ pub fn cmd_collect(repo: &Path) -> io::Result<()> {
                 .is_some_and(|t| codex_rollout_matches_root(&t, &root))
         })
         .collect();
+    let pauses = state::pause_windows(&root)?;
+    let mut token_usage = Vec::new();
     let codex_sources_refs: Vec<&Path> = codex_sources.iter().map(|s| s.as_ref()).collect();
-    let stored = state::replace_events_from_source(&root, "Codex", &codex_sources_refs, |src| {
+    let stored = state::import_collected_events(&root, &codex_sources_refs, |src| {
         let transcript = fs::read_to_string(src)?;
+        if let Some(usage) = codex_token_usage(&transcript, &discovered_session_name(src), &pauses)
+        {
+            token_usage.push(usage);
+        }
         let session = discovered_session_name(src);
         let project = root
             .file_name()
@@ -112,10 +122,11 @@ pub fn cmd_collect(repo: &Path) -> io::Result<()> {
             })
             .collect())
     })?;
-    let _ = stored;
+    imported_events += stored;
     imported_sources += codex_sources.len();
+    state::save_token_usage(&root, token_usage)?;
 
-    // Gemini: atomic replace
+    // Gemini history
     let gemini_sources: Vec<PathBuf> = state::discover_gemini_sessions()?
         .into_iter()
         .filter(|src| {
@@ -124,10 +135,12 @@ pub fn cmd_collect(repo: &Path) -> io::Result<()> {
                 .is_some_and(|t| gemini_session_matches_root(&t, &root))
         })
         .collect();
+    let mut gemini_usage = Vec::new();
     let gemini_sources_refs: Vec<&Path> = gemini_sources.iter().map(|s| s.as_ref()).collect();
-    let stored = state::replace_events_from_source(&root, "Gemini", &gemini_sources_refs, |src| {
+    let stored = state::import_collected_events(&root, &gemini_sources_refs, |src| {
         let transcript = fs::read_to_string(src)?;
         let session = discovered_session_name(src);
+        gemini_usage.extend(gemini_token_usage(&transcript, &session, &pauses));
         let project = root
             .file_name()
             .and_then(|name| name.to_str())
@@ -154,8 +167,9 @@ pub fn cmd_collect(repo: &Path) -> io::Result<()> {
             })
             .collect())
     })?;
-    let _ = stored;
+    imported_events += stored;
     imported_sources += gemini_sources.len();
+    state::save_token_usage(&root, gemini_usage)?;
 
     // Aider: atomic replace (two files max)
     let aider_sources: Vec<PathBuf> = [
@@ -167,7 +181,7 @@ pub fn cmd_collect(repo: &Path) -> io::Result<()> {
     .collect();
     if !aider_sources.is_empty() {
         let aider_sources_refs: Vec<&Path> = aider_sources.iter().map(|s| s.as_ref()).collect();
-        let stored = state::replace_events_from_source(&root, "Aider", &aider_sources_refs, |src| {
+        let stored = state::import_collected_events(&root, &aider_sources_refs, |src| {
             let transcript = fs::read_to_string(src)?;
             let session = discovered_session_name(src);
             let project = root
@@ -202,7 +216,7 @@ pub fn cmd_collect(repo: &Path) -> io::Result<()> {
                 })
                 .collect())
         })?;
-        let _ = stored;
+        imported_events += stored;
         imported_sources += aider_sources.len();
     }
 
@@ -214,14 +228,20 @@ pub fn cmd_collect(repo: &Path) -> io::Result<()> {
                 .and_then(|name| name.to_str())
                 .unwrap_or("project")
         );
-        let stored = state::replace_events_from_source(&root, "OpenCode", &[database.as_ref()], |src| {
+        let stored = state::import_collected_events(&root, &[database.as_ref()], |src| {
             let project = root
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or("project")
                 .to_owned();
-            let events = parse_opencode_sqlite_for_directory(src, &root, project, None::<String>, session.clone())
-                .map_err(io::Error::other)?;
+            let events = parse_opencode_sqlite_for_directory(
+                src,
+                &root,
+                project,
+                None::<String>,
+                session.clone(),
+            )
+            .map_err(io::Error::other)?;
             Ok(events
                 .into_iter()
                 .map(|e| NormalizedEvent {
@@ -241,7 +261,10 @@ pub fn cmd_collect(repo: &Path) -> io::Result<()> {
                 })
                 .collect())
         })?;
-        let _ = stored;
+        let usage =
+            opencode_sqlite_token_usage(&database, &root, &pauses).map_err(io::Error::other)?;
+        state::save_token_usage(&root, usage)?;
+        imported_events += stored;
         imported_sources += 1;
     }
 
@@ -251,8 +274,7 @@ pub fn cmd_collect(repo: &Path) -> io::Result<()> {
         eprintln!("Could not collect local git evidence: {error}");
     }
     println!(
-        "Collector imported {imported_sources} source(s); rebuilt {} harness event(s); {failures} source(s) failed.",
-        0 // Events are replaced atomically; count not tracked per-harness
+        "Collected {imported_sources} source(s), stored {imported_events} new derived event(s), {failures} source(s) failed."
     );
     Ok(())
 }
@@ -539,6 +561,52 @@ fn collect_git_evidence(repo: &Path, since_ms: Option<i64>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cumulative_tokens_after_pause_do_not_replace_earlier_sample() {
+        let usage = codex_token_usage(
+            r#"
+{"type":"session_meta","timestamp":100,"payload":{"id":"synthetic"}}
+{"type":"event_msg","timestamp":200,"payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"output_tokens":9}}}}
+{"type":"event_msg","timestamp":400,"payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":900,"output_tokens":99}}}}
+"#,
+            "fallback",
+            &[(250, 350)],
+        );
+        assert_eq!(usage.map(|sample| sample.input_tokens), Some(100));
+    }
+
+    #[test]
+    fn codex_token_usage_uses_latest_cumulative_counter() {
+        let usage = codex_token_usage(
+            r#"
+{"type":"session_meta","payload":{"id":"opaque-session"}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"output_tokens":9}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":120,"output_tokens":12},"last_token_usage":{"input_tokens":30,"output_tokens":3}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":null}}
+"#,
+            "file-fallback",
+            &[],
+        );
+        assert_eq!(
+            usage
+                .as_ref()
+                .map(|usage| (usage.input_tokens, usage.output_tokens)),
+            Some((120, 12))
+        );
+        assert_eq!(
+            usage.as_ref().map(|usage| usage.session_digest.len()),
+            Some(64)
+        );
+        assert!(
+            codex_token_usage(
+                r#"{"type":"event_msg","payload":{"type":"token_count","info":null}}"#,
+                "fallback",
+                &[]
+            )
+            .is_none()
+        );
+    }
 
     #[test]
     fn attribute_commit_matches_agent_commit() {

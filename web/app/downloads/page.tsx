@@ -1,80 +1,61 @@
-import { Badge } from "@/components/ui/badge"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Check, Download, Terminal } from "lucide-react"
+import { getJson } from "@/app/lib/api"
+import { DownloadSetup, type ReleaseInfo } from "./download-setup"
+import Link from "next/link"
 
-const installer = "https://github.com/crabby605/hackai/releases/latest/download/install-cli.sh"
-const releases = "https://github.com/crabby605/hackai/releases/latest"
+const repo = "https://github.com/crabby605/hackai"
+const latest = `${repo}/releases/latest`
+const raw = "https://raw.githubusercontent.com/crabby605/hackai/main"
 
-function Command({ children }: { children: string }) {
-  return <pre className="download-command"><code>{children}</code></pre>
+async function latestRelease(): Promise<ReleaseInfo> {
+  const fallback: ReleaseInfo = {
+    version: null,
+    releaseUrl: latest,
+    unixInstaller: `${raw}/scripts/install-cli.sh`,
+    windowsInstaller: `${raw}/install.ps1`,
+    assets: [],
+  }
+  try {
+    const response = await fetch("https://api.github.com/repos/crabby605/hackai/releases/latest", {
+      headers: { Accept: "application/vnd.github+json" },
+      next: { revalidate: 300 },
+      signal: AbortSignal.timeout(4000),
+    })
+    if (!response.ok) return fallback
+    const release = await response.json() as { tag_name?: string; assets?: { name: string }[] }
+    if (!release.tag_name || !/^v?\d+\.\d+\.\d+(?:[-.][\w.-]+)?$/.test(release.tag_name)) return fallback
+    const assets = release.assets?.map(asset => asset.name) ?? []
+    const tag = encodeURIComponent(release.tag_name)
+    const base = `${repo}/releases/download/${tag}`
+    return {
+      version: release.tag_name,
+      releaseUrl: `${repo}/releases/tag/${tag}`,
+      unixInstaller: assets.includes("install-cli.sh") ? `${base}/install-cli.sh` : fallback.unixInstaller,
+      windowsInstaller: assets.includes("install.ps1") ? `${base}/install.ps1` : fallback.windowsInstaller,
+      assets,
+    }
+  } catch {
+    return fallback
+  }
 }
 
-export default function DownloadsPage() {
+export default async function DownloadsPage() {
+  const [release, user] = await Promise.all([
+    latestRelease(),
+    getJson<{ username: string }>("/api/v1/me"),
+  ])
+
   return <main className="downloads-page">
     <header className="marketing-nav">
-      <a className="marketing-brand" href="/">Hack<span>AI</span></a>
+      <Link className="marketing-brand" href="/">Hack<span>AI</span></Link>
       <nav aria-label="Marketing navigation">
-        <a href="/">Home</a>
-        <a href="/downloads" aria-current="page">Downloads</a>
-        <a href="/login" className="marketing-signin">Sign in</a>
+        <Link href="/">Home</Link>
+        <Link href="/downloads" aria-current="page">Downloads</Link>
+        <Link href={user ? "/dashboard" : "/login?and=%2Fdownloads"} className="marketing-signin">{user ? "Dashboard" : "Sign in"}</Link>
       </nav>
     </header>
-
     <section className="downloads-hero">
-      <Badge variant="outline">Local-first CLI</Badge>
-      <h1>Start tracking<br /><em>in a minute.</em></h1>
-      <p>HackAI runs on your machine, turns local harness activity into private derived records, and only syncs after you choose dashboard tracking.</p>
+      <h1>Set up HackAI</h1>
     </section>
-
-    <section className="download-grid" aria-label="Available downloads">
-      <Card>
-        <CardHeader>
-          <div className="download-icon"><Download /></div>
-          <CardTitle>macOS</CardTitle>
-          <CardDescription>Apple Silicon and Intel</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <Command>{`curl -fsSL ${installer} | bash`}</Command>
-          <p>Installs the matching release binary to your PATH and verifies its checksum.</p>
-        </CardContent>
-      </Card>
-      <Card>
-        <CardHeader>
-          <div className="download-icon"><Terminal /></div>
-          <CardTitle>Linux</CardTitle>
-          <CardDescription>x86_64 and ARM64</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <Command>{`curl -fsSL ${installer} | bash`}</Command>
-          <p>Uses the same installer and selects the matching architecture.</p>
-        </CardContent>
-      </Card>
-      <Card>
-        <CardHeader>
-          <div className="download-icon"><Download /></div>
-          <CardTitle>Windows</CardTitle>
-          <CardDescription>Manual binary download</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <a className="download-link" href={releases}>Open latest release</a>
-          <p>Download <code>hackai-windows-x86_64.exe</code>, then add its folder to PATH.</p>
-        </CardContent>
-      </Card>
-    </section>
-
-    <section id="setup" className="setup-guide scroll-mt-8" aria-labelledby="setup-heading">
-      <div><p className="eyebrow">Setup</p><h2 id="setup-heading">Track a project.</h2><p>Each project keeps its rich transcript classification locally. Prompt and reply text, code, paths, and tool output do not get uploaded.</p></div>
-      <ol>
-        <li><span>1</span><div><b>Authorize once</b><Command>hackai login</Command><p>Your system Keychain stores one credential for all tracked projects.</p></div></li>
-        <li><span>2</span><div><b>Track a folder</b><Command>cd your-project && hackai track --dashboard</Command><p>Installs supported harness adapters, performs initial local collection, and starts background sync.</p></div></li>
-        <li><span>3</span><div><b>Open your workspace</b><Command>hackai dash</Command><p>See local sessions immediately; use the web dashboard for synced project trends and evidence.</p></div></li>
-      </ol>
-    </section>
-
-    <section className="download-notes">
-      <p><Check /> Supports Codex, Claude Code, OpenCode, and Antigravity automatic adapters.</p>
-      <p><Check /> Gemini and Aider can be imported with lower-confidence timing.</p>
-      <p><Check /> Run <code>hackai update</code> to check for new releases.</p>
-    </section>
+    <DownloadSetup release={release} signedIn={Boolean(user)} />
   </main>
 }
