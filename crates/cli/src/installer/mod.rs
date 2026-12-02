@@ -12,6 +12,9 @@ pub fn run_checkpoint_nudge(repo: &Path) -> io::Result<()> {
 
 pub fn checkpoint_message(repo: &Path) -> io::Result<Option<&'static str>> {
     let r = state::root(repo)?;
+    if !state::feedback_enabled(&r) {
+        return Ok(None);
+    }
     let config = state::tracker_config(&r)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

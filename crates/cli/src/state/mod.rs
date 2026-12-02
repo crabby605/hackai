@@ -331,7 +331,17 @@ pub fn read_event_log_since(
 /// Store a short agent-authored coaching note requested by the user. Unlike
 /// transcripts, this is an explicit opt-in export artifact and is bounded at
 /// write time so it cannot become a covert prompt log.
+pub fn feedback_enabled(root: &Path) -> bool {
+    !state_dir(root).join("feedback-disabled").exists()
+}
+
 pub fn write_user_feedback(root: &Path, feedback: &str) -> io::Result<()> {
+    if !feedback_enabled(root) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "feedback is disabled for this repository",
+        ));
+    }
     let feedback = feedback.trim();
     if feedback.is_empty() || feedback.split_whitespace().count() > 50 || feedback.len() > 600 {
         return Err(io::Error::new(
