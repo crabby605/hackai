@@ -1,5 +1,7 @@
 "use client"
 
+import { ReviewTime } from "./review-time"
+
 import { useState } from "react"
 import { Button } from "@/components/ui/button"
 
@@ -39,7 +41,7 @@ export function FraudReviewControl({ userId, initialDecision, initialAdminId, in
   }
 
   return <div className="mt-3 space-y-2">
-    <p className="text-sm">Admin decision: <strong>{decision?.replaceAll("_", " ") ?? "not reviewed"}</strong>{adminId != null && decidedAt && <span className="text-muted-foreground"> · admin #{adminId} · {decidedAt}</span>}</p>
+    <p className="text-sm">Admin decision: <strong>{decision?.replaceAll("_", " ") ?? "not reviewed"}</strong>{adminId != null && decidedAt && <span className="text-muted-foreground"> · admin #{adminId} · <ReviewTime value={decidedAt} /></span>}</p>
     <div className="flex flex-wrap gap-2">{choices.map(([value, label]) => <Button key={value} size="sm" variant={decision === value ? "default" : "outline"} disabled={pending} onClick={() => void record(value)}>{label}</Button>)}</div>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
   </div>

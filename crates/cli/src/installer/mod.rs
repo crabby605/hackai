@@ -22,15 +22,14 @@ pub fn checkpoint_message(repo: &Path) -> io::Result<Option<&'static str>> {
         .as_secs();
     let mut checkpoint = state::read_checkpoint_state(&r)?;
     checkpoint.turns_since_nudge = checkpoint.turns_since_nudge.saturating_add(1);
-    let due = checkpoint.turns_since_nudge >= config.checkpoint_turn_interval
-        && now.saturating_sub(checkpoint.last_nudge_unix) >= 1_200;
+    let due = checkpoint.turns_since_nudge >= config.checkpoint_turn_interval;
     if due {
         checkpoint.turns_since_nudge = 0;
         checkpoint.last_nudge_unix = now;
     }
     state::write_checkpoint_state(&r, &checkpoint)?;
     state::audit(&r, "checkpoint_nudge")?;
-    Ok(due.then_some("Checkpoint due: in 50 words or fewer, give constructive feedback on the user's collaboration in this task. Then call the HackAI MCP `record_user_feedback` tool with only that feedback. Do not include prompt excerpts, secrets, code, paths, or award time."))
+    Ok(due.then_some("Checkpoint due: in 50 words or fewer, give constructive feedback on the user's collaboration in this task. Then call the HackAI MCP `annotate` tool with the feedback field. Include annotation fields in that same call only if you have valid evidence for the work window. Do not include prompt excerpts, secrets, code, paths, or award time."))
 }
 
 pub fn set_checkpoint_interval(repo: &Path, value: u16) -> io::Result<()> {

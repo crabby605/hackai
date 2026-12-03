@@ -1,5 +1,5 @@
 // MCP stdio server
-use crate::state::{write_annotation, write_user_feedback};
+use crate::state::{write_annotation, write_checkpoint_feedback, write_user_feedback};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 use std::path::Path;
@@ -64,12 +64,20 @@ pub fn run_mcp() -> io::Result<()> {
                     "tools": [
                         {
                             "name": "annotate",
-                            "description": "Record a local-only, evidence-backed advisory struggle annotation. It never raises credit.",
+                            "description": "Record constructive feedback, an evidence-backed advisory annotation, or both. Feedback requires opt-in and syncs in the background. Keep feedback under 50 words and omit prompt text, code, paths, secrets, and quotes. Annotations are advisory and never raise credit.",
                             "inputSchema": {
                                 "type": "object",
                                 "additionalProperties": false,
-                                "required": ["window", "label", "user_role", "evidence"],
+                                "anyOf": [
+                                    { "required": ["feedback"], "not": { "anyOf": [
+                                        { "required": ["window"] }, { "required": ["label"] },
+                                        { "required": ["user_role"] }, { "required": ["evidence"] },
+                                        { "required": ["chapter_title"] }
+                                    ] } },
+                                    { "required": ["window", "label", "user_role", "evidence"] }
+                                ],
                                 "properties": {
+                                    "feedback": { "type": "string", "minLength": 1, "maxLength": 600 },
                                     "window": { "type": "string", "maxLength": 128 },
                                     "label": { "enum": ["debugging", "guided", "delegated", "reading", "exploring"] },
                                     "user_role": { "enum": ["drove", "steered", "approved", "absent"] },
@@ -86,18 +94,6 @@ pub fn run_mcp() -> io::Result<()> {
                                 "additionalProperties": false,
                                 "properties": {
                                     "project": { "type": "string" }
-                                }
-                            }
-                        },
-                        {
-                            "name": "record_user_feedback",
-                            "description": "Record an opt-in, constructive coaching note of at most 50 words. It is uploaded by the local background sync; do not include prompt text, code, paths, secrets, or quotes.",
-                            "inputSchema": {
-                                "type": "object",
-                                "additionalProperties": false,
-                                "required": ["feedback"],
-                                "properties": {
-                                    "feedback": { "type": "string", "minLength": 1, "maxLength": 600 }
                                 }
                             }
                         },
@@ -159,7 +155,10 @@ pub fn run_mcp() -> io::Result<()> {
                 };
 
                 match tool_name {
-                    Some("record_user_feedback") => {
+                    Some("record_user_feedback") | Some("annotate")
+                        if tool_name == Some("record_user_feedback")
+                            || args.keys().all(|key| key == "feedback") =>
+                    {
                         let feedback = match args.get("feedback").and_then(Value::as_str) {
                             Some(value) => value,
                             None => {
@@ -290,13 +289,58 @@ pub fn run_mcp() -> io::Result<()> {
                             }
                         };
 
+                        let feedback = match args.get("feedback") {
+                            Some(value) if !value.is_string() => {
+                                writeln!(
+                                    stdout,
+                                    "{}",
+                                    mcp_error(id, -32602, "feedback must be a string")
+                                )?;
+                                stdout.flush()?;
+                                continue;
+                            }
+                            value => value.and_then(Value::as_str),
+                        };
+                        if feedback.is_some() && !crate::state::feedback_enabled(&repo) {
+                            writeln!(
+                                stdout,
+                                "{}",
+                                mcp_response(
+                                    id,
+                                    json!({
+                                        "content": [{"type": "text", "text": "Checkpoint feedback is disabled for this repository."}],
+                                        "isError": true
+                                    })
+                                )
+                            )?;
+                            stdout.flush()?;
+                            continue;
+                        }
                         match write_annotation(&repo, &annotation) {
-                            Ok(()) => mcp_response(
-                                id,
-                                json!({
-                                    "content": [{ "type": "text", "text": "Advisory annotation recorded locally. It cannot raise credit." }]
-                                }),
-                            ),
+                            Ok(()) => {
+                                let mut content = vec![json!({
+                                    "type": "text", "text": "Advisory annotation recorded locally. It cannot raise credit."
+                                })];
+                                let mut feedback_failed = false;
+                                if let Some(feedback) = feedback {
+                                    match write_checkpoint_feedback(&repo, feedback, Some(&annotation)) {
+                                        Ok(()) => content.push(json!({
+                                            "type": "text", "text": "Feedback recorded for background sync."
+                                        })),
+                                        Err(error) => {
+                                            feedback_failed = true;
+                                            content.push(json!({
+                                                "type": "text",
+                                                "text": format!("Feedback rejected: {error}. The annotation was saved. Retry with feedback alone.")
+                                            }));
+                                        }
+                                    }
+                                }
+                                mcp_response(
+                                    id,
+                                    json!({"content": content, "isError": feedback_failed}),
+                                )
+                            }
                             Err(e) => mcp_response(
                                 id,
                                 json!({

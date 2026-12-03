@@ -71,6 +71,8 @@ pub struct ActivitySeconds {
 pub struct UserFeedback {
     pub recorded_at: String,
     pub feedback: String,
+    pub annotation_label: Option<String>,
+    pub episode_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -286,8 +288,13 @@ pub async fn dashboard_snapshot(
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let feedback_rows = sqlx::query(
-        "SELECT to_char(recorded_at, 'YYYY-MM-DD\"T\"HH24:MI:SSOF') AS recorded_at, feedback \
-         FROM user_feedback WHERE user_id = $1 ORDER BY recorded_at DESC LIMIT 3",
+        "SELECT to_char(recorded_at, 'YYYY-MM-DD\"T\"HH24:MI:SSOF') AS recorded_at, f.feedback, f.annotation_label,
+                (SELECT CASE WHEN COUNT(DISTINCT e.id) = 1 THEN MIN(e.id)::TEXT END
+                   FROM derived_session_transcript_turns t
+                   JOIN productive_episodes e ON e.id = t.episode_id
+                   WHERE e.user_id = f.user_id AND e.project_id = f.project_id
+                     AND t.event_id = ANY(f.annotation_events)) AS episode_id
+         FROM user_feedback f WHERE f.user_id = $1 ORDER BY f.recorded_at DESC LIMIT 50",
     )
     .bind(user_id)
     .fetch_all(&state.db)
@@ -299,6 +306,8 @@ pub async fn dashboard_snapshot(
             Some(UserFeedback {
                 recorded_at: row.try_get("recorded_at").ok()?,
                 feedback: row.try_get("feedback").ok()?,
+                annotation_label: row.try_get("annotation_label").ok()?,
+                episode_id: row.try_get("episode_id").ok()?,
             })
         })
         .collect();

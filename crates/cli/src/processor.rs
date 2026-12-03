@@ -42,6 +42,8 @@ pub struct EpisodeSummary {
     pub dialogue_turn_count: usize,
     pub attempts: u32,
     pub agent_name: String,
+    #[serde(default)]
+    pub session_titles: Vec<String>,
     pub process_delta: i32,
     /// Deterministic 0–1000 PESDO score. It contains only derived features;
     /// raw prompts, replies, paths and tool output never leave the machine.
@@ -197,6 +199,21 @@ pub fn process(root: &Path) -> io::Result<ProcessorOutput> {
                     dialogue_turn_count: episode_turns.len(),
                     attempts: u32::try_from(episode_turns.len()).unwrap_or(u32::MAX),
                     agent_name: agent_name(episode_events).to_owned(),
+                    session_titles: if state::feedback_enabled(root) {
+                        episode_events
+                            .iter()
+                            .filter(|event| event.source == EventSource::ClaudeCode)
+                            .map(|event| &event.session)
+                            .collect::<std::collections::BTreeSet<_>>()
+                            .into_iter()
+                            .filter_map(|session| state::claude_session_title(root, session))
+                            .collect::<std::collections::BTreeSet<_>>()
+                            .into_iter()
+                            .take(12)
+                            .collect()
+                    } else {
+                        Vec::new()
+                    },
                     process_delta,
                     pesdo_score_permille,
                     resolved: matches!(outcome, Outcome::Shipped),
@@ -333,6 +350,7 @@ pub fn process_and_write(root: &Path) -> io::Result<ProcessorOutput> {
                 "session": episode.episode_id,
                 "attempts": episode.attempts,
                 "harness": episode.agent_name,
+                "session_titles": episode.session_titles,
                 "pesdo_score_permille": episode.pesdo_score_permille,
                 "distinct_signatures": [],
                 "files_touched": [],
