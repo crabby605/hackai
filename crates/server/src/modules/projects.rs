@@ -29,6 +29,8 @@ pub struct ProjectSummary {
 
 #[derive(Serialize)]
 pub struct ProjectDetail {
+    pub private: bool,
+    pub stats_shared: Option<bool>,
     pub id: String,
     pub name: String,
     pub total_seconds: i64,
@@ -79,6 +81,8 @@ pub struct EpisodeSummary {
 
 #[derive(Deserialize)]
 pub struct UpdateProjectRequest {
+    pub private: Option<bool>,
+    pub stats_sharing: Option<String>,
     pub name: Option<String>,
     pub git_url: Option<String>,
 }
@@ -253,7 +257,7 @@ pub async fn project_detail(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let project = sqlx::query(
-        "SELECT p.id, p.name, \
+        "SELECT p.id, p.name, p.private, p.stats_shared, \
                  COALESCE(r.total_seconds, 0)::BIGINT AS total_seconds, \
                  COALESCE(r.human_seconds, 0)::BIGINT AS human_seconds, \
                  COALESCE(r.agent_seconds, 0)::BIGINT AS agent_seconds, \
@@ -309,6 +313,12 @@ pub async fn project_detail(
         .collect();
 
     Ok(Json(ProjectDetail {
+        stats_shared: project
+            .try_get("stats_shared")
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        private: project
+            .try_get("private")
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
         id: project
             .try_get::<i64, _>("id")
             .unwrap_or_default()
@@ -344,7 +354,7 @@ pub async fn project_detail_by_name(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let project = sqlx::query(
-        "SELECT p.id, p.name, \
+        "SELECT p.id, p.name, p.private, p.stats_shared, \
                  COALESCE(r.total_seconds, 0)::BIGINT AS total_seconds, \
                  COALESCE(r.human_seconds, 0)::BIGINT AS human_seconds, \
                  COALESCE(r.agent_seconds, 0)::BIGINT AS agent_seconds, \
@@ -401,6 +411,12 @@ pub async fn project_detail_by_name(
         .collect();
 
     Ok(Json(ProjectDetail {
+        stats_shared: project
+            .try_get("stats_shared")
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        private: project
+            .try_get("private")
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
         id: project
             .try_get::<i64, _>("id")
             .unwrap_or_default()
@@ -584,7 +600,14 @@ pub async fn update_project(
     }) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    if name.is_none() && git_url.is_none() {
+    let stats_shared = match body.stats_sharing.as_deref() {
+        None | Some("profile") => None,
+        Some("include") => Some(true),
+        Some("exclude") => Some(false),
+        Some(_) => return Err(StatusCode::BAD_REQUEST),
+    };
+    if name.is_none() && git_url.is_none() && body.private.is_none() && body.stats_sharing.is_none()
+    {
         return Err(StatusCode::BAD_REQUEST);
     }
 
@@ -594,11 +617,14 @@ pub async fn update_project(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let updated = sqlx::query(
-        "UPDATE projects SET name = COALESCE($1, name) WHERE id = $2 AND owner_id = $3 AND deleted_at IS NULL RETURNING name",
+        "UPDATE projects SET name = COALESCE($1, name), private = COALESCE($4, private), stats_shared = CASE WHEN $5 THEN $6 ELSE stats_shared END WHERE id = $2 AND owner_id = $3 AND deleted_at IS NULL RETURNING name, private",
     )
     .bind(name.as_deref())
     .bind(id)
     .bind(user_id)
+    .bind(body.private)
+    .bind(body.stats_sharing.is_some())
+    .bind(stats_shared)
     .fetch_optional(&mut *transaction)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -628,6 +654,7 @@ pub async fn update_project(
         "status": "updated",
         "name": updated.try_get::<String, _>("name").unwrap_or_default(),
         "git_url": git_url,
+        "private": updated.try_get::<bool, _>("private").map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
     })))
 }
 

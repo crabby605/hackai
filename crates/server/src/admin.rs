@@ -136,8 +136,32 @@ pub struct AdminInsights {
     pub risky_cases: Vec<serde_json::Value>,
 }
 
+#[derive(Serialize, sqlx::FromRow)]
+struct StatsCardSource {
+    source: String,
+    visits: i64,
+}
+
+async fn stats_card_sources(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<StatsCardSource>>, StatusCode> {
+    require_admin(&state, &headers).await?;
+    sqlx::query_as(
+        "SELECT source, SUM(visits)::BIGINT AS visits
+         FROM stats_card_referrals
+         WHERE day >= (now() AT TIME ZONE 'UTC')::date - 29
+         GROUP BY source ORDER BY visits DESC, source",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map(Json)
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
 pub fn routes() -> axum::Router<AppState> {
     axum::Router::new()
+        .route("/api/v1/admin/stats-card-sources", get(stats_card_sources))
         .route("/api/v1/admin/sessions", get(list_sessions))
         .route("/api/v1/admin/users", get(list_users))
         .route("/api/v1/admin/users/{id}", get(get_user_review))

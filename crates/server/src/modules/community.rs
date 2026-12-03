@@ -4,12 +4,12 @@
 //! These require no session cookie.
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::Json,
-    routing::get,
+    routing::{get, post},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -86,19 +86,28 @@ struct PublicStats {
     sessions: i64,
 }
 
+#[derive(Deserialize)]
+struct PublicStatsQuery {
+    project: Option<i64>,
+}
+
 async fn public_stats(
     State(state): State<AppState>,
     Path(username): Path<String>,
+    Query(query): Query<PublicStatsQuery>,
 ) -> Result<Json<PublicStats>, StatusCode> {
     let row = sqlx::query(
         "SELECT u.username, COUNT(e.id)::BIGINT AS sessions,
                 COALESCE(SUM(e.credited_seconds), 0)::BIGINT AS credited_seconds
          FROM users u
-         LEFT JOIN projects p ON p.owner_id = u.id AND p.private = FALSE AND p.deleted_at IS NULL
+         LEFT JOIN projects p ON p.owner_id = u.id AND COALESCE(p.stats_shared, u.profile_public) AND p.deleted_at IS NULL
+              AND ($2::BIGINT IS NULL OR p.id = $2)
          LEFT JOIN productive_episodes e ON e.project_id = p.id AND e.user_id = u.id
-         WHERE u.username = $1 AND u.profile_public = TRUE AND u.banned = FALSE AND u.shadow_banned = FALSE
+         WHERE u.username = $1 AND (u.profile_public OR p.id IS NOT NULL)
+           AND u.banned = FALSE AND u.shadow_banned = FALSE
+           AND ($2::BIGINT IS NULL OR p.id IS NOT NULL)
          GROUP BY u.id",
-    ).bind(username).fetch_optional(&state.db).await
+    ).bind(username).bind(query.project).fetch_optional(&state.db).await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?.ok_or(StatusCode::NOT_FOUND)?;
     Ok(Json(PublicStats {
         username: row
@@ -179,8 +188,44 @@ pub async fn leaderboard(
     Ok(Json(out))
 }
 
+#[derive(Deserialize)]
+struct StatsCardReferral {
+    source: String,
+}
+
+async fn record_stats_card_referral(
+    State(state): State<AppState>,
+    Json(body): Json<StatsCardReferral>,
+) -> Result<StatusCode, StatusCode> {
+    if body.source.is_empty() || body.source.len() > 64 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let source = match body.source.to_ascii_lowercase().as_str() {
+        "github" => "github",
+        "linkedin" => "linkedin",
+        "discord" => "discord",
+        "slack" => "slack",
+        "website" => "website",
+        _ => "other",
+    };
+    sqlx::query(
+        "INSERT INTO stats_card_referrals (day, source)
+         VALUES ((now() AT TIME ZONE 'UTC')::date, $1)
+         ON CONFLICT (day, source) DO UPDATE SET visits = stats_card_referrals.visits + 1",
+    )
+    .bind(source)
+    .execute(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub fn routes() -> axum::Router<AppState> {
     axum::Router::new()
+        .route(
+            "/api/v1/stats-card-referrals",
+            post(record_stats_card_referral),
+        )
         .route("/api/v1/health", get(health))
         .route("/api/v1/leaderboard", get(leaderboard))
         .route("/api/v1/users/{username}", get(public_profile))

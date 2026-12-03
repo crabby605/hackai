@@ -1,3 +1,4 @@
+import { StatsCardReferral } from "./stats-card-referral"
 import { getJson } from "@/app/lib/api"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import { buttonVariants } from "@/components/ui/button"
@@ -29,8 +30,10 @@ function escapeHtml(s: string): string {
 
 export default async function ProfilePage({
   params,
+  searchParams,
 }: {
   params: Promise<{ username: string }>
+  searchParams: Promise<{ utm_source?: string; utm_campaign?: string }>
 }) {
   const { username } = await params
   const profile = (await getJson<Profile>(
@@ -52,8 +55,11 @@ export default async function ProfilePage({
     )
   }
 
+  const { utm_source: source, utm_campaign: campaign } = await searchParams
   return (
     <section className="state-card">
+      {campaign === "hackai_stats_card" && typeof source === "string" && source.length > 0 && source.length <= 64 &&
+        <StatsCardReferral source={source} />}
       <p className="eyebrow">Public builder profile</p>
       <h1 style={{ fontSize: "1.75rem", letterSpacing: "-0.04em", margin: "0 0 0.25rem" }}>
         {profile.display_name ?? `@${profile.username}`} {flag(profile.country_code)}

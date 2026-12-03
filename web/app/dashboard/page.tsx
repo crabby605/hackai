@@ -200,12 +200,12 @@ export default async function DashboardPage() {
 
     {otherFeedback.length > 0 && <section className="dashboard-section feedback-section" aria-labelledby="feedback-heading"><div className="section-heading"><div><h2 id="feedback-heading">Agent feedback</h2></div></div><div className="feedback-list">{otherFeedback.map((item, index) => <article key={`${item.recorded_at}-${index}`}><time>{formatDate(item.recorded_at)}</time>{item.annotation_label && <span className="ml-2 rounded-full border px-2 py-0.5 text-xs capitalize">{item.annotation_label}</span>}<p>{item.feedback}</p></article>)}</div></section>}
     <CoachSummary coach={coach} />
-    {me.profile_public && <Card className="mt-3">
+    <Card className="mt-3">
       <CardHeader><CardTitle>Share your stats</CardTitle></CardHeader>
       <CardContent className="flex flex-wrap items-center gap-2">
-        <Link className={buttonVariants({ variant: "outline", size: "sm" })} href={`/profile/${encodeURIComponent(me.username)}`}>Public profile</Link>
+        {me.profile_public && <Link className={buttonVariants({ variant: "outline", size: "sm" })} href={`/profile/${encodeURIComponent(me.username)}`}>Public profile</Link>}
         <GitHubStatsButtons username={me.username} />
       </CardContent>
-    </Card>}
+    </Card>
   </section>
 }

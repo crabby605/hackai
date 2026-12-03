@@ -23,10 +23,11 @@ function duration(seconds: number) {
 export default async function AdminPage() {
   const me = await getJson<Me>("/api/v1/me")
   if (!me?.is_admin) notFound()
-  const [accounts, insights, activity] = await Promise.all([
+  const [accounts, insights, activity, sources] = await Promise.all([
     getJson<Account[]>("/api/v1/admin/users"),
     getJson<AdminInsights>("/api/v1/admin/insights"),
     getJson<Activity[]>("/api/v1/admin/activity?limit=10"),
+    getJson<{ source: string; visits: number }[]>("/api/v1/admin/stats-card-sources"),
   ])
   const metrics = [
     ["Accounts", insights?.users ?? 0, `${insights?.public_profiles ?? 0} public profiles`],
@@ -40,6 +41,19 @@ export default async function AdminPage() {
   return <section className="dashboard">
     <div className="dashboard-heading"><div><h1>Workspace health</h1></div></div>
     <div className="metrics-strip">{metrics.map(([label, value, note]) => <div key={String(label)}><span>{label}</span><strong>{value}</strong><small>{note}</small></div>)}</div>
+
+    <section className="mt-10">
+      <h2>Stats card referrals</h2>
+      <p className="text-sm text-muted-foreground">Tagged profile visits in the past 30 days</p>
+      {sources?.length ? <ul className="mt-3 space-y-3 rounded-xl border bg-card p-4">
+        {sources.map(({ source, visits }) => <li key={source}>
+          <div className="flex justify-between gap-2 text-sm"><span className="capitalize">{source === "github" ? "GitHub" : source}</span><span>{visits.toLocaleString()} visits</span></div>
+          <div aria-hidden="true" className="mt-1 h-2 overflow-hidden rounded-full bg-muted">
+            <div className="h-full bg-violet-500" style={{ width: `${visits / sources[0].visits * 100}%` }} />
+          </div>
+        </li>)}
+      </ul> : <p className="mt-3 text-sm text-muted-foreground">{sources ? "No tagged visits yet." : "Referral data is unavailable."}</p>}
+    </section>
 
     <section className="mt-10"><div className="section-heading"><div><h2>Last active</h2><p>The 10 most recently active accounts</p></div></div><div className="review-table-wrap mt-3"><Table className="review-table"><TableHeader><TableRow><TableHead>Account</TableHead><TableHead>Credited</TableHead><TableHead>Last active</TableHead></TableRow></TableHeader><TableBody>{insights?.recently_active.length ? insights.recently_active.map((account) => <TableRow key={account.id}><TableCell><a className="underline underline-offset-4" href={`/admin/users/${encodeURIComponent(account.id)}`}>{account.display_name ?? account.username}</a></TableCell><TableCell>{duration(account.credited_seconds)}</TableCell><TableCell>{account.last_active ? new Date(account.last_active).toLocaleString() : "—"}</TableCell></TableRow>) : <TableRow><TableCell colSpan={3} className="admin-empty">No activity recorded.</TableCell></TableRow>}</TableBody></Table></div></section>
 

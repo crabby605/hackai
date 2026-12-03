@@ -11,6 +11,8 @@ Local-first AI coding-time tracker. Extracts features—never prompts, code, pat
 [![GitHub commits](https://img.shields.io/github/last-commit/crabby605/hackai/main?label=last%20commit)](https://github.com/crabby605/hackai/commits/main)
 [![CLI downloads](https://img.shields.io/github/downloads/crabby605/hackai/total?label=CLI%20downloads)](https://github.com/crabby605/hackai/releases)
 
+[![HackAI project coding stats](https://hackai.crabby605.hackclub.app/profile/crabby605/stats.png?project=20)](https://hackai.crabby605.hackclub.app/profile/crabby605/stats?project=20&utm_source=github&utm_medium=readme&utm_campaign=hackai_stats_card)
+
 ## Quick start
 
 ```bash
