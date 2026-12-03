@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 // Keep Cargo's dependency graph aware of the newest embedded SQLx migration.
-const _: &str = include_str!("../migrations/0045_admin_fraud_review_decisions.sql");
+const _: &str = include_str!("../migrations/0047_session_review_context.sql");
 
 mod admin;
 mod annotations;

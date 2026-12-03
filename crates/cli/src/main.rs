@@ -738,6 +738,7 @@ mod tests {
                 dialogue_turn_count: 1,
                 attempts: 1,
                 agent_name: "Codex".into(),
+                session_titles: Vec::new(),
                 process_delta: 0,
                 pesdo_score_permille: 0,
                 outcome: Outcome::EndedRed,
@@ -751,8 +752,8 @@ mod tests {
             }],
         };
         let rendered = crate::format_transcript(&output);
-        assert!(rendered.contains("User: ReportFailure (80% confidence)"));
-        assert!(rendered.contains("Agent: EditedRed · verification Red"));
-        assert!(rendered.contains("Evidence: VERIFICATION_RED"));
+        assert!(rendered.contains("classifier confidence 80%"));
+        assert!(rendered.contains("The agent's result failed a recorded check"));
+        assert!(rendered.contains("the trace recorded 2 write actions and 1 tool errors"));
     }
 }

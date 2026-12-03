@@ -29,6 +29,9 @@ pub fn cmd_ingest(
     let events = match harness {
         TranscriptHarness::Claude => {
             let transcript = fs::read_to_string(source)?;
+            if state::feedback_enabled(&root) {
+                state::save_claude_session_title(&root, &session, &transcript)?;
+            }
             let events = parse_claude_jsonl(&transcript, project, None::<String>, session.clone());
             if events.is_ok()
                 && let Some(usage) =

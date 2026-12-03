@@ -107,6 +107,8 @@ pub struct LocalEpisode {
     pub session: String,
     #[serde(default)]
     pub harness: Option<String>,
+    #[serde(default)]
+    pub session_titles: Vec<String>,
     pub attempts: u32,
     #[serde(default)]
     pub pesdo_score_permille: Option<u16>,
@@ -243,6 +245,21 @@ fn valid_prompt_metric(metric: &LocalPromptMetric) -> bool {
 }
 
 fn valid_user_feedback(feedback: &LocalUserFeedback) -> bool {
+    if feedback
+        .annotation_label
+        .as_deref()
+        .is_some_and(|label| !crate::annotations::VALID_LABELS.contains(&label))
+    {
+        return false;
+    }
+    if feedback.annotation_events.len() > 16
+        || !feedback
+            .annotation_events
+            .iter()
+            .all(|event| safe_metadata(event, 128))
+    {
+        return false;
+    }
     let word_count = feedback.feedback.split_whitespace().count();
     (0..=253_402_300_799_999).contains(&feedback.recorded_at_unix_ms)
         && (1..=50).contains(&word_count)
@@ -294,6 +311,9 @@ pub struct LocalPromptMetric {
 pub struct LocalUserFeedback {
     pub recorded_at_unix_ms: i64,
     pub feedback: String,
+    pub annotation_label: Option<String>,
+    #[serde(default)]
+    pub annotation_events: Vec<String>,
 }
 
 fn unknown_harness() -> String {
@@ -934,8 +954,8 @@ async fn sync(
         let episode_id: Option<i64> = sqlx::query_scalar(
             "INSERT INTO productive_episodes \
              (user_id, project_id, session_key, harness, started_at, ended_at, attempts, signatures, files_touched, \
-              human_edit_seconds, agent_edit_seconds, resolved, credited_seconds, evidence_ids, formula_version, batch_id, outcome_factor_permille, pesdo_score_permille, activity_seconds, snapshot_at_ms) \
-             VALUES ($1, $2, $3, $4, to_timestamp($5), to_timestamp($6), $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20) \
+              human_edit_seconds, agent_edit_seconds, resolved, credited_seconds, evidence_ids, formula_version, batch_id, outcome_factor_permille, pesdo_score_permille, activity_seconds, snapshot_at_ms, session_titles) \
+             VALUES ($1, $2, $3, $4, to_timestamp($5), to_timestamp($6), $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21) \
              ON CONFLICT (user_id, project_id, session_key, started_at) DO UPDATE SET \
                harness = EXCLUDED.harness, ended_at = EXCLUDED.ended_at, attempts = EXCLUDED.attempts, signatures = EXCLUDED.signatures, \
                files_touched = EXCLUDED.files_touched, human_edit_seconds = EXCLUDED.human_edit_seconds, \
@@ -943,7 +963,7 @@ async fn sync(
                credited_seconds = EXCLUDED.credited_seconds, evidence_ids = EXCLUDED.evidence_ids, \
                formula_version = EXCLUDED.formula_version, outcome_factor_permille = EXCLUDED.outcome_factor_permille, \
                pesdo_score_permille = EXCLUDED.pesdo_score_permille, activity_seconds = COALESCE(EXCLUDED.activity_seconds, productive_episodes.activity_seconds), \
-               snapshot_at_ms = EXCLUDED.snapshot_at_ms, batch_id = EXCLUDED.batch_id \
+               snapshot_at_ms = EXCLUDED.snapshot_at_ms, batch_id = EXCLUDED.batch_id, session_titles = EXCLUDED.session_titles \
              WHERE (EXCLUDED.snapshot_at_ms IS NOT NULL AND \
                  (productive_episodes.snapshot_at_ms IS NULL OR EXCLUDED.snapshot_at_ms > productive_episodes.snapshot_at_ms)) \
                OR (EXCLUDED.snapshot_at_ms IS NULL AND productive_episodes.snapshot_at_ms IS NULL \
@@ -970,6 +990,7 @@ async fn sync(
         .bind(episode.pesdo_score_permille.map(i32::from))
         .bind((!episode.activity_seconds.is_empty()).then(|| serde_json::json!(episode.activity_seconds)))
         .bind(snapshot_at_ms)
+        .bind(&episode.session_titles)
         .fetch_optional(&mut *tx)
         .await
         .map_err(|error| {
@@ -1068,14 +1089,16 @@ async fn sync(
     let mut user_feedback_synced = 0;
     for feedback in &req.user_feedback {
         let result = sqlx::query(
-            "INSERT INTO user_feedback (user_id, project_id, recorded_at, feedback) \
-             VALUES ($1, $2, to_timestamp($3::double precision / 1000), $4) \
+            "INSERT INTO user_feedback (user_id, project_id, recorded_at, feedback, annotation_label, annotation_events) \
+             VALUES ($1, $2, to_timestamp($3::double precision / 1000), $4, $5, $6) \
              ON CONFLICT (user_id, project_id, recorded_at) DO NOTHING",
         )
         .bind(user_id)
         .bind(project_id)
         .bind(feedback.recorded_at_unix_ms)
         .bind(&feedback.feedback)
+        .bind(&feedback.annotation_label)
+        .bind(&feedback.annotation_events)
         .execute(&mut *tx)
         .await
         .map_err(|error| sync_db_error(&error))?;
@@ -1347,6 +1370,14 @@ fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
 /// any claim exceeds the i64 range or the elapsed session duration. Never
 /// clamps: out-of-range claims are rejected outright.
 fn valid_episode(episode: &LocalEpisode) -> bool {
+    if episode.session_titles.len() > 12
+        || !episode
+            .session_titles
+            .iter()
+            .all(|title| safe_metadata(title, 120))
+    {
+        return false;
+    }
     !(episode.session.is_empty()
         || episode.session.len() > 128
         || episode.ended_at.0 < episode.started_at.0
@@ -1478,6 +1509,7 @@ mod tests {
     fn episode_claims_are_rejected_when_out_of_bounds() {
         let ep =
             |human: u64, agent: u64, credited: u64, started_ms: i64, ended_ms: i64| LocalEpisode {
+                session_titles: Vec::new(),
                 formula_version: 1,
                 started_at: LocalTime(started_ms),
                 ended_at: LocalTime(ended_ms),

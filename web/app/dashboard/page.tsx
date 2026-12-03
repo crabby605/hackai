@@ -10,7 +10,7 @@ import Link from "next/link"
 
 interface Me { display_name: string | null; username: string; profile_public: boolean }
 interface DashboardStats { human_ratio_permille: number; agent_ratio_permille: number; struggle_episodes: number; mean_pesdo: number | null }
-interface Episode { activity_seconds?: ActivitySeconds | null; id: string; started_at: string; human_seconds: number; agent_seconds: number; attempts: number; resolved: boolean; credited_seconds: number; pesdo_score_permille: number | null }
+interface Episode { session_titles?: string[]; harness?: string | null; project_name?: string | null; activity_seconds?: ActivitySeconds | null; id: string; started_at: string; human_seconds: number; agent_seconds: number; attempts: number; resolved: boolean; credited_seconds: number; pesdo_score_permille: number | null }
 interface Project { id: number; name: string; total_seconds: number; human_seconds: number; agent_seconds: number; last_active: string | null; avg_pesdo_score_permille?: number | null }
 interface DashboardInsights { most_used_harness: string | null; primary_language: string | null; most_active_day: string | null; pesdo_score_permille: number | null }
 
@@ -27,7 +27,7 @@ interface DashboardSnapshot {
   input_tokens?: number | null
   output_tokens?: number | null
   subagent_calls?: number | null
-  feedback?: Array<{ recorded_at: string; feedback: string }> | null
+  feedback?: Array<{ recorded_at: string; feedback: string; annotation_label?: string | null; episode_id?: string | null }> | null
 }
 
 function formatDuration(seconds: number): string {
@@ -54,6 +54,20 @@ function formatDate(value: string | null | undefined): string {
 function chartLabel(value: string): string {
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? "Session" : date.toLocaleDateString(undefined, { month: "short", day: "numeric" })
+}
+
+function groupSessions(episodes: Episode[]) {
+  const days = new Map<string, Map<string, Episode[]>>()
+  for (const episode of episodes) {
+    const day = episode.started_at.slice(0, 10)
+    const harness = episode.harness?.trim().toLowerCase().replaceAll(" ", "-") || "Unknown harness"
+    const groups = days.get(day) ?? new Map<string, Episode[]>()
+    const sessions = groups.get(harness) ?? []
+    sessions.push(episode)
+    groups.set(harness, sessions)
+    days.set(day, groups)
+  }
+  return days
 }
 
 export default async function DashboardPage() {
@@ -119,7 +133,9 @@ export default async function DashboardPage() {
     return totals
   }, {})
   const timedActivity = snapshot?.activity_seconds ?? recentTimedActivity
-  const feedback = (snapshot?.feedback ?? []).slice(0, 3)
+  const feedback = snapshot?.feedback ?? []
+  const visibleSessionIds = new Set(allEpisodes.map(episode => episode.id))
+  const otherFeedback = feedback.filter(item => !item.episode_id || !visibleSessionIds.has(item.episode_id)).slice(0, 3)
   const activityChart = [...allEpisodes].slice(0, 12).reverse().map((episode) => ({ label: chartLabel(episode.started_at), human: Math.round(episode.human_seconds / 60), agent: Math.round(episode.agent_seconds / 60), pesdo: episode.pesdo_score_permille == null ? null : episode.pesdo_score_permille / 10, recordedAt: formatDate(episode.started_at) }))
   const syncLabel = snapshot?.last_sync_at ? "Synced" : "Waiting for sync"
 
@@ -148,7 +164,22 @@ export default async function DashboardPage() {
     <div className="dashboard-grid">
       <section className="dashboard-section" aria-labelledby="recent-heading">
         <div className="section-heading"><div><h2 id="recent-heading">Recent sessions</h2></div><a href="/struggles">All sessions</a></div>
-        <div className="activity-list">{allEpisodes.slice(0, 4).length === 0 ? <p className="empty">No sessions yet.</p> : allEpisodes.slice(0, 4).map((episode) => <Link href={`/struggles/${encodeURIComponent(episode.id)}`} className="activity-row" key={episode.id}><div><b>{formatDuration(episode.credited_seconds)} credited</b><span>{formatDate(episode.started_at)} · {episode.attempts} prompt{episode.attempts === 1 ? "" : "s"}</span></div><div><Badge variant="secondary">{episode.resolved ? "Resolved" : "Review next"}</Badge></div></Link>)}</div>
+        {allEpisodes.length === 0 ? <p className="empty">No sessions yet.</p> :
+          [...groupSessions(allEpisodes).entries()].map(([day, harnesses]) => <section key={day} className="mt-4 space-y-2">
+            <h3 className="text-sm font-semibold"><time dateTime={day}>{day}</time></h3>
+            {[...harnesses.entries()].map(([harness, sessions]) => <details key={harness} className="rounded-lg border px-3" open={day === allEpisodes[0].started_at.slice(0, 10)}>
+              <summary className="cursor-pointer py-2 text-sm"><span className="capitalize">{harness.replaceAll("-", " ")}</span> · {sessions.length} {sessions.length === 1 ? "session" : "sessions"}</summary>
+              <div className="activity-list">{sessions.map(episode => <div key={episode.id}><Link href={`/struggles/${encodeURIComponent(episode.id)}`} className="activity-row">
+                <div><b>{episode.session_titles?.length ? episode.session_titles.join(" · ") : episode.project_name ? `${episode.project_name} · Session ${episode.id}` : `Session ${episode.id}`}</b><span>{formatDate(episode.started_at)} · {formatDuration(episode.credited_seconds)} credited · {episode.attempts} prompts</span></div>
+                <Badge variant="secondary">{episode.resolved ? "Resolved" : "Review next"}</Badge>
+              </Link>
+                {feedback.filter(item => item.episode_id === episode.id).map((item, index) => <article key={index} className="mb-2 rounded-md bg-muted p-3 text-sm">
+                  <div className="mb-1 text-xs text-muted-foreground">{formatDate(item.recorded_at)}{item.annotation_label && <span className="ml-2 capitalize">{item.annotation_label}</span>}</div>
+                  <p>{item.feedback}</p>
+                </article>)}
+              </div>)}</div>
+            </details>)}
+          </section>)}
       </section>
       <aside className="dashboard-section workflow-panel" aria-labelledby="workflow-heading">
         <div className="section-heading"><h2 id="workflow-heading">Details</h2></div>
@@ -167,7 +198,7 @@ export default async function DashboardPage() {
       {allProjects.length === 0 ? <p className="empty">Your projects will appear here after the tracker syncs activity.</p> : <div className="dashboard-project-list">{allProjects.slice(0, 4).map((project) => <Link href={`/projects/${project.id}`} key={project.id}><span><b>{project.name}</b><small>{project.last_active ? `Last active ${formatDate(project.last_active)}` : "No activity timestamp yet"}</small></span><strong>{project.avg_pesdo_score_permille == null ? formatDuration(project.total_seconds) : `Hacker Score ${project.avg_pesdo_score_permille / 10}%`}</strong></Link>)}</div>}
     </section>
 
-    {feedback.length > 0 && <section className="dashboard-section feedback-section" aria-labelledby="feedback-heading"><div className="section-heading"><div><h2 id="feedback-heading">Agent feedback</h2></div></div><div className="feedback-list">{feedback.map((item, index) => <article key={`${item.recorded_at}-${index}`}><time>{formatDate(item.recorded_at)}</time><p>{item.feedback}</p></article>)}</div></section>}
+    {otherFeedback.length > 0 && <section className="dashboard-section feedback-section" aria-labelledby="feedback-heading"><div className="section-heading"><div><h2 id="feedback-heading">Agent feedback</h2></div></div><div className="feedback-list">{otherFeedback.map((item, index) => <article key={`${item.recorded_at}-${index}`}><time>{formatDate(item.recorded_at)}</time>{item.annotation_label && <span className="ml-2 rounded-full border px-2 py-0.5 text-xs capitalize">{item.annotation_label}</span>}<p>{item.feedback}</p></article>)}</div></section>}
     <CoachSummary coach={coach} />
     {me.profile_public && <Card className="mt-3">
       <CardHeader><CardTitle>Share your stats</CardTitle></CardHeader>

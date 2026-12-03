@@ -14,6 +14,9 @@ use crate::{AppState, get_user_id};
 #[derive(Serialize)]
 pub struct EpisodeSummary {
     pub id: String,
+    pub harness: Option<String>,
+    pub project_name: Option<String>,
+    pub session_titles: Vec<String>,
     pub started_at: String,
     pub ended_at: String,
     pub duration: i64,
@@ -70,15 +73,15 @@ pub async fn episodes_list(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let rows = sqlx::query(
-        "SELECT id, \
-                to_char(started_at, 'YYYY-MM-DD HH24:MI') AS started_at, \
-                to_char(ended_at, 'YYYY-MM-DD HH24:MI') AS ended_at, \
-                EXTRACT(EPOCH FROM (ended_at - started_at))::BIGINT AS duration, \
+        "SELECT e.id, e.harness, p.name AS project_name, e.session_titles, \
+                to_char(e.started_at, 'YYYY-MM-DD HH24:MI') AS started_at, \
+                to_char(e.ended_at, 'YYYY-MM-DD HH24:MI') AS ended_at, \
+                EXTRACT(EPOCH FROM (e.ended_at - e.started_at))::BIGINT AS duration, \
                 attempts, resolved, \
                 credited_seconds, \
                 human_edit_seconds, agent_edit_seconds, pesdo_score_permille, activity_seconds \
-         FROM productive_episodes WHERE user_id = $1 \
-         ORDER BY started_at DESC, id DESC LIMIT $2 OFFSET $3",
+         FROM productive_episodes e LEFT JOIN projects p ON p.id = e.project_id WHERE e.user_id = $1 \
+         ORDER BY e.started_at DESC, e.id DESC LIMIT $2 OFFSET $3",
     )
     .bind(user_id)
     .bind(query.limit.unwrap_or(20).clamp(1, 50))
@@ -90,6 +93,15 @@ pub async fn episodes_list(
     let mut episodes = Vec::with_capacity(rows.len());
     for row in rows {
         episodes.push(EpisodeSummary {
+            session_titles: row
+                .try_get("session_titles")
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+            harness: row
+                .try_get("harness")
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+            project_name: row
+                .try_get("project_name")
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
             id: row
                 .try_get::<i64, _>("id")
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?

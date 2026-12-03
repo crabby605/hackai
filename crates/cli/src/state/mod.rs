@@ -180,7 +180,7 @@ pub struct TrackerConfig {
 impl Default for TrackerConfig {
     fn default() -> Self {
         Self {
-            checkpoint_turn_interval: 10,
+            checkpoint_turn_interval: 5,
         }
     }
 }
@@ -344,6 +344,14 @@ pub fn feedback_enabled(root: &Path) -> bool {
 }
 
 pub fn write_user_feedback(root: &Path, feedback: &str) -> io::Result<()> {
+    write_checkpoint_feedback(root, feedback, None)
+}
+
+pub fn write_checkpoint_feedback(
+    root: &Path,
+    feedback: &str,
+    annotation: Option<&Annotation<'_>>,
+) -> io::Result<()> {
     if !feedback_enabled(root) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -368,6 +376,8 @@ pub fn write_user_feedback(root: &Path, feedback: &str) -> io::Result<()> {
     let record = serde_json::json!({
         "recorded_at_unix_ms": now_millis()?,
         "feedback": feedback,
+        "annotation_label": annotation.map(|value| value.label),
+        "annotation_events": annotation.map_or(&[][..], |value| value.evidence),
     });
     let mut file = fs::OpenOptions::new()
         .create(true)
@@ -707,7 +717,7 @@ struct LocalAnnotationFile {
     #[serde(alias = "window")]
     session_key: String,
     label: String,
-    evidence: String,
+    evidence: serde_json::Value,
 }
 
 pub fn read_local_annotations(repo_root: &Path) -> Vec<serde_json::Value> {
@@ -719,12 +729,20 @@ pub fn read_local_annotations(repo_root: &Path) -> Vec<serde_json::Value> {
     content
         .lines()
         .filter_map(|line| serde_json::from_str::<LocalAnnotationFile>(line).ok())
-        .map(|a| {
-            serde_json::json!({
+        .filter_map(|a| {
+            let evidence = match a.evidence {
+                serde_json::Value::String(value) => value,
+                value @ serde_json::Value::Array(_) => value.to_string(),
+                _ => return None,
+            };
+            if evidence.trim().is_empty() || evidence.len() > 1024 {
+                return None;
+            }
+            Some(serde_json::json!({
                 "session_key": a.session_key,
                 "label": a.label,
-                "evidence": a.evidence,
-            })
+                "evidence": evidence,
+            }))
         })
         .collect()
 }
@@ -768,6 +786,40 @@ pub fn save_token_usage(
         let _ = fs::remove_file(temp);
     }
     result
+}
+
+fn session_title_path(root: &Path, session: &str) -> PathBuf {
+    state_dir(root)
+        .join("session-titles")
+        .join(format!("{:x}", Sha256::digest(session.as_bytes())))
+}
+
+pub fn save_claude_session_title(root: &Path, session: &str, transcript: &str) -> io::Result<()> {
+    let title = transcript
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|record| record["type"] == "custom-title");
+    if let Some(record) = title
+        && let Some(title) = record["customTitle"].as_str()
+    {
+        let title = title.trim();
+        if !title.is_empty()
+            && title.len() <= 120
+            && !title.chars().any(|ch| {
+                ch.is_control() || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            })
+        {
+            let path = session_title_path(root, session);
+            fs::create_dir_all(state_dir(root).join("session-titles"))?;
+            fs::write(path, title)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn claude_session_title(root: &Path, session: &str) -> Option<String> {
+    fs::read_to_string(session_title_path(root, session)).ok()
 }
 
 pub fn read_local_episodes(repo_root: &Path) -> Vec<serde_json::Value> {
