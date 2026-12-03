@@ -80,7 +80,7 @@ All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), s
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| GET | `/api/v1/leaderboard` | Public | Top 100 users by credited seconds |
+| GET | `/api/v1/leaderboard` | Public | Top 100 opted-in users by recorded human activity (`human_seconds`) |
 
 ### Public Profiles
 

@@ -11,7 +11,7 @@ use std::path::Path;
 
 /// Hard input bounds prevent a hostile or corrupted transcript from consuming
 /// unbounded memory before features are extracted.
-pub const MAX_JSONL_RECORDS: usize = 10_000;
+pub const MAX_JSONL_RECORDS: usize = 100_000;
 // Codex can legitimately emit a single large JSONL record when a tool has a
 // sizeable result. Eight MiB remains a firm hostile-input bound while
 // accepting current real-world rollouts (the largest observed one was 4.8
@@ -887,12 +887,16 @@ pub fn parse_codex_jsonl<P: Clone, I: Clone>(
         if line.trim().is_empty() {
             continue;
         }
-        if line.len() > MAX_JSONL_LINE_BYTES {
-            return Err(ParseError::LineTooLong { line: index + 1 });
-        }
         record_count = record_count.saturating_add(1);
         if record_count > MAX_JSONL_RECORDS {
             return Err(ParseError::TooManyRecords);
+        }
+        if line.len() > MAX_JSONL_LINE_BYTES {
+            eprintln!(
+                "Skipped oversized Codex transcript record at line {}",
+                index + 1
+            );
+            continue;
         }
         let record: Value = match serde_json::from_str(line) {
             Ok(record) => record,

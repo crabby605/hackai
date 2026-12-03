@@ -35,5 +35,8 @@
   },
   "browserslist": [
     "defaults"
-  ]
+  ],
+  "overrides": {
+    "cross-spawn": "^7.1.0"
+  }
 }

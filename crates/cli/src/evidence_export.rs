@@ -23,7 +23,7 @@ pub struct EvidenceBundle {
 }
 
 /// Build a stable, redacted export from the repository-local event database.
-pub fn build(root: &Path) -> io::Result<EvidenceBundle> {
+pub fn build(root: &Path) -> io::Result<Vec<EvidenceBundle>> {
     let database_path = state::event_store_path(root);
     if !database_path.exists() {
         return Err(io::Error::new(
@@ -63,21 +63,12 @@ pub fn build(root: &Path) -> io::Result<EvidenceBundle> {
         .map(|turn| (turn.event_id.0.clone(), dialogue_trace(&turn)))
         .collect::<std::collections::HashMap<_, _>>();
 
+    let mut bundles = Vec::new();
     let mut events = Vec::new();
     let mut source_counts = std::collections::BTreeMap::new();
-    let mut total_rows = 0;
     for (sequence, row) in rows.enumerate() {
-        if events.len() >= MAX_EXPORT_EVENTS {
-            eprintln!(
-                "Evidence export truncated at {} events (limit={})",
-                events.len(),
-                MAX_EXPORT_EVENTS
-            );
-            break;
-        }
         let (id, occurred_at, source, session, payload) =
             row.map_err(|error| io::Error::other(format!("read event row: {error}")))?;
-        total_rows += 1;
         let payload: Value = serde_json::from_str(&payload)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         if let Some(event) = derive_event_with_dialogue(
@@ -92,22 +83,31 @@ pub fn build(root: &Path) -> io::Result<EvidenceBundle> {
             *source_counts.entry(source).or_insert(0_usize) += 1;
             events.push(event);
         }
+        if events.len() == MAX_EXPORT_EVENTS {
+            bundles.push(build_bundle(
+                &formula_version,
+                std::mem::take(&mut events),
+                std::mem::take(&mut source_counts),
+            )?);
+        }
     }
-    if total_rows > MAX_EXPORT_EVENTS {
-        eprintln!(
-            "Evidence export scanned {} total rows, exported {} (limit={})",
-            total_rows,
-            events.len(),
-            MAX_EXPORT_EVENTS
-        );
+    if !events.is_empty() {
+        bundles.push(build_bundle(&formula_version, events, source_counts)?);
     }
-    if events.is_empty() {
+    if bundles.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             "the local event store has no exportable derived events",
         ));
     }
+    Ok(bundles)
+}
 
+fn build_bundle(
+    formula_version: &str,
+    events: Vec<Value>,
+    source_counts: std::collections::BTreeMap<String, usize>,
+) -> io::Result<EvidenceBundle> {
     let canonical_events = serde_json::to_vec(&events).map_err(io::Error::other)?;
     let content_hash = hash_bytes(&canonical_events);
     let generated_at = events

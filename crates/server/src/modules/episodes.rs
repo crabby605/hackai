@@ -34,6 +34,10 @@ pub struct EpisodeSummary {
 #[derive(Serialize)]
 pub struct SessionImprovement {
     pub session_id: String,
+    pub project_name: Option<String>,
+    pub session_titles: Vec<String>,
+    pub started_at: String,
+    pub ended_at: String,
     pub agent_name: String,
     pub pesdo_score_permille: Option<i32>,
     pub pesdo_delta: Option<i32>,
@@ -162,8 +166,11 @@ async fn session_improvement(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let owned = sqlx::query(
-        "SELECT project_id, pesdo_score_permille, harness, human_edit_seconds, agent_edit_seconds, credited_seconds, resolved, activity_seconds \
-         FROM productive_episodes WHERE id = $1 AND user_id = $2",
+        "SELECT e.project_id, p.name AS project_name, e.session_titles, e.started_at::TEXT AS started_at,
+                e.ended_at::TEXT AS ended_at, e.pesdo_score_permille, e.harness,
+                e.human_edit_seconds, e.agent_edit_seconds, e.credited_seconds, e.resolved, e.activity_seconds
+         FROM productive_episodes e LEFT JOIN projects p ON p.id = e.project_id
+         WHERE e.id = $1 AND e.user_id = $2",
     )
     .bind(id)
     .bind(user_id)
@@ -247,6 +254,18 @@ async fn session_improvement(
         .collect();
     Ok(Json(SessionImprovement {
         session_id: id.to_string(),
+        project_name: owned
+            .try_get("project_name")
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        session_titles: owned
+            .try_get("session_titles")
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        started_at: owned
+            .try_get("started_at")
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        ended_at: owned
+            .try_get("ended_at")
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
         agent_name: harness.unwrap_or_else(|| "Your coding agent".to_owned()),
         pesdo_score_permille,
         pesdo_delta: pesdo_score_permille

@@ -149,19 +149,25 @@ fn sync_evidence(repo: &Path, server: &str, token: &str, account: Option<i64>) -
         sha2::Sha256::digest(format!("{server}\n{scope}").as_bytes()),
     ));
     match evidence_export::build(repo) {
-        Ok(bundle) => {
+        Ok(bundles) => {
             fs::create_dir_all(&directory)?;
-            let id = bundle.value["bundle_id"]
-                .as_str()
-                .ok_or_else(|| io::Error::other("evidence bundle missing ID"))?;
-            let file = directory.join(format!("{:x}.json", sha2::Sha256::digest(id.as_bytes())));
-            let temp = directory.join(format!("{}.tmp", uuid::Uuid::new_v4()));
-            let bytes = serde_json::to_vec(&bundle.value).map_err(io::Error::other)?;
-            if let Err(error) =
-                fs::write(&temp, bytes).and_then(|()| state::replace_file(&temp, &file))
-            {
-                let _ = fs::remove_file(temp);
-                return Err(error);
+            for bundle in bundles {
+                let id = bundle.value["bundle_id"]
+                    .as_str()
+                    .ok_or_else(|| io::Error::other("evidence bundle missing ID"))?;
+                let file =
+                    directory.join(format!("{:x}.json", sha2::Sha256::digest(id.as_bytes())));
+                if file.with_extension("uploaded").exists() {
+                    continue;
+                }
+                let temp = directory.join(format!("{}.tmp", uuid::Uuid::new_v4()));
+                let bytes = serde_json::to_vec(&bundle.value).map_err(io::Error::other)?;
+                if let Err(error) =
+                    fs::write(&temp, bytes).and_then(|()| state::replace_file(&temp, &file))
+                {
+                    let _ = fs::remove_file(temp);
+                    return Err(error);
+                }
             }
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -182,6 +188,7 @@ fn sync_evidence(repo: &Path, server: &str, token: &str, account: Option<i64>) -
         };
         let bundle = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
         let response = api::upload_evidence_bundle(server, token, bundle)?;
+        fs::write(file.with_extension("uploaded"), [])?;
         if let Err(error) = fs::remove_file(file)
             && error.kind() != io::ErrorKind::NotFound
         {

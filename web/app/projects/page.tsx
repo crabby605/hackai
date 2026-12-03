@@ -77,13 +77,13 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
 
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <span className="text-sm text-muted-foreground">
-          {formatDuration(totalSeconds)} total across {projects.length} project(s)
+          {formatDuration(totalSeconds)} credited across {projects.length} {projects.length === 1 ? "project" : "projects"}
         </span>
         <form action="/projects" method="get" className="flex items-center gap-2">
           <label htmlFor="project-sort" className="text-sm text-muted-foreground">Sort</label>
           <NativeSelect id="project-sort" name="sort" defaultValue={sort} size="sm">
-            <NativeSelectOption value="time_desc">Most time (high → low)</NativeSelectOption>
-            <NativeSelectOption value="time_asc">Least time (low → high)</NativeSelectOption>
+            <NativeSelectOption value="time_desc">Most credited time</NativeSelectOption>
+            <NativeSelectOption value="time_asc">Least credited time</NativeSelectOption>
             <NativeSelectOption value="last_worked_desc">Last worked (newest first)</NativeSelectOption>
             <NativeSelectOption value="last_worked_asc">Last worked (oldest first)</NativeSelectOption>
             <NativeSelectOption value="name_asc">Name (A–Z)</NativeSelectOption>
@@ -97,20 +97,20 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
         <p className="empty">Your projects will appear here as activity is recorded.</p>
       ) : (
         <div className="space-y-2">{projects.map((p) => {
-          const humanPct = p.total_seconds > 0 ? (p.human_seconds / p.total_seconds) * 100 : 0
-          const agentPct = p.total_seconds > 0 ? (p.agent_seconds / p.total_seconds) * 100 : 0
+          const recordedSeconds = p.human_seconds + p.agent_seconds
+          const humanPct = recordedSeconds > 0 ? Math.round(p.human_seconds / recordedSeconds * 100) : 0
           return (
             <Link href={`/projects/${p.id}`} key={p.id} className="no-underline block">
               <Card size="sm" className="transition-colors hover:bg-muted/50">
-                <CardContent className="flex items-center justify-between gap-4">
+                <CardContent className="flex min-w-0 flex-wrap items-center justify-between gap-3">
                   <div>
-                    <div className="font-semibold">{p.name}</div>
+                    <div className="break-words font-semibold">{p.name}</div>
                     <div className="text-xs text-muted-foreground">Last active: {formatDate(p.last_active)}</div>
                   </div>
-                  <div className="text-right">
+                  <div className="min-w-0 sm:text-right">
                     {p.avg_pesdo_score_permille != null && <Badge variant="outline">Hacker Score {p.avg_pesdo_score_permille / 10}%</Badge>}
-                    <div className="mt-1 font-semibold">{formatDuration(p.total_seconds)}</div>
-                    <div className="text-xs text-muted-foreground">{humanPct.toFixed(0)}% human / {agentPct.toFixed(0)}% agent</div>
+                    <div className="mt-1 font-semibold">{formatDuration(p.total_seconds)} credited</div>
+                    <div className="text-xs text-muted-foreground">{recordedSeconds > 0 ? `${humanPct}% human / ${100 - humanPct}% agent` : "No recorded activity"}</div>
                   </div>
                 </CardContent>
               </Card>

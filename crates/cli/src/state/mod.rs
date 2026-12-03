@@ -416,6 +416,8 @@ pub struct OfflineQueueItem {
 struct SignedQueue<T> {
     items: T,
     mac: String,
+    #[serde(default)]
+    local_key: bool,
 }
 
 fn queue_path(root: &Path) -> PathBuf {
@@ -437,7 +439,15 @@ pub fn read_queue(root: &Path) -> io::Result<Vec<OfflineQueueItem>> {
             )
         })?;
     let payload = compact_queue_json(queue.items.get());
-    let expected = queue_mac(&queue_key(root)?, &payload);
+    if payload == b"[]" {
+        return Ok(Vec::new());
+    }
+    let key = if queue.local_key {
+        fs::read(queue_key_path(root))?
+    } else {
+        legacy_queue_key(root)?
+    };
+    let expected = queue_mac(&key, &payload);
     if !constant_time_eq(queue.mac.as_bytes(), expected.as_bytes()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -448,12 +458,19 @@ pub fn read_queue(root: &Path) -> io::Result<Vec<OfflineQueueItem>> {
 }
 
 fn write_queue(root: &Path, queue: &[OfflineQueueItem]) -> io::Result<()> {
+    if queue.is_empty() {
+        return match fs::remove_file(queue_path(root)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        };
+    }
     let directory = state_dir(root);
     fs::create_dir_all(&directory)?;
     let payload = serde_json::to_vec(queue).map_err(io::Error::other)?;
     let signed = SignedQueue {
         items: queue.to_vec(),
-        mac: queue_mac(&queue_key(root)?, &payload),
+        mac: queue_mac(&local_queue_key(root)?, &payload),
+        local_key: true,
     };
     let bytes = serde_json::to_vec_pretty(&signed).map_err(io::Error::other)?;
     let temporary = directory.join(format!("sync_queue.{}.tmp", Uuid::new_v4()));
@@ -569,7 +586,32 @@ pub fn queue_destination(server: &str, token: &str) -> String {
     )
 }
 
-fn queue_key(root: &Path) -> io::Result<Vec<u8>> {
+fn queue_key_path(root: &Path) -> PathBuf {
+    state_dir(root).join("sync-queue.key")
+}
+
+fn local_queue_key(root: &Path) -> io::Result<Vec<u8>> {
+    let path = queue_key_path(root);
+    match fs::read(&path) {
+        Ok(key) => return Ok(key),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let key = format!("{}{}", Uuid::new_v4(), Uuid::new_v4()).into_bytes();
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    std::io::Write::write_all(&mut file, &key)?;
+    file.sync_all()?;
+    Ok(key)
+}
+
+fn legacy_queue_key(root: &Path) -> io::Result<Vec<u8>> {
     let account = format!(
         "repo-{:x}",
         Sha256::digest(root.as_os_str().as_encoded_bytes())
@@ -1146,25 +1188,36 @@ pub fn remove_events_from_source(root: &Path, source: &str) -> io::Result<usize>
         .map_err(|error| io::Error::other(format!("remove harness events: {error}")))
 }
 
-/// Import a complete set of readable sources without clearing previously imported history.
+/// Import sources independently so a malformed transcript cannot drop its peers.
 pub fn import_collected_events<F>(
     root: &Path,
     sources: &[&Path],
     mut parser: F,
-) -> io::Result<usize>
+) -> io::Result<(usize, usize)>
 where
     F: FnMut(&Path) -> io::Result<Vec<hackai_schema::NormalizedEvent<String, String>>>,
 {
-    let mut records = Vec::new();
+    let mut stored = 0;
+    let mut failures = 0;
     for source in sources {
-        for event in parser(source)? {
-            records.push(serde_json::to_value(event).map_err(io::Error::other)?);
+        let events = match parser(source) {
+            Ok(events) => events,
+            Err(error) => {
+                failures += 1;
+                eprintln!("Skipped one transcript: {error}");
+                continue;
+            }
+        };
+        if !events.is_empty() {
+            let records = events
+                .iter()
+                .map(serde_json::to_value)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(io::Error::other)?;
+            stored += append_normalized_events(root, &records)?;
         }
     }
-    if records.is_empty() {
-        return Ok(0);
-    }
-    append_normalized_events(root, &records)
+    Ok((stored, failures))
 }
 
 fn contains_raw_transcript_field(value: &serde_json::Value) -> bool {

@@ -89,7 +89,7 @@ pub fn cmd_collect(repo: &Path) -> io::Result<()> {
     let pauses = state::pause_windows(&root)?;
     let mut token_usage = Vec::new();
     let codex_sources_refs: Vec<&Path> = codex_sources.iter().map(|s| s.as_ref()).collect();
-    let stored = state::import_collected_events(&root, &codex_sources_refs, |src| {
+    let (stored, skipped) = state::import_collected_events(&root, &codex_sources_refs, |src| {
         let transcript = fs::read_to_string(src)?;
         if let Some(usage) = codex_token_usage(&transcript, &discovered_session_name(src), &pauses)
         {
@@ -123,7 +123,8 @@ pub fn cmd_collect(repo: &Path) -> io::Result<()> {
             .collect())
     })?;
     imported_events += stored;
-    imported_sources += codex_sources.len();
+    failures += skipped;
+    imported_sources += codex_sources.len() - skipped;
     state::save_token_usage(&root, token_usage)?;
 
     // Gemini history
@@ -137,7 +138,7 @@ pub fn cmd_collect(repo: &Path) -> io::Result<()> {
         .collect();
     let mut gemini_usage = Vec::new();
     let gemini_sources_refs: Vec<&Path> = gemini_sources.iter().map(|s| s.as_ref()).collect();
-    let stored = state::import_collected_events(&root, &gemini_sources_refs, |src| {
+    let (stored, skipped) = state::import_collected_events(&root, &gemini_sources_refs, |src| {
         let transcript = fs::read_to_string(src)?;
         let session = discovered_session_name(src);
         gemini_usage.extend(gemini_token_usage(&transcript, &session, &pauses));
@@ -168,7 +169,8 @@ pub fn cmd_collect(repo: &Path) -> io::Result<()> {
             .collect())
     })?;
     imported_events += stored;
-    imported_sources += gemini_sources.len();
+    failures += skipped;
+    imported_sources += gemini_sources.len() - skipped;
     state::save_token_usage(&root, gemini_usage)?;
 
     // Aider: atomic replace (two files max)
@@ -181,43 +183,45 @@ pub fn cmd_collect(repo: &Path) -> io::Result<()> {
     .collect();
     if !aider_sources.is_empty() {
         let aider_sources_refs: Vec<&Path> = aider_sources.iter().map(|s| s.as_ref()).collect();
-        let stored = state::import_collected_events(&root, &aider_sources_refs, |src| {
-            let transcript = fs::read_to_string(src)?;
-            let session = discovered_session_name(src);
-            let project = root
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("project")
-                .to_owned();
-            let started_at = file_modified_millis(src)?;
-            let events = parse_aider_markdown(
-                &transcript,
-                hackai_schema::UnixMillis(started_at),
-                project,
-                None::<String>,
-                session,
-            );
-            Ok(events
-                .into_iter()
-                .map(|e| NormalizedEvent {
-                    schema_version: e.schema_version,
-                    id: e.id,
-                    occurred_at: e.occurred_at,
-                    kind: e.kind,
-                    role: e.role,
-                    source: hackai_schema::EventSource::Aider,
-                    project: e.project,
-                    session: e.session,
-                    rel_path: e.rel_path,
-                    prompt: e.prompt,
-                    tool: e.tool,
-                    change: e.change,
-                    commit: e.commit,
-                })
-                .collect())
-        })?;
+        let (stored, skipped) =
+            state::import_collected_events(&root, &aider_sources_refs, |src| {
+                let transcript = fs::read_to_string(src)?;
+                let session = discovered_session_name(src);
+                let project = root
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("project")
+                    .to_owned();
+                let started_at = file_modified_millis(src)?;
+                let events = parse_aider_markdown(
+                    &transcript,
+                    hackai_schema::UnixMillis(started_at),
+                    project,
+                    None::<String>,
+                    session,
+                );
+                Ok(events
+                    .into_iter()
+                    .map(|e| NormalizedEvent {
+                        schema_version: e.schema_version,
+                        id: e.id,
+                        occurred_at: e.occurred_at,
+                        kind: e.kind,
+                        role: e.role,
+                        source: hackai_schema::EventSource::Aider,
+                        project: e.project,
+                        session: e.session,
+                        rel_path: e.rel_path,
+                        prompt: e.prompt,
+                        tool: e.tool,
+                        change: e.change,
+                        commit: e.commit,
+                    })
+                    .collect())
+            })?;
         imported_events += stored;
-        imported_sources += aider_sources.len();
+        failures += skipped;
+        imported_sources += aider_sources.len() - skipped;
     }
 
     // OpenCode: atomic replace
@@ -228,44 +232,46 @@ pub fn cmd_collect(repo: &Path) -> io::Result<()> {
                 .and_then(|name| name.to_str())
                 .unwrap_or("project")
         );
-        let stored = state::import_collected_events(&root, &[database.as_ref()], |src| {
-            let project = root
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("project")
-                .to_owned();
-            let events = parse_opencode_sqlite_for_directory(
-                src,
-                &root,
-                project,
-                None::<String>,
-                session.clone(),
-            )
-            .map_err(io::Error::other)?;
-            Ok(events
-                .into_iter()
-                .map(|e| NormalizedEvent {
-                    schema_version: e.schema_version,
-                    id: e.id,
-                    occurred_at: e.occurred_at,
-                    kind: e.kind,
-                    role: e.role,
-                    source: hackai_schema::EventSource::OpenCode,
-                    project: e.project,
-                    session: e.session,
-                    rel_path: e.rel_path,
-                    prompt: e.prompt,
-                    tool: e.tool,
-                    change: e.change,
-                    commit: e.commit,
-                })
-                .collect())
-        })?;
+        let (stored, skipped) =
+            state::import_collected_events(&root, &[database.as_ref()], |src| {
+                let project = root
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("project")
+                    .to_owned();
+                let events = parse_opencode_sqlite_for_directory(
+                    src,
+                    &root,
+                    project,
+                    None::<String>,
+                    session.clone(),
+                )
+                .map_err(io::Error::other)?;
+                Ok(events
+                    .into_iter()
+                    .map(|e| NormalizedEvent {
+                        schema_version: e.schema_version,
+                        id: e.id,
+                        occurred_at: e.occurred_at,
+                        kind: e.kind,
+                        role: e.role,
+                        source: hackai_schema::EventSource::OpenCode,
+                        project: e.project,
+                        session: e.session,
+                        rel_path: e.rel_path,
+                        prompt: e.prompt,
+                        tool: e.tool,
+                        change: e.change,
+                        commit: e.commit,
+                    })
+                    .collect())
+            })?;
         let usage =
             opencode_sqlite_token_usage(&database, &root, &pauses).map_err(io::Error::other)?;
         state::save_token_usage(&root, usage)?;
         imported_events += stored;
-        imported_sources += 1;
+        failures += skipped;
+        imported_sources += 1 - skipped;
     }
 
     // Git observation runs after transcript ingestion so agent commits already

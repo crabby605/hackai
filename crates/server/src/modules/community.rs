@@ -120,30 +120,29 @@ pub struct LeaderboardEntry {
     pub username: String,
     pub display_name: Option<String>,
     pub country_code: Option<String>,
-    pub credited_seconds: i64,
+    pub human_seconds: i64,
     pub projects: i64,
 }
 
 pub async fn leaderboard(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<LeaderboardEntry>>, StatusCode> {
-    // Opt-in: public profile and not opted out of the leaderboard. Credited
-    // seconds are derived automatically from the user's recorded activity.
+    // Rank opted-in public profiles by recorded human activity.
     // Projects and episodes are aggregated in separate CTEs to avoid the
     // project x episode fanout that multiplying joined rows would cause.
     let rows = sqlx::query(
         "WITH ep AS (
              SELECT user_id,
-                    COALESCE(SUM(credited_seconds), 0)::BIGINT AS credited_seconds
+                    COALESCE(SUM(human_edit_seconds), 0)::BIGINT AS human_seconds
              FROM productive_episodes GROUP BY user_id
          ),
          pc AS (
              SELECT owner_id, COUNT(*)::BIGINT AS projects
              FROM projects WHERE deleted_at IS NULL GROUP BY owner_id
          )
-         SELECT ROW_NUMBER() OVER (ORDER BY COALESCE(ep.credited_seconds, 0) DESC, u.username ASC) AS rank,
+         SELECT ROW_NUMBER() OVER (ORDER BY COALESCE(ep.human_seconds, 0) DESC, u.username ASC) AS rank,
                 u.username, u.display_name, u.country_code,
-                COALESCE(ep.credited_seconds, 0) AS credited_seconds,
+                COALESCE(ep.human_seconds, 0) AS human_seconds,
                 COALESCE(pc.projects, 0) AS projects
          FROM users u
          LEFT JOIN ep ON ep.user_id = u.id
@@ -151,7 +150,7 @@ pub async fn leaderboard(
          WHERE u.profile_public = TRUE
            AND u.leaderboard_opt_out = FALSE
            AND u.shadow_banned = FALSE
-         ORDER BY credited_seconds DESC, u.username ASC
+         ORDER BY human_seconds DESC, u.username ASC
          LIMIT 100",
     )
     .fetch_all(&state.db)
@@ -169,8 +168,8 @@ pub async fn leaderboard(
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
             display_name: row.try_get("display_name").ok(),
             country_code: row.try_get("country_code").ok(),
-            credited_seconds: row
-                .try_get::<i64, _>("credited_seconds")
+            human_seconds: row
+                .try_get::<i64, _>("human_seconds")
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
             projects: row
                 .try_get::<i64, _>("projects")

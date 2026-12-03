@@ -21,8 +21,8 @@ uuid = { version = "1.8", features = ["serde", "v4"] }
 tokio = { version = "1.38", features = ["rt", "macros"] }
 sha2 = "0.10"
 rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
-ratatui = "0.29"
-crossterm = "0.28"
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29", "layout-cache", "underline-color"] }
+crossterm = "0.29"
 # Apache-2.0 OR MIT; used locally for bounded structural prompt rules.
 regex = "1.11"
 [lints]

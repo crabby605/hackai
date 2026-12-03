@@ -9,42 +9,29 @@ pub fn cmd_export(repo: &Path, preview: bool, upload: bool) -> io::Result<()> {
         ));
     }
     let root = state::root(repo)?;
-    let bundle = evidence_export::build(&root)?;
-    println!("Redacted evidence-bundle preview");
-    println!(
-        "  bundle: {}",
-        bundle.value["bundle_id"].as_str().unwrap_or("unknown")
-    );
-    println!("  events: {}", bundle.event_count);
-    println!(
-        "  processor: {}",
-        bundle.value["processor_version"]
-            .as_str()
-            .unwrap_or("unknown")
-    );
-    println!(
-        "  sources: {}",
-        bundle
+    let bundles = evidence_export::build(&root)?;
+    println!("Redacted evidence preview · {} bundle(s)", bundles.len());
+    for bundle in &bundles {
+        let sources = bundle
             .source_counts
             .iter()
             .map(|(source, count)| format!("{source}={count}"))
             .collect::<Vec<_>>()
-            .join(", ")
-    );
+            .join(", ");
+        println!(
+            "  {} · {} events · {}",
+            bundle.value["bundle_id"], bundle.event_count, sources
+        );
+    }
     println!(
-        "  contains: derived timestamps, hashed identifiers, event kinds, buckets, and reason codes"
+        "Contains derived timestamps, hashed identifiers, event kinds, buckets, and reason codes."
     );
-    println!("  excludes: prompt/reply text, code, paths, tool output, and annotations");
     if upload {
         let (server_url, token) = api::resolve_credentials(&root)?;
-        let response = api::api_request(
-            &server_url,
-            &token,
-            "POST",
-            "/api/v1/evidence-bundles",
-            Some(bundle.value),
-        )?;
-        println!("Uploaded redacted evidence bundle: {}", response);
+        for bundle in bundles {
+            let response = api::upload_evidence_bundle(&server_url, &token, bundle.value)?;
+            println!("Uploaded redacted evidence bundle: {response}");
+        }
     } else {
         println!("Preview only. Re-run with --preview --upload to opt in to upload.");
     }
