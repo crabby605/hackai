@@ -1,9 +1,8 @@
 # HackAI
 
-Local-first AI coding-time tracker. Extracts features—never prompts, code, paths, or tool output.
+HackAI tracks how you work with AI coding agents. Review your sessions, see human activity and estimated agent runtime, and share your progress when you choose.
 
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL_3.0-blue.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/rust-1.85%2B-orange.svg)](https://www.rust-lang.org)
 [![Next.js](https://img.shields.io/badge/Next.js-16-black.svg)](https://nextjs.org)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-blue.svg)](https://www.postgresql.org)
 
@@ -13,55 +12,65 @@ Local-first AI coding-time tracker. Extracts features—never prompts, code, pat
 
 [![HackAI project coding stats](https://hackai.crabby605.hackclub.app/profile/crabby605/stats.png?project=20)](https://hackai.crabby605.hackclub.app/profile/crabby605/stats?project=20&utm_source=github&utm_medium=readme&utm_campaign=hackai_stats_card)
 
-## Quick start
+[Download HackAI](https://hackai.crabby605.hackclub.app/downloads) · [Open the dashboard](https://hackai.crabby605.hackclub.app/dashboard) · [Check service status](https://hackai.crabby605.hackclub.app/status)
+
+## Install and track a project
+
+**macOS or Linux**
 
 ```bash
-# Install CLI
 curl -fsSL https://github.com/crabby605/hackai/releases/latest/download/install-cli.sh | bash
-
-# Track a project
-cd your-project && hackai track --dashboard
-
-# Pause collection for this project for an hour, or resume early
-hackai pause --minutes 60
-hackai resume
-
-# Open local dashboard
-hackai dash
 ```
 
-Inside Codex, use `$hackai-pause 60` or `$hackai-resume`.
-Inside Claude Code or OpenCode, use `/hackai-pause 60` or `/hackai-resume`.
-The tracker installs these shortcuts when you run `hackai track`.
+Follow any PATH instructions the installer prints.
 
-Use `hackai activity start writing`, `hackai activity start reading`, or
-`hackai activity start waiting` to start a timer. Run `hackai activity stop`
-to save it, then sync to see the breakdown in your dashboard. Timer totals
-are attached to nearby recorded sessions and stay separate from credited time.
+**Windows x64 (PowerShell)**
 
-Run `cd web && bun run dev:demo` for the loopback dashboard with synthetic
-data. Normal `bun run dev` uses the real authentication and API flow.
+```powershell
+Invoke-WebRequest -Uri https://github.com/crabby605/hackai/releases/latest/download/install.ps1 -OutFile install.ps1
+.\install.ps1
+```
 
-## Architecture
+**From your Git project**
 
-| Component | Tech | Port |
-|-----------|------|------|
-| **CLI** | Rust (Axum, SQLx, ratatui) | — |
-| **API Server** | Rust + PostgreSQL | 3000 |
-| **Web Dashboard** | Next.js 16 + Tailwind v4 | 3001 |
+```bash
+cd your-project
+hackai login
+hackai track
+hackai sync
+```
 
-## Documentation
+Sign in through your browser or use the [Downloads page](https://hackai.crabby605.hackclub.app/downloads) to create an API key and download a `.hackai.cfg` for the project root. During interactive tracking, choose whether to sync to the dashboard, receive collaboration feedback, and import available session history. Use `hackai track --local-only` to keep tracking on your device.
 
-- [Local build & development](BUILD.md)
-- [API reference](docs/API.md)
-- [CLI commands and harness support](docs/CLI.md)
+## Review and manage activity
 
-## Privacy
+- Open `hackai dash` for the terminal dashboard, or use the web dashboard to review synced projects, session timelines, token usage where available, and Hacker Score.
+- Use `hackai status` to check tracking and sync status. Run `hackai sync` to upload immediately when dashboard sync is enabled.
+- Pause collection with `hackai pause --minutes 60` and restart with `hackai resume`. The installed shortcuts are `$hackai-pause` in Codex and `/hackai-pause` in Claude Code and OpenCode.
+- To record writing, reading, or waiting, use `hackai activity start writing` (or `reading` or `waiting`) followed by `hackai activity stop`. The dashboard shows these timers separately from credited time.
 
-- Raw prompts, code, file paths, and tool output **never leave your machine**
-- Only derived features (classification labels, timing, Hacker Score) sync when dashboard uploads are enabled; pass `--local-only` to disable them
-- AGPLv3 — self-host freely, contribute back
+Live hooks, MCP configuration, and transcript import vary by harness. See the [CLI and harness guide](docs/CLI.md) for Codex, Claude Code, OpenCode, Gemini CLI, Cursor, Windsurf, Antigravity, Aider, and the other supported transcript formats.
+
+## Share your stats
+
+Use **Copy GitHub Markdown** on the dashboard to embed your stats card in a README. The account card adds credited time and session counts from projects included in public stats. A project card uses a `project` query parameter with its HackAI project ID, as shown in the card above.
+
+Public profiles include projects by default. In **Projects → Edit project → Public stats card**, choose whether a project follows your profile or is always included or excluded. **Always include** makes those project totals public even when the profile is private. The leaderboard ranks opted-in public accounts by human activity time.
+
+## What sync shares
+
+Raw prompts, replies, code, source file paths, and tool output stay on your device. With dashboard sync enabled, HackAI sends derived activity and scoring data. Feedback and supported session titles can sync when you enable collaboration feedback. Public cards show aggregate credited time and session counts.
+
+## Development
+
+| Component | Stack | Local port |
+|---|---|---|
+| CLI | Rust and Ratatui | — |
+| API | Axum, SQLx, PostgreSQL | 3000 |
+| Web | Next.js and Tailwind | 3001 |
+
+Start with the [local build guide](BUILD.md) and [API reference](docs/API.md). For a web preview with synthetic data, run `cd web && bun run dev:demo`.
 
 ## License
 
-AGPL-3.0 — see [LICENSE](LICENSE).
+[AGPL-3.0-or-later](LICENSE).
