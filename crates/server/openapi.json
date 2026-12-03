@@ -935,6 +935,18 @@
             "SessionCookie": []
           }
         ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": { "type": "integer", "minimum": 1, "maximum": 50, "default": 20 }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": { "type": "integer", "minimum": 0, "default": 0 }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Episode list",
@@ -2486,6 +2498,34 @@
         ]
       }
     },
+    "/api/v1/admin/users/{user_id}/fraud-review": {
+      "post": {
+        "summary": "Record an explicit admin fraud review decision",
+        "security": [{ "SessionCookie": [] }],
+        "parameters": [{
+          "name": "user_id",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "integer", "format": "int64" }
+        }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/FraudReviewDecision" }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Admin decision recorded" },
+          "400": { "description": "Invalid decision" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "description": "Forbidden (not admin)" },
+          "404": { "description": "User not found" }
+        },
+        "tags": ["admin"]
+      }
+    },
     "/api/v1/dashboard/snapshot": {
       "get": {
         "tags": [
@@ -2958,6 +2998,7 @@
           "total_human_seconds": { "type": "integer", "format": "int64" },
           "total_agent_seconds": { "type": "integer", "format": "int64" },
           "prompt_count": { "type": "integer", "format": "int64" },
+          "prompt_slop_permille": { "type": ["integer", "null"], "minimum": 0, "maximum": 1000 },
           "activity_seconds": {
             "type": "object",
             "required": ["writing", "reading", "waiting"],
@@ -3271,11 +3312,25 @@
           "tier": {
             "type": "string"
           },
+          "review_score": { "type": "integer", "minimum": 0, "maximum": 3 },
+          "admin_decision": { "type": ["string", "null"] },
+          "admin_decision_by": { "type": ["integer", "null"] },
+          "admin_decided_at": { "type": ["string", "null"] },
           "findings": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/RiskFinding"
             }
+          }
+        }
+      },
+      "FraudReviewDecision": {
+        "type": "object",
+        "required": ["decision"],
+        "properties": {
+          "decision": {
+            "type": "string",
+            "enum": ["confirmed_fraud", "not_fraud", "insufficient_evidence"]
           }
         }
       },

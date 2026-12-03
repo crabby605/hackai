@@ -92,7 +92,7 @@ async fn public_stats(
 ) -> Result<Json<PublicStats>, StatusCode> {
     let row = sqlx::query(
         "SELECT u.username, COUNT(e.id)::BIGINT AS sessions,
-                COALESCE(SUM(e.credited_seconds * e.outcome_factor_permille / 1000), 0)::BIGINT AS credited_seconds
+                COALESCE(SUM(e.credited_seconds), 0)::BIGINT AS credited_seconds
          FROM users u
          LEFT JOIN projects p ON p.owner_id = u.id AND p.private = FALSE AND p.deleted_at IS NULL
          LEFT JOIN productive_episodes e ON e.project_id = p.id AND e.user_id = u.id
@@ -128,13 +128,13 @@ pub async fn leaderboard(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<LeaderboardEntry>>, StatusCode> {
     // Opt-in: public profile and not opted out of the leaderboard. Credited
-    // seconds are gated (credited_seconds * outcome_factor_permille / 1000).
+    // seconds are derived automatically from the user's recorded activity.
     // Projects and episodes are aggregated in separate CTEs to avoid the
     // project x episode fanout that multiplying joined rows would cause.
     let rows = sqlx::query(
         "WITH ep AS (
              SELECT user_id,
-                    COALESCE(SUM(credited_seconds * outcome_factor_permille / 1000), 0)::BIGINT AS credited_seconds
+                    COALESCE(SUM(credited_seconds), 0)::BIGINT AS credited_seconds
              FROM productive_episodes GROUP BY user_id
          ),
          pc AS (

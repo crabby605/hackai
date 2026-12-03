@@ -40,6 +40,7 @@ fn sync_once(r: &Path, force: bool) -> io::Result<()> {
         ));
     }
 
+    println!("Processing…");
     if let Err(error) = crate::commands::collect::cmd_collect(r) {
         eprintln!("Collection could not finish. Syncing available local records: {error}");
     }

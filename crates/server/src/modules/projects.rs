@@ -37,7 +37,22 @@ pub struct ProjectDetail {
     pub last_active: Option<String>,
     pub episodes: i64,
     pub rollups: Vec<RollupDay>,
+    pub harnesses: Vec<String>,
     pub git_url: Option<String>,
+}
+
+async fn project_harnesses(db: &sqlx::PgPool, project_id: i64) -> Result<Vec<String>, StatusCode> {
+    sqlx::query_scalar(
+        "SELECT DISTINCT replace(lower(trim(harness)), ' ', '-') FROM (
+            SELECT harness FROM productive_episodes WHERE project_id = $1
+            UNION SELECT harness FROM harness_events WHERE project_id = $1
+            UNION SELECT harness FROM prompt_events WHERE project_id = $1
+        ) sources WHERE NULLIF(trim(harness), '') IS NOT NULL ORDER BY 1",
+    )
+    .bind(project_id)
+    .fetch_all(db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 #[derive(Serialize)]
@@ -305,6 +320,13 @@ pub async fn project_detail(
         last_active: project.try_get("last_active").ok().flatten(),
         episodes: project.try_get("episodes").unwrap_or(0),
         rollups: rollup_days,
+        harnesses: project_harnesses(
+            &state.db,
+            project
+                .try_get("id")
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        )
+        .await?,
         git_url: project.try_get("git_url").ok().flatten(),
     }))
 }
@@ -390,6 +412,13 @@ pub async fn project_detail_by_name(
         last_active: project.try_get("last_active").ok().flatten(),
         episodes: project.try_get("episodes").unwrap_or(0),
         rollups: rollup_days,
+        harnesses: project_harnesses(
+            &state.db,
+            project
+                .try_get("id")
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        )
+        .await?,
         git_url: project.try_get("git_url").ok().flatten(),
     }))
 }
@@ -411,7 +440,7 @@ pub async fn project_episodes(
                  to_char(started_at, 'YYYY-MM-DD HH24:MI') AS started_at, \
                  to_char(ended_at, 'YYYY-MM-DD HH24:MI') AS ended_at, \
                  EXTRACT(EPOCH FROM (ended_at - started_at))::BIGINT AS duration, \
-                human_edit_seconds, agent_edit_seconds, (credited_seconds * outcome_factor_permille / 1000)::BIGINT AS credited_seconds, resolved, attempts, pesdo_score_permille \
+                human_edit_seconds, agent_edit_seconds, credited_seconds, resolved, attempts, pesdo_score_permille \
           FROM productive_episodes \
           WHERE project_id = $1 AND user_id = $2 \
           ORDER BY started_at DESC \
@@ -469,7 +498,7 @@ pub async fn project_episodes_by_name(
                  to_char(started_at, 'YYYY-MM-DD HH24:MI') AS started_at, \
                  to_char(ended_at, 'YYYY-MM-DD HH24:MI') AS ended_at, \
                  EXTRACT(EPOCH FROM (ended_at - started_at))::BIGINT AS duration, \
-                human_edit_seconds, agent_edit_seconds, (credited_seconds * outcome_factor_permille / 1000)::BIGINT AS credited_seconds, resolved, attempts, pesdo_score_permille \
+                human_edit_seconds, agent_edit_seconds, credited_seconds, resolved, attempts, pesdo_score_permille \
           FROM productive_episodes \
           WHERE project_id = $1 AND user_id = $2 \
           ORDER BY started_at DESC \

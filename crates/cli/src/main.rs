@@ -56,14 +56,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Start tracking a repository (interactive: asks about dashboard sync)
+    /// Track a repository and sync to the dashboard
     Track {
         #[arg(default_value = ".")]
         repo: PathBuf,
         /// Track locally without dashboard uploads
         #[arg(long)]
         local_only: bool,
-        /// Also sync to dashboard (requires auth)
+        /// Explicitly enable the default dashboard sync behavior
         #[arg(long, conflicts_with = "local_only")]
         dashboard: bool,
         /// Include previous harness sessions when first enabling tracking
@@ -460,20 +460,8 @@ fn format_transcript(output: &processor::ProcessorOutput) -> String {
             .iter()
             .filter(|turn| turn.episode_id == episode.episode_id)
         {
-            rendered.push_str(&format!(
-                "  User: {:?} ({}% confidence) · information {:?} · prompt length bucket {}\n",
-                turn.user_act,
-                turn.act_confidence_permille / 10,
-                turn.new_information,
-                turn.prompt_length_bucket
-            ));
-            rendered.push_str(&format!(
-                "  Agent: {:?} · verification {:?} · {} file change(s) · {} tool error(s)\n",
-                turn.agent_state, turn.verification, turn.files_changed_bucket, turn.tool_errors
-            ));
-            if !turn.reason_codes.is_empty() {
-                rendered.push_str(&format!("  Evidence: {}\n", turn.reason_codes.join(", ")));
-            }
+            rendered.push_str(&format!("  {}\n", processor::user_turn_sentence(turn)));
+            rendered.push_str(&format!("  {}\n", processor::agent_turn_sentence(turn)));
             rendered.push('\n');
         }
     }

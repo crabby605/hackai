@@ -12,9 +12,9 @@ use axum::{
     Json,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
-    routing::get,
+    routing::{get, post},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::Row;
 
 use crate::AppState;
@@ -27,7 +27,16 @@ pub struct RiskFindings {
     pub disposition: &'static str,
     pub data_source: &'static str,
     pub tier: &'static str,
+    pub review_score: u8,
+    pub admin_decision: Option<String>,
+    pub admin_decision_by: Option<i64>,
+    pub admin_decided_at: Option<String>,
     pub findings: Vec<RiskFinding>,
+}
+
+#[derive(Deserialize)]
+struct FraudReviewInput {
+    decision: String,
 }
 
 #[derive(Serialize)]
@@ -47,6 +56,10 @@ pub fn routes() -> axum::Router<AppState> {
             "/api/v1/admin/users/{user_id}/risk-findings",
             get(for_admin),
         )
+        .route(
+            "/api/v1/admin/users/{user_id}/fraud-review",
+            post(record_admin_decision),
+        )
 }
 
 async fn mine(
@@ -63,7 +76,61 @@ async fn for_admin(
     Path(user_id): Path<i64>,
 ) -> Result<Json<RiskFindings>, StatusCode> {
     require_admin(&state, &headers).await?;
-    findings_for_user(&state, user_id).await.map(Json)
+    let mut findings = findings_for_user(&state, user_id).await?;
+    if let Some(row) = sqlx::query(
+        "SELECT decision, admin_user_id, to_char(decided_at, 'YYYY-MM-DD HH24:MI:SSOF') AS decided_at FROM user_fraud_reviews WHERE user_id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    {
+        findings.admin_decision = row.try_get("decision").ok();
+        findings.admin_decision_by = row.try_get("admin_user_id").ok();
+        findings.admin_decided_at = row.try_get("decided_at").ok();
+    }
+    Ok(Json(findings))
+}
+
+async fn record_admin_decision(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(user_id): Path<i64>,
+    Json(input): Json<FraudReviewInput>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    require_admin(&state, &headers).await?;
+    if !matches!(
+        input.decision.as_str(),
+        "confirmed_fraud" | "not_fraud" | "insufficient_evidence"
+    ) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let user_exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id = $1)")
+        .bind(user_id)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if !user_exists {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let admin_user_id = current_user_id(&state, &headers).await?;
+    let row = sqlx::query(
+        "INSERT INTO user_fraud_reviews (user_id, admin_user_id, decision) VALUES ($1, $2, $3) \
+         ON CONFLICT (user_id) DO UPDATE SET admin_user_id = EXCLUDED.admin_user_id, decision = EXCLUDED.decision, decided_at = now() \
+         RETURNING decision, admin_user_id, to_char(decided_at, 'YYYY-MM-DD HH24:MI:SSOF') AS decided_at",
+    )
+    .bind(user_id)
+    .bind(admin_user_id)
+    .bind(&input.decision)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(serde_json::json!({
+        "decision": row.try_get::<String, _>("decision").unwrap_or_default(),
+        "admin_user_id": row.try_get::<i64, _>("admin_user_id").unwrap_or_default(),
+        "decided_at": row.try_get::<String, _>("decided_at").unwrap_or_default(),
+        "verified_by_admin": true
+    })))
 }
 
 /// Runs one bounded per-finding query, returning the real count plus a capped
@@ -274,6 +341,10 @@ async fn findings_for_user(state: &AppState, user_id: i64) -> Result<RiskFinding
         disposition: "manual_review_only_no_automatic_enforcement",
         data_source: "always-on synced derived data (episodes, prompts, commits) plus opt-in redacted evidence bundles; reviewer-only IDs, no prompt text, code, paths, or population-level enforcement",
         tier,
+        review_score: tier_rank(tier),
+        admin_decision: None,
+        admin_decision_by: None,
+        admin_decided_at: None,
         findings,
     })
 }

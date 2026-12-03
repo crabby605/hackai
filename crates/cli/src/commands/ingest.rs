@@ -131,15 +131,17 @@ pub fn cmd_ingest(
     let accounting = hackai_scorer::account_time(&events, TimeAccountingConfig::default());
     let processed = processor::process_and_write(&root)?;
     state::audit(&root, "ingest")?;
-    println!(
-        "Stored {stored} normalized event(s). Credited: {} ms. Recorded: {} ms (human {} ms, agent {} ms). Derived {} dialogue turn(s) across {} episode(s).",
-        accounting.credited_millis,
-        accounting.union_millis,
-        accounting.human_active_millis,
-        accounting.agent_attended_millis,
-        processed.dialogue_turns.len(),
-        processed.episodes.len(),
-    );
+    if stored > 0 {
+        println!(
+            "Stored {stored} normalized event(s). Credited: {} ms. Recorded: {} ms (human {} ms, agent {} ms). Derived {} dialogue turn(s) across {} episode(s).",
+            accounting.credited_millis,
+            accounting.union_millis,
+            accounting.human_active_millis,
+            accounting.agent_attended_millis,
+            processed.dialogue_turns.len(),
+            processed.episodes.len(),
+        );
+    }
     Ok(())
 }
 

@@ -65,7 +65,7 @@ export default async function SessionImprovementPage({ params }: { params: Promi
       <Card><CardHeader><CardTitle>Hacker Score</CardTitle></CardHeader><CardContent><strong>{session.pesdo_score_permille == null ? "—" : `${session.pesdo_score_permille / 10}%`}</strong>{session.pesdo_score_permille != null && <p className="item-meta">{delta}</p>}</CardContent></Card>
       <Card><CardHeader><CardTitle>Credited time</CardTitle></CardHeader><CardContent>{duration(session.credited_seconds)}</CardContent></Card>
       <Card><CardHeader><CardTitle>Human activity</CardTitle></CardHeader><CardContent>{duration(session.human_seconds)}</CardContent></Card>
-      <Card><CardHeader><CardTitle>Agent activity</CardTitle></CardHeader><CardContent>{duration(session.agent_seconds)}</CardContent></Card>
+      <Card><CardHeader><CardTitle>Estimated agent runtime</CardTitle></CardHeader><CardContent>{duration(session.agent_seconds)}</CardContent></Card>
     </div>
     <ActivityTimePie totals={session.activity_seconds} />
     <h2>Turn timeline</h2>
@@ -74,6 +74,6 @@ export default async function SessionImprovementPage({ params }: { params: Promi
         <p>{turn.user_summary}</p><p>{turn.agent_summary}</p><p>{turn.impact}</p>
         <p><strong>Next step</strong> {turn.next_step}</p>
       </CardContent></Card>
-    </li>)}</ol> : <p className="empty">Turn-by-turn data will appear after this session’s dialogue syncs.</p>}
+    </li>)}</ol> : <p className="empty">No derived dialogue trace is stored for this session.</p>}
   </section>
 }

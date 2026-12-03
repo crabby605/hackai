@@ -22,6 +22,7 @@ interface DashboardSnapshot {
   total_human_seconds?: number | null
   total_agent_seconds?: number | null
   prompt_count?: number | null
+  prompt_slop_permille?: number | null
   activity_seconds?: ActivitySeconds | null
   input_tokens?: number | null
   output_tokens?: number | null
@@ -133,6 +134,7 @@ export default async function DashboardPage() {
       <Card><CardHeader><CardTitle>Recent tracked time</CardTitle></CardHeader><CardContent><strong>{formatDuration(recordedHumanSeconds + recordedAgentSeconds)}</strong><span>{formatDuration(totalCreditedSeconds)} credited</span></CardContent></Card>
       <Card><CardHeader><CardTitle>Hacker Score</CardTitle></CardHeader><CardContent><strong>{stats.mean_pesdo == null ? "—" : `${stats.mean_pesdo / 10}%`}</strong></CardContent></Card>
       <Card><CardHeader><CardTitle>Recent prompts</CardTitle></CardHeader><CardContent><strong>{recentPromptCount.toLocaleString()}</strong></CardContent></Card>
+      <Card><CardHeader><CardTitle>Model tokens</CardTitle></CardHeader><CardContent><strong>{hasTokenTotal ? formatTokens(inputTokens + outputTokens) : "—"}</strong>{hasTokenTotal && <span>{formatTokens(inputTokens)} in · {formatTokens(outputTokens)} out</span>}</CardContent></Card>
     </div>
 
     <div className="dashboard-grid">
@@ -140,7 +142,7 @@ export default async function DashboardPage() {
         <CardHeader><CardTitle>Activity trend</CardTitle></CardHeader>
         <CardContent>{activityChart.length ? <ActivityOverviewChart data={activityChart} /> : <p className="empty">No sessions yet.</p>}</CardContent>
       </Card>
-      <ActivityTimePie totals={timedActivity} title="Time breakdown" />
+      <ActivityTimePie totals={timedActivity} agentSeconds={agentSeconds} title="Time breakdown" emptyMessage="Start a writing, reading, or waiting timer with hackai activity. Completed timers appear here after sync." />
     </div>
 
     <div className="dashboard-grid">
@@ -152,10 +154,8 @@ export default async function DashboardPage() {
         <div className="section-heading"><h2 id="workflow-heading">Details</h2></div>
         <dl className="signal-list">
           <div><dt>Human activity</dt><dd>{formatDuration(humanSeconds)}</dd></div>
-          <div><dt>Agent activity</dt><dd>{formatDuration(agentSeconds)}</dd></div>
           <div><dt title="Prompt submissions captured by harness hooks">Prompts captured</dt><dd>{snapshot?.prompt_count?.toLocaleString() ?? "—"}</dd></div>
-          <div><dt>Model tokens</dt><dd>{hasTokenTotal ? formatTokens(inputTokens + outputTokens) : "—"}</dd></div>
-          {hasTokenTotal && <div><dt title="Reported session totals from Codex, Claude Code, Gemini CLI, and OpenCode SQLite; unsupported formats are omitted">Input / output tokens</dt><dd>{formatTokens(inputTokens)} / {formatTokens(outputTokens)}</dd></div>}
+          <div><dt title="Average classifier estimate across captured prompts">Prompt slop score</dt><dd>{snapshot?.prompt_slop_permille == null ? "—" : `${(snapshot.prompt_slop_permille / 10).toFixed(1)}%`}</dd></div>
           <div><dt>Subagent calls</dt><dd>{snapshot?.subagent_calls?.toLocaleString() ?? "—"}</dd></div>
           {insights?.most_used_harness && <div><dt>Top harness</dt><dd>{insights.most_used_harness}</dd></div>}
         </dl>
