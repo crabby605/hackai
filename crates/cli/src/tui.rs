@@ -45,9 +45,10 @@ pub fn run(repo: &Path, online: bool) -> io::Result<()> {
     let mut data = DashboardData::load(&root, online)?;
     let mut selected = 0_usize;
     let mut details_open = false;
+    let mut detail_scroll = 0_u16;
 
     loop {
-        terminal.draw(|frame| render(frame, &data, selected, details_open))?;
+        terminal.draw(|frame| render(frame, &data, selected, details_open, detail_scroll))?;
         if !event::poll(Duration::from_millis(250))? {
             continue;
         }
@@ -55,7 +56,26 @@ pub fn run(repo: &Path, online: bool) -> io::Result<()> {
             match key.code {
                 KeyCode::Char('q') => break,
                 KeyCode::Esc | KeyCode::Left => details_open = false,
-                KeyCode::Enter | KeyCode::Right => details_open = true,
+                KeyCode::Enter | KeyCode::Right => {
+                    if !details_open {
+                        detail_scroll = 0;
+                    }
+                    details_open = true;
+                }
+                KeyCode::Up | KeyCode::Char('k') if details_open => {
+                    detail_scroll = detail_scroll.saturating_sub(1);
+                }
+                KeyCode::Down | KeyCode::Char('j') if details_open => {
+                    if let Some(episode) = data.output.episodes.iter().rev().nth(selected) {
+                        let limit = episode
+                            .dialogue_turn_count
+                            .saturating_mul(2)
+                            .saturating_add(6);
+                        detail_scroll = detail_scroll
+                            .saturating_add(1)
+                            .min(u16::try_from(limit).unwrap_or(u16::MAX));
+                    }
+                }
                 KeyCode::Char('r') => data = DashboardData::load(&root, online)?,
                 KeyCode::Up | KeyCode::Char('k') => selected = selected.saturating_sub(1),
                 KeyCode::Down | KeyCode::Char('j') => {
@@ -76,6 +96,8 @@ struct DashboardData {
     authenticated: bool,
     output: processor::ProcessorOutput,
     server: ServerData,
+    local_prompts: u64,
+    local_tokens: Option<(u64, u64)>,
 }
 
 #[derive(Default)]
@@ -83,7 +105,7 @@ struct ServerData {
     status: String,
     projects: usize,
     sessions: usize,
-    average_pesdo: Option<i32>,
+    snapshot: Option<Value>,
 }
 
 impl DashboardData {
@@ -104,7 +126,21 @@ impl DashboardData {
                 ..ServerData::default()
             }
         };
+        let usage = state::read_token_usage(root)?;
+        let local_tokens = (!usage.is_empty()).then(|| {
+            usage.iter().fold((0_u64, 0_u64), |(input, output), row| {
+                (
+                    input.saturating_add(row.input_tokens),
+                    output.saturating_add(row.output_tokens),
+                )
+            })
+        });
         Ok(Self {
+            local_prompts: api::read_prompt_metrics(root)
+                .iter()
+                .filter_map(|row| row["prompt_count"].as_u64())
+                .sum(),
+            local_tokens,
             project: root
                 .file_name()
                 .and_then(|value| value.to_str())
@@ -154,37 +190,99 @@ impl DashboardData {
 }
 
 fn fetch_server_data(server_url: &str, token: &str) -> ServerData {
-    let stats = api::api_request(server_url, token, "GET", "/api/v1/dashboard/stats", None);
-    let projects = api::api_request(server_url, token, "GET", "/api/v1/projects", None);
-    let sessions = api::api_request(server_url, token, "GET", "/api/v1/episodes", None);
-    match (stats, projects, sessions) {
-        (Ok(stats), Ok(projects), Ok(sessions)) => ServerData {
-            status: "synced with dashboard".to_owned(),
-            projects: array_len(&projects),
-            sessions: array_len(&sessions),
-            average_pesdo: stats
-                .get("mean_pesdo")
-                .and_then(Value::as_i64)
-                .and_then(|value| i32::try_from(value).ok()),
-        },
-        _ => ServerData {
+    match api::api_request(server_url, token, "GET", "/api/v1/dashboard/snapshot", None) {
+        Ok(snapshot) => {
+            let projects = snapshot["projects"].as_array();
+            ServerData {
+                status: if snapshot["sync_status"] == "synced" {
+                    "dashboard data loaded"
+                } else {
+                    "waiting for first dashboard sync"
+                }
+                .to_owned(),
+                projects: projects.map_or(0, Vec::len),
+                sessions: projects
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|project| project["episode_count"].as_u64())
+                    .filter_map(|count| usize::try_from(count).ok())
+                    .fold(0, usize::saturating_add),
+                snapshot: Some(snapshot),
+            }
+        }
+        Err(_) => ServerData {
             status: "server unavailable · local data shown".to_owned(),
             ..ServerData::default()
         },
     }
 }
 
-fn array_len(value: &Value) -> usize {
-    value.as_array().map_or(0, Vec::len)
+fn render_activity(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, data: &DashboardData) {
+    let snapshot = data.server.snapshot.as_ref();
+    let title = if snapshot.is_some() {
+        "Dashboard activity · all projects"
+    } else {
+        "Local activity · this project"
+    };
+    let prompts = snapshot.map_or(Some(data.local_prompts), |s| s["prompt_count"].as_u64());
+    let tokens = match snapshot {
+        Some(s) => s["input_tokens"].as_u64().zip(s["output_tokens"].as_u64()),
+        None => data.local_tokens,
+    };
+    let calls = snapshot.and_then(|s| s["subagent_calls"].as_u64());
+    let count = |value: Option<u64>| value.map_or_else(|| "—".to_owned(), |n| n.to_string());
+    let tokens = tokens.map_or_else(
+        || "—".to_owned(),
+        |(input, output)| format!("{input} in / {output} out"),
+    );
+    let activity = [
+        ("writing", Color::Green),
+        ("reading", Color::Cyan),
+        ("waiting", Color::Yellow),
+    ];
+    let seconds = activity.map(|(kind, _)| match snapshot {
+        Some(s) => s["activity_seconds"][kind].as_u64().unwrap_or_default(),
+        None => data
+            .output
+            .episodes
+            .iter()
+            .filter_map(|episode| episode.activity_seconds.get(kind).copied())
+            .fold(0, u64::saturating_add),
+    });
+    let mut time = Vec::new();
+    for ((kind, color), seconds) in activity.into_iter().zip(seconds) {
+        time.push(Span::styled(
+            format!(" {kind} {}  ", format_duration(seconds)),
+            Style::default().fg(color),
+        ));
+    }
+    let metrics = format!(
+        " Prompts {}  ·  Tokens {tokens}  ·  Subagents {}",
+        count(prompts),
+        count(calls)
+    );
+    frame.render_widget(
+        Paragraph::new(vec![Line::from(metrics), Line::from(time)])
+            .block(Block::default().title(title).borders(Borders::ALL))
+            .wrap(Wrap { trim: true }),
+        area,
+    );
 }
 
-fn render(frame: &mut ratatui::Frame, data: &DashboardData, selected: usize, details_open: bool) {
+fn render(
+    frame: &mut ratatui::Frame,
+    data: &DashboardData,
+    selected: usize,
+    details_open: bool,
+    detail_scroll: u16,
+) {
     let outer = Layout::default()
         .direction(Direction::Vertical)
         .margin(1)
         .constraints([
             Constraint::Length(3),
-            Constraint::Length(7),
+            Constraint::Length(5),
+            Constraint::Length(5),
             Constraint::Min(8),
             Constraint::Length(2),
         ])
@@ -229,35 +327,43 @@ fn render(frame: &mut ratatui::Frame, data: &DashboardData, selected: usize, det
     stat_card(
         frame,
         stats[2],
-        "Sessions",
-        &data.output.episodes.len().to_string(),
+        "Credited time",
+        &format_duration(
+            data.output
+                .episodes
+                .iter()
+                .map(|episode| episode.credited_millis)
+                .fold(0, u64::saturating_add)
+                / 1_000,
+        ),
         Color::Yellow,
     );
-    let pesdo = data
-        .average_score()
-        .or(data.server.average_pesdo)
-        .map_or_else(
-            || "—".to_owned(),
-            |score| format!("{:.1}%", f64::from(score) / 10.0),
-        );
+    let pesdo = data.average_score().map_or_else(
+        || "—".to_owned(),
+        |score| format!("{:.1}%", f64::from(score) / 10.0),
+    );
     stat_card(frame, stats[3], "Hacker Score", &pesdo, Color::Magenta);
+
+    render_activity(frame, outer[2], data);
 
     let content = if details_open {
         Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(43), Constraint::Percentage(57)])
-            .split(outer[2])
+            .split(outer[3])
     } else {
         Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(100), Constraint::Length(0)])
-            .split(outer[2])
+            .split(outer[3])
     };
+    let first_visible = selected.saturating_sub(11);
     let visible_sessions = data
         .output
         .episodes
         .iter()
         .rev()
+        .skip(first_visible)
         .take(12)
         .collect::<Vec<_>>();
     let rows = visible_sessions
@@ -281,7 +387,7 @@ fn render(frame: &mut ratatui::Frame, data: &DashboardData, selected: usize, det
                 )),
                 Cell::from(outcome),
             ])
-            .style(if index == selected {
+            .style(if index + first_visible == selected {
                 Style::default().bg(Color::DarkGray).fg(Color::White)
             } else {
                 Style::default()
@@ -310,8 +416,11 @@ fn render(frame: &mut ratatui::Frame, data: &DashboardData, selected: usize, det
         render_session_detail(
             frame,
             content[1],
-            visible_sessions.get(selected).copied(),
+            visible_sessions
+                .get(selected.saturating_sub(first_visible))
+                .copied(),
             data,
+            detail_scroll,
         );
     }
 
@@ -324,7 +433,7 @@ fn render(frame: &mut ratatui::Frame, data: &DashboardData, selected: usize, det
         Paragraph::new(format!(" {status} · {} local events · {} dashboard projects · {} dashboard sessions · [↑/↓] select  [Enter] open  [Esc] close  [r] refresh  [q] quit", data.output.event_count, data.server.projects, data.server.sessions))
             .alignment(Alignment::Center)
             .wrap(Wrap { trim: true }),
-        outer[3],
+        outer[4],
     );
 }
 
@@ -333,6 +442,7 @@ fn render_session_detail(
     area: ratatui::layout::Rect,
     episode: Option<&processor::EpisodeSummary>,
     data: &DashboardData,
+    detail_scroll: u16,
 ) {
     let Some(episode) = episode else {
         frame.render_widget(
@@ -350,7 +460,6 @@ fn render_session_detail(
         .dialogue_turns
         .iter()
         .filter(|turn| turn.episode_id == episode.episode_id)
-        .take(12)
         .collect::<Vec<_>>();
     let mut lines = vec![
         Line::from(vec![
@@ -364,9 +473,10 @@ fn render_session_detail(
             Span::raw(format!("  ·  {} turns", episode.dialogue_turn_count)),
         ]),
         Line::from(format!(
-            "Human {}  ·  agent {}  ·  {}",
-            format_duration(episode.human_active_millis / 1_000),
-            format_duration(episode.attended_agent_millis / 1_000),
+            "Human {} · agent {} · credited {} · {}",
+            format_millis(episode.human_active_millis),
+            format_millis(episode.attended_agent_millis),
+            format_millis(episode.credited_millis),
             if episode.resolved {
                 "shipped"
             } else {
@@ -375,7 +485,7 @@ fn render_session_detail(
         )),
         Line::raw(""),
         Line::styled(
-            "DERIVED DIALOGUE TRACE · NO PROMPT TEXT",
+            "Dialogue trace · ↑/↓ scroll",
             Style::default()
                 .fg(Color::DarkGray)
                 .add_modifier(Modifier::BOLD),
@@ -384,31 +494,31 @@ fn render_session_detail(
     for turn in turns {
         lines.push(Line::from(vec![
             Span::styled("You: ", Style::default().fg(Color::Cyan)),
-            Span::raw(format!("{:?}", turn.user_act)),
-            Span::styled("  Agent: ", Style::default().fg(Color::Yellow)),
-            Span::raw(format!("{:?}", turn.agent_state)),
+            Span::raw(crate::processor::user_turn_sentence(turn)),
         ]));
         lines.push(Line::styled(
             format!(
-                "  {:?} · {:?} · {:?}{}",
-                turn.verification,
-                turn.new_information,
-                turn.context,
+                "Agent: {}{} {}",
+                crate::processor::agent_turn_sentence(turn),
                 if turn.reason_codes.is_empty() {
                     String::new()
                 } else {
-                    format!(" · {}", turn.reason_codes.join(", "))
-                }
+                    format!(" Evidence: {}.", turn.reason_codes.join(", "))
+                },
+                crate::processor::latency_sentence(turn.latency_bucket)
             ),
             Style::default().fg(Color::DarkGray),
         ));
     }
     frame.render_widget(
-        Paragraph::new(lines).wrap(Wrap { trim: true }).block(
-            Block::default()
-                .title(" Session details ")
-                .borders(Borders::ALL),
-        ),
+        Paragraph::new(lines)
+            .scroll((detail_scroll, 0))
+            .wrap(Wrap { trim: true })
+            .block(
+                Block::default()
+                    .title(" Session details ")
+                    .borders(Borders::ALL),
+            ),
         area,
     );
 }
@@ -429,6 +539,14 @@ fn stat_card(
     ])
     .block(Block::default().borders(Borders::ALL));
     frame.render_widget(body, area);
+}
+
+fn format_millis(millis: u64) -> String {
+    if (1..1_000).contains(&millis) {
+        format!("{millis}ms")
+    } else {
+        format_duration(millis / 1_000)
+    }
 }
 
 fn format_duration(seconds: u64) -> String {

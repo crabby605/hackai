@@ -429,6 +429,19 @@ pub struct BulkSyncResponse {
     pub results: Vec<SyncResponse>,
 }
 
+#[track_caller]
+fn sync_db_error(error: &sqlx::Error) -> StatusCode {
+    let location = std::panic::Location::caller();
+    let code = error.as_database_error().and_then(|error| error.code());
+    eprintln!(
+        "sync database failure at {}:{} (SQLSTATE {})",
+        location.file(),
+        location.line(),
+        code.as_deref().unwrap_or("unavailable")
+    );
+    StatusCode::INTERNAL_SERVER_ERROR
+}
+
 pub fn routes() -> axum::Router<AppState> {
     // v2 is the canonical session-trace upload contract. v1 remains available
     // for installed CLIs and advertises deprecation headers until sunset.
@@ -504,7 +517,7 @@ async fn sync(
             .bind(&req.cli_release_sha256)
             .fetch_optional(&state.db)
             .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .map_err(|error| sync_db_error(&error))?
             .is_some();
     let adapter_hashes_valid = req
         .adapter_sha256
@@ -519,11 +532,11 @@ async fn sync(
         .bind(&sub)
         .fetch_optional(&state.db)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|error| sync_db_error(&error))?
         .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
     let user_id: i64 = user_row
         .try_get("id")
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|error| sync_db_error(&error))?;
 
     if !valid_hardware_hashes(&req.hardware_hashes)
         || !valid_environment_class(&req.environment_class)
@@ -537,7 +550,7 @@ async fn sync(
     .bind(&presented_hashes)
     .fetch_all(&state.db)
     .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    .map_err(|error| sync_db_error(&error))?;
     // Keep account-level review signals sticky across collector changes or
     // clients that stop reporting a previously seen identifier. A new
     // fingerprint must not hide another banned hash already linked to the
@@ -549,7 +562,7 @@ async fn sync(
     .bind(user_id)
     .fetch_all(&state.db)
     .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    .map_err(|error| sync_db_error(&error))?;
     let hardware_review_hashes =
         merge_hardware_review_hashes(presented_banned_hashes, linked_banned_hashes);
     let hardware_review_required = !hardware_review_hashes.is_empty();
@@ -564,7 +577,7 @@ async fn sync(
         .bind(&req.environment_class)
         .execute(&state.db)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|error| sync_db_error(&error))?;
         if req.environment_class == "physical" {
             if hardware_review_hashes.iter().any(|banned| banned == hash) {
                 continue;
@@ -574,14 +587,14 @@ async fn sync(
                 .bind(user_id)
                 .fetch_all(&state.db)
                 .await
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                .map_err(|error| sync_db_error(&error))?;
             for related_user_id in linked_users {
                 let cluster_key = format!("hardware:{hash}");
                 let cluster_id: i64 = sqlx::query_scalar("INSERT INTO review_clusters (cluster_key) VALUES ($1) ON CONFLICT (cluster_key) DO UPDATE SET updated_at = now() RETURNING id")
-                    .bind(&cluster_key).fetch_one(&state.db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                    .bind(&cluster_key).fetch_one(&state.db).await.map_err(|error| sync_db_error(&error))?;
                 let dedupe_key = format!("hardware-link:{user_id}:{hash}");
                 let case_id: i64 = sqlx::query_scalar("INSERT INTO review_cases (cluster_id, subject_user_id, dedupe_key, priority, summary) VALUES ($1, $2, $3, 0, 'Shared physical-device hash requires review') ON CONFLICT (dedupe_key) DO UPDATE SET updated_at = now() RETURNING id")
-                    .bind(cluster_id).bind(user_id).bind(&dedupe_key).fetch_one(&state.db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                    .bind(cluster_id).bind(user_id).bind(&dedupe_key).fetch_one(&state.db).await.map_err(|error| sync_db_error(&error))?;
                 let _ = sqlx::query("INSERT INTO review_case_edges (case_id, edge_type, strength, subject_value, related_user_id) VALUES ($1, 'shared_device_hash', 'strong', $2, $3) ON CONFLICT DO NOTHING")
                     .bind(case_id).bind(hash).bind(related_user_id).execute(&state.db).await;
             }
@@ -613,10 +626,10 @@ async fn sync(
     .bind(user_id)
     .fetch_one(&state.db)
     .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    .map_err(|error| sync_db_error(&error))?;
     let project_id: i64 = project_row
         .try_get("id")
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|error| sync_db_error(&error))?;
 
     if tampered_request {
         let _ = sqlx::query(
@@ -648,11 +661,11 @@ async fn sync(
         .bind(req.head_sha.as_deref())
         .fetch_one(&state.db)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|error| sync_db_error(&error))?;
         Some(
             repo_row
                 .try_get::<i64, _>("id")
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+                .map_err(|error| sync_db_error(&error))?,
         )
     } else {
         None
@@ -674,7 +687,7 @@ async fn sync(
         .bind(batch_id)
         .fetch_one(&state.db)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|error| sync_db_error(&error))?;
         if already {
             return Ok(Json(SyncResponse {
                 api_version: "v2",
@@ -732,7 +745,7 @@ async fn sync(
         .db
         .begin()
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|error| sync_db_error(&error))?;
 
     if let Some(batch_id) = &req.batch_id {
         let marked = sqlx::query(
@@ -742,7 +755,7 @@ async fn sync(
         .bind(batch_id)
         .fetch_optional(&mut *tx)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|error| sync_db_error(&error))?;
         if marked.is_none() {
             // A concurrent sync already marked this batch; roll back and report synced.
             return Ok(Json(SyncResponse {
@@ -775,7 +788,7 @@ async fn sync(
             .bind(repo_id)
             .execute(&mut *tx)
             .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            .map_err(|error| sync_db_error(&error))?;
     }
 
     let mut commits_synced = 0;
@@ -796,7 +809,7 @@ async fn sync(
             .bind(i64::from(commit.lines_deleted))
             .execute(&mut *tx)
             .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            .map_err(|error| sync_db_error(&error))?;
             commits_synced += 1;
         }
     }
@@ -821,7 +834,7 @@ async fn sync(
         .bind(&head_tree)
         .execute(&mut *tx)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|error| sync_db_error(&error))?;
         let owned = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM commits WHERE sha = $1 AND repository_id = $2 AND user_id = $3)",
         )
@@ -830,7 +843,7 @@ async fn sync(
         .bind(user_id)
         .fetch_one(&mut *tx)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|error| sync_db_error(&error))?;
         if !owned {
             gate.outcome_factor_permille = 0;
             gate.reason = "commit_claim_conflict";
@@ -853,13 +866,13 @@ async fn sync(
             .bind(gate.github_observed)
             .execute(&mut *tx)
             .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            .map_err(|error| sync_db_error(&error))?;
             if gate.github_observed {
                 sqlx::query("UPDATE commits SET github_observed_at = now() WHERE sha = $1")
                     .bind(sha)
                     .execute(&mut *tx)
                     .await
-                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                    .map_err(|error| sync_db_error(&error))?;
             }
         }
     }
@@ -883,7 +896,7 @@ async fn sync(
         .bind(0)        // only server policy may apply discounts
         .execute(&mut *tx)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|error| sync_db_error(&error))?;
         annotations_synced += i64::from(result.rows_affected() > 0);
     }
 
@@ -976,7 +989,7 @@ async fn sync(
                 .bind(episode_id)
                 .execute(&mut *tx)
                 .await
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                .map_err(|error| sync_db_error(&error))?;
         }
         for (turn_index, turn) in episode.transcript_turns.iter().enumerate() {
             sqlx::query(
@@ -1002,7 +1015,7 @@ async fn sync(
             .bind(serde_json::json!(turn.reason_codes))
             .execute(&mut *tx)
             .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            .map_err(|error| sync_db_error(&error))?;
         }
         episodes_synced += 1;
         transcript_turns_synced += episode.transcript_turns.len() as u64;
@@ -1017,13 +1030,13 @@ async fn sync(
             .bind(user_id).bind(project_id).bind(&event.harness).bind(&event.session_id)
             .bind(&event.event).bind(event.occurred_at_unix_ms).bind(&event.tool_category).bind(&event.outcome)
             .bind(&event.prompt_id)
-            .execute(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            .execute(&mut *tx).await.map_err(|error| sync_db_error(&error))?;
         harness_events_synced += i64::from(result.rows_affected() > 0);
     }
     let mut prompt_events_synced = 0;
     for event in &req.prompt_events {
         sqlx::query("INSERT INTO prompt_events (user_id, project_id, harness, session_id, occurred_at, pasted_environment_hint, tampered_request, signals) VALUES ($1, $2, $3, $4, to_timestamp($5::double precision / 1000), $6, $7, $8) ON CONFLICT (user_id, project_id, session_id, occurred_at) DO UPDATE SET harness = EXCLUDED.harness, pasted_environment_hint = EXCLUDED.pasted_environment_hint, tampered_request = EXCLUDED.tampered_request, signals = EXCLUDED.signals")
-            .bind(user_id).bind(project_id).bind(&event.harness).bind(&event.session_id).bind(event.occurred_at_unix_ms).bind(event.pasted_environment_hint).bind(tampered_request).bind(&event.signals).execute(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            .bind(user_id).bind(project_id).bind(&event.harness).bind(&event.session_id).bind(event.occurred_at_unix_ms).bind(event.pasted_environment_hint).bind(tampered_request).bind(&event.signals).execute(&mut *tx).await.map_err(|error| sync_db_error(&error))?;
         prompt_events_synced += 1;
     }
 
@@ -1037,7 +1050,7 @@ async fn sync(
              output_tokens = GREATEST(session_token_usage.output_tokens, EXCLUDED.output_tokens)",
         ).bind(user_id).bind(project_id).bind(&usage.session_digest)
             .bind(usage.input_tokens as i64).bind(usage.output_tokens as i64)
-            .execute(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            .execute(&mut *tx).await.map_err(|error| sync_db_error(&error))?;
     }
 
     for metric in &req.prompt_metrics {
@@ -1048,7 +1061,7 @@ async fn sync(
         .bind(metric.prompt_count).bind(metric.proficiency_sum_permille).bind(metric.slop_sum_permille)
         .execute(&mut *tx)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|error| sync_db_error(&error))?;
         prompt_metrics_synced += 1;
     }
 
@@ -1065,13 +1078,11 @@ async fn sync(
         .bind(&feedback.feedback)
         .execute(&mut *tx)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|error| sync_db_error(&error))?;
         user_feedback_synced += i64::from(result.rows_affected() > 0);
     }
 
-    tx.commit()
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    tx.commit().await.map_err(|error| sync_db_error(&error))?;
 
     state
         .sse_hub
@@ -1118,10 +1129,7 @@ async fn record_hardware_review_flags(
     if hashes.is_empty() {
         return Ok(());
     }
-    let mut tx = db
-        .begin()
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut tx = db.begin().await.map_err(|error| sync_db_error(&error))?;
     for hash in hashes {
         let cluster_key = format!("banned-hardware:{hash}");
         let cluster_id: i64 = sqlx::query_scalar(
@@ -1131,7 +1139,7 @@ async fn record_hardware_review_flags(
         .bind(&cluster_key)
         .fetch_one(&mut *tx)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|error| sync_db_error(&error))?;
         let dedupe_key = format!("banned-hardware:{user_id}:{hash}");
         let case_id: i64 = sqlx::query_scalar(
             "INSERT INTO review_cases (cluster_id, subject_user_id, dedupe_key, priority, summary) \
@@ -1145,7 +1153,7 @@ async fn record_hardware_review_flags(
         .bind(&dedupe_key)
         .fetch_one(&mut *tx)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|error| sync_db_error(&error))?;
         sqlx::query(
             "INSERT INTO review_case_edges (case_id, edge_type, strength, subject_value) \
              VALUES ($1, 'banned_hardware_identity', 'strong', $2) \
@@ -1156,11 +1164,9 @@ async fn record_hardware_review_flags(
         .bind(hash)
         .execute(&mut *tx)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|error| sync_db_error(&error))?;
     }
-    tx.commit()
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    tx.commit().await.map_err(|error| sync_db_error(&error))
 }
 
 fn merge_hardware_review_hashes(mut presented: Vec<String>, linked: Vec<String>) -> Vec<String> {

@@ -937,11 +937,12 @@ pub fn account_time<P, I>(
     }
     let human = merge_intervals(human);
     let agent = merge_intervals(agent);
-    let human_active_millis = interval_measure(&human);
+    let human_presence_millis = interval_measure(&human);
     let combined = merge_intervals(human.iter().chain(&agent).copied().collect::<Vec<_>>());
     let union_millis = interval_measure(&combined);
-    let agent_attended_millis = union_millis.saturating_sub(human_active_millis);
-    let sum_interval_millis = interval_measure(&human).saturating_add(interval_measure(&agent));
+    let agent_attended_millis = interval_measure(&agent);
+    let human_active_millis = union_millis.saturating_sub(agent_attended_millis);
+    let sum_interval_millis = human_presence_millis.saturating_add(agent_attended_millis);
     TimeAccounting {
         human_active_millis,
         response_to_prompt_millis: interval_measure(&merge_intervals(follow_up_intervals)),
@@ -1301,11 +1302,10 @@ mod tests {
             event("edit", 190_000, EventKind::HumanEdit, ActorRole::Human),
         ];
         let accounting = account_time(&events, TimeAccountingConfig::default());
-        // 0..120s plus 180..190s for human presence; the attended agent
-        // interval is wholly inside the first human interval.
-        assert_eq!(accounting.human_active_millis, 130_000);
+        // The first 60 seconds belong to the agent within the human presence window.
+        assert_eq!(accounting.human_active_millis, 70_000);
         assert_eq!(accounting.response_to_prompt_millis, 120_000);
-        assert_eq!(accounting.agent_attended_millis, 0);
+        assert_eq!(accounting.agent_attended_millis, 60_000);
         assert_eq!(accounting.union_millis, 130_000);
         assert!(accounting.concurrency_ratio_permille > 1_000);
     }
@@ -1318,8 +1318,8 @@ mod tests {
             event("later", 1_000_000, EventKind::HumanEdit, ActorRole::Human),
         ];
         let accounting = account_time(&events, TimeAccountingConfig::default());
-        assert_eq!(accounting.agent_attended_millis, 0);
-        assert_eq!(accounting.human_active_millis, 120_000);
+        assert_eq!(accounting.agent_attended_millis, 60_000);
+        assert_eq!(accounting.human_active_millis, 60_000);
     }
 
     #[test]

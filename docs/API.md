@@ -45,7 +45,7 @@ All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), s
 | GET | `/api/v1/dashboard/insights` | Session | Insights (harness, language, active day, PESDO) |
 | GET | `/api/v1/dashboard/snapshot` | Session | All-time tracked totals, hook-captured prompt count, writing/reading/waiting seconds, tokens, subagent calls, and feedback |
 | GET | `/api/v1/coach` | Session | Privacy-safe coaching patterns from opt-in derived evidence; never returns prompt text |
-| GET | `/api/v1/risk-findings` | Session | Always-on review-only findings from synced episodes, prompts and commits; optional granular bundles add preview findings only |
+| GET | `/api/v1/risk-findings` | Session | Always-on integrity review signals; signals are not a fraud decision |
 | GET | `/api/v1/rollups` | Session | Daily rollups for user |
 | POST | `/api/v1/rollups/compute` | Session | Trigger rollup computation |
 
@@ -72,7 +72,7 @@ All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), s
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| GET | `/api/v1/episodes` | Session | List recent episodes (50) |
+| GET | `/api/v1/episodes?limit=20&offset=0` | Session | Page through episodes; limit is 1–50 |
 | GET | `/api/v1/episodes/{id}/improvement` | Session owner | Per-turn self-improvement narrative and session PESDO delta; never exposes raw prompts or internal user labels |
 | GET | `/api/v1/struggles` | Session | Struggle days with human/agent/struggle breakdown |
 
@@ -95,7 +95,7 @@ All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), s
 |--------|------|------|-------------|
 | GET | `/api/v1/admin/insights` | Admin | System-wide stats |
 | GET | `/api/v1/admin/users` | Admin | List all users (with query: `q`, `limit`) |
-| GET | `/api/v1/admin/users/{id}` | Admin | User detail (projects, gated episodes, commit claims/GitHub state, installations, hardware hashes) |
+| GET | `/api/v1/admin/users/{id}` | Admin | User detail (projects, recorded activity credit, commit claims/GitHub state, installations, hardware hashes) |
 | GET | `/api/v1/admin/users/{id}/understanding` | Admin | Detailed derived session classifications and aggregate staff-only user understanding; never includes raw prompts, replies, code, paths, or tool output |
 | GET | `/api/v1/admin/users/{id}/projects` | Admin | User's projects with rollup stats |
 | GET | `/api/v1/admin/activity` | Admin | Recent activity feed (query: `limit`) |
@@ -131,7 +131,8 @@ All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), s
 | GET | `/api/v1/evidence-bundles/{bundle_id}` | Session or Bearer token | Caller’s derived event records and provenance |
 | GET | `/api/v1/admin/users/{id}/evidence-bundles` | Admin | Reviewer view of a user’s redacted provenance summaries |
 | GET | `/api/v1/admin/users/{id}/evidence-bundles/{bundle_id}` | Admin | Reviewer view of a redacted evidence packet |
-| GET | `/api/v1/admin/users/{id}/risk-findings` | Admin | Conservative review-only findings from that user’s derived evidence; no automatic enforcement |
+| GET | `/api/v1/admin/users/{id}/risk-findings` | Admin | Integrity review signals and any recorded admin decision |
+| POST | `/api/v1/admin/users/{id}/fraud-review` | Admin | Record `confirmed_fraud`, `not_fraud`, or `insufficient_evidence` with reviewer identity and timestamp |
 | GET | `/api/v1/policy/skill` | Public | Server’s canonical annotation policy (SKILL.md) |
 
 ### SSE

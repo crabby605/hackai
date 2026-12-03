@@ -23,7 +23,13 @@ pub fn cmd_track(
             .interact()
             .map_err(io::Error::other)
     };
-    if interactive && !confirm("Track this repository?")? {
+    let include_dashboard = dashboard || !local_only;
+    let track_prompt = if include_dashboard {
+        "Track this repository and sync to the dashboard?"
+    } else {
+        "Track this repository locally?"
+    };
+    if interactive && !confirm(track_prompt)? {
         return Ok(());
     }
     let feedback = if interactive {
@@ -35,21 +41,6 @@ pub fn cmd_track(
         confirm("Parse previous harness sessions in this repository?")?
     } else {
         import_history
-    };
-
-    let include_dashboard = if local_only {
-        false
-    } else if dashboard || !first_setup {
-        dashboard || state::server_upload_consented(&r)
-    } else if interactive {
-        Confirm::new()
-            .with_prompt("Enable dashboard uploads and background sync where supported?")
-            .default(true)
-            .interact()
-            .map_err(io::Error::other)?
-    } else {
-        println!("Dashboard upload is enabled. Run `hackai login` to connect your account.");
-        true
     };
 
     // Finish adapter setup before persisting a new tracking enrollment.
@@ -112,7 +103,7 @@ pub fn cmd_track(
             eprintln!("Upload consent is off. Could not remove the background worker: {error}");
         }
         println!(
-            "Tracking was not enabled for server upload. Run `hackai track --dashboard` when you want to opt in."
+            "Tracking was not enabled for server upload. Run `hackai track` to enable dashboard sync."
         );
     }
     Ok(())

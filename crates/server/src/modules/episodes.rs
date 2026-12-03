@@ -1,10 +1,11 @@
 #![forbid(unsafe_code)]
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::Json,
 };
+use serde::Deserialize;
 use serde::Serialize;
 use sqlx::Row;
 
@@ -44,15 +45,22 @@ pub struct SessionImprovement {
 #[derive(Serialize)]
 pub struct ImprovementTurn {
     pub turn: i32,
-    pub user_summary: &'static str,
-    pub agent_summary: &'static str,
+    pub user_summary: String,
+    pub agent_summary: String,
     pub impact: &'static str,
     pub next_step: &'static str,
+}
+
+#[derive(Deserialize)]
+pub struct EpisodesQuery {
+    offset: Option<i64>,
+    limit: Option<i64>,
 }
 
 pub async fn episodes_list(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(query): Query<EpisodesQuery>,
 ) -> Result<Json<Vec<EpisodeSummary>>, StatusCode> {
     let sub = crate::auth::extract_current_user(&state.auth, &state.db, &headers)
         .await
@@ -67,12 +75,14 @@ pub async fn episodes_list(
                 to_char(ended_at, 'YYYY-MM-DD HH24:MI') AS ended_at, \
                 EXTRACT(EPOCH FROM (ended_at - started_at))::BIGINT AS duration, \
                 attempts, resolved, \
-                (credited_seconds * outcome_factor_permille / 1000)::BIGINT AS credited_seconds, \
+                credited_seconds, \
                 human_edit_seconds, agent_edit_seconds, pesdo_score_permille, activity_seconds \
          FROM productive_episodes WHERE user_id = $1 \
-         ORDER BY started_at DESC LIMIT 50",
+         ORDER BY started_at DESC, id DESC LIMIT $2 OFFSET $3",
     )
     .bind(user_id)
+    .bind(query.limit.unwrap_or(20).clamp(1, 50))
+    .bind(query.offset.unwrap_or(0).clamp(0, i64::MAX))
     .fetch_all(&state.db)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -140,7 +150,7 @@ async fn session_improvement(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let owned = sqlx::query(
-        "SELECT project_id, pesdo_score_permille, harness, human_edit_seconds, agent_edit_seconds, (credited_seconds * outcome_factor_permille / 1000)::BIGINT AS credited_seconds, resolved, activity_seconds \
+        "SELECT project_id, pesdo_score_permille, harness, human_edit_seconds, agent_edit_seconds, credited_seconds, resolved, activity_seconds \
          FROM productive_episodes WHERE id = $1 AND user_id = $2",
     )
     .bind(id)
@@ -173,7 +183,7 @@ async fn session_improvement(
     .flatten();
 
     let rows = sqlx::query(
-        "SELECT turn_index, user_act, fullcaps, new_information, answers_question, agent_state, verification \
+        "SELECT turn_index, user_act, fullcaps, new_information, prompt_length_bucket, answers_question, agent_state, verification, files_changed_bucket, tool_errors \
          FROM derived_session_transcript_turns WHERE episode_id = $1 ORDER BY turn_index ASC",
     )
     .bind(id)
@@ -186,6 +196,7 @@ async fn session_improvement(
             let new_information: String = row.try_get("new_information").unwrap_or_default();
             let user_act: String = row.try_get("user_act").unwrap_or_default();
             let fullcaps: bool = row.try_get("fullcaps").unwrap_or(false);
+            let prompt_length_bucket: i16 = row.try_get("prompt_length_bucket").unwrap_or_default();
             let answers_question: bool = row.try_get("answers_question").unwrap_or(false);
             let agent_state: String = row.try_get("agent_state").unwrap_or_default();
             let verification: String = row.try_get("verification").unwrap_or_default();
@@ -197,8 +208,26 @@ async fn session_improvement(
             );
             ImprovementTurn {
                 turn: row.try_get::<i32, _>("turn_index").unwrap_or(0) + 1,
-                user_summary: user_copy(&user_act, fullcaps, &new_information),
-                agent_summary: agent_copy(&agent_state, &verification),
+                user_summary: user_copy(
+                    &user_act,
+                    fullcaps,
+                    &new_information,
+                    prompt_length_bucket,
+                ),
+                agent_summary: {
+                    let mut summary = agent_copy(&agent_state, &verification).to_owned();
+                    let writes = row
+                        .try_get::<i16, _>("files_changed_bucket")
+                        .unwrap_or_default();
+                    let errors = row.try_get::<i16, _>("tool_errors").unwrap_or_default();
+                    if writes > 0 || errors > 0 {
+                        summary.push_str(&format!(
+                            " The trace recorded {} write actions and {} tool errors.",
+                            writes, errors
+                        ));
+                    }
+                    summary
+                },
                 impact,
                 next_step,
             }
@@ -230,19 +259,45 @@ async fn session_improvement(
     }))
 }
 
-fn user_copy(user_act: &str, fullcaps: bool, new_information: &str) -> &'static str {
-    if fullcaps && new_information != "high" {
-        return "You made an urgent request without enough concrete context.";
-    }
-    match user_act {
-        "specify" => "You gave the agent a concrete task or constraint.",
-        "report_failure" => "You explained what did not work.",
-        "steer" | "decide" => "You gave the session a clear direction.",
-        "approve" => "You reviewed the result and moved the work forward.",
-        "ask_to_understand" => "You paused to understand the work before continuing.",
-        "nudge" => "You asked the agent to continue or retry.",
-        _ => "You added another instruction to the collaboration.",
-    }
+fn user_copy(
+    user_act: &str,
+    fullcaps: bool,
+    new_information: &str,
+    prompt_length_bucket: i16,
+) -> String {
+    let mut action = if fullcaps && new_information != "high" {
+        "You made an urgent request".to_owned()
+    } else {
+        match user_act {
+            "specify" => "You gave the agent a concrete task or constraint".to_owned(),
+            "report_failure" => "You reported a failure".to_owned(),
+            "steer" | "decide" => "You gave the session a clear direction".to_owned(),
+            "approve" => "You reviewed the result and moved the work forward".to_owned(),
+            "ask_to_understand" => "You asked to understand the work".to_owned(),
+            "nudge" => "You asked the agent to continue or retry".to_owned(),
+            "reject_or_revert" => "You rejected or reverted a result".to_owned(),
+            "interrupt" => "You interrupted the current work".to_owned(),
+            "meta" => "You gave process guidance".to_owned(),
+            _ => "You added another instruction to the collaboration".to_owned(),
+        }
+    };
+    let information = match new_information {
+        "high" => "substantial context",
+        "medium" => "useful context",
+        "low" => "some context",
+        _ => "little new context",
+    };
+    let size = match prompt_length_bucket {
+        0 => "unavailable",
+        1 => "very short",
+        2 => "short",
+        3 => "detailed",
+        _ => "long",
+    };
+    action.push_str(&format!(
+        ". The prompt contained {information} and was {size}."
+    ));
+    action
 }
 
 fn agent_copy(agent_state: &str, verification: &str) -> &'static str {

@@ -28,8 +28,6 @@ pub struct SyncPayload {
     pub batch_id: Option<String>,
     #[serde(default)]
     pub snapshot_at_ms: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    credited_seconds_total: Option<u64>,
     /// SHA-256 of the locally installed, agent-readable annotation policy.
     pub annotation_policy_sha256: String,
     /// SHA-256 of the running HackAI release, verified against the server's
@@ -144,7 +142,9 @@ fn normalize_server_url(value: &str) -> io::Result<String> {
 }
 
 pub fn resolve_server_url(config: &LocalConfig) -> io::Result<String> {
-    let override_url = std::env::var("HACKAI_SERVER_URL").ok();
+    let override_url = std::env::var("HACKAI_SERVER_URL")
+        .ok()
+        .filter(|value| !value.trim().is_empty());
     normalize_server_url(
         override_url
             .as_deref()
@@ -158,7 +158,11 @@ pub fn resolve_server_url(config: &LocalConfig) -> io::Result<String> {
 pub fn resolve_credentials(root: &Path) -> io::Result<(String, String)> {
     let config = read_local_config(root)?;
     let server_url = resolve_server_url(&config)?;
-    if std::env::var_os("HACKAI_API_KEY").is_none()
+    let override_key = std::env::var("HACKAI_API_KEY")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    if override_key.is_none()
         && config.api_key.is_some()
         && normalize_server_url(config.server_url.as_deref().unwrap_or(DEFAULT_SERVER))?
             != server_url
@@ -168,9 +172,8 @@ pub fn resolve_credentials(root: &Path) -> io::Result<(String, String)> {
             "saved key belongs to another server; run hackai login for the selected server",
         ));
     }
-    let token = std::env::var("HACKAI_API_KEY")
-        .ok()
-        .or(config.api_key)
+    let token = override_key
+        .or(config.api_key.filter(|value| !value.trim().is_empty()))
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -321,7 +324,6 @@ pub fn build_sync_payload(
         SyncPayload {
             batch_id: Some(uuid::Uuid::new_v4().to_string()),
             snapshot_at_ms: Some(snapshot_at_ms),
-            credited_seconds_total: Some(0),
             annotation_policy_sha256: annotation_policy_sha256(repo_root)?,
             cli_release_sha256: cli_release_sha256()?,
             adapter_sha256: adapter_sha256(repo_root),
@@ -470,7 +472,7 @@ fn adapter_sha256(repo_root: &Path) -> BTreeMap<String, String> {
     .collect()
 }
 
-fn read_prompt_metrics(repo_root: &Path) -> Vec<Value> {
+pub(crate) fn read_prompt_metrics(repo_root: &Path) -> Vec<Value> {
     let path = crate::state::state_dir(repo_root).join("prompt-events.jsonl");
     let Ok(content) = fs::read_to_string(path) else {
         return Vec::new();

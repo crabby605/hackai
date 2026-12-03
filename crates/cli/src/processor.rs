@@ -70,6 +70,70 @@ pub enum Outcome {
     Unverified,
 }
 
+pub fn user_turn_sentence(turn: &DialogueTurn) -> String {
+    let action = match turn.user_act {
+        UserAct::Specify => "You gave the agent a concrete task or constraint",
+        UserAct::ReportFailure => "You reported a failure",
+        UserAct::Steer => "You redirected the work",
+        UserAct::Decide => "You made a decision or answered a question",
+        UserAct::Approve => "You approved the direction or result",
+        UserAct::RejectOrRevert => "You rejected or reverted a result",
+        UserAct::Interrupt => "You interrupted the current work",
+        UserAct::AskToUnderstand => "You asked for an explanation",
+        UserAct::Nudge => "You asked the agent to continue",
+        UserAct::Meta => "You gave process guidance",
+    };
+    let information = match turn.new_information {
+        InformationBucket::None => "little new context",
+        InformationBucket::Low => "some new context",
+        InformationBucket::Medium => "useful context",
+        InformationBucket::High => "substantial context",
+    };
+    let size = match turn.prompt_length_bucket {
+        0 => "unavailable",
+        1 => "very short",
+        2 => "short",
+        3 => "detailed",
+        _ => "long",
+    };
+    format!(
+        "{action}. The prompt contained {information} and was {size} (classifier confidence {}%).",
+        turn.act_confidence_permille / 10
+    )
+}
+
+pub fn agent_turn_sentence(turn: &DialogueTurn) -> String {
+    let result = match turn.verification {
+        VerificationState::Green => "The agent's result passed a recorded check",
+        VerificationState::Red => "The agent's result failed a recorded check",
+        VerificationState::Unverified => "The agent's changes have not been verified",
+        VerificationState::NotApplicable => match turn.agent_state {
+            AgentState::Planned => "The agent planned the next step",
+            AgentState::Explained => "The agent explained the current result",
+            AgentState::Asked => "The agent asked for more input",
+            AgentState::Looping => "The agent repeated an unsuccessful path",
+            AgentState::ToolError => "The agent encountered a tool error",
+            AgentState::Blocked => "The agent could not continue",
+            _ => "The trace did not record a verification check",
+        },
+    };
+    format!(
+        "{result}; the trace recorded {} write actions and {} tool errors.",
+        turn.files_changed_bucket, turn.tool_errors
+    )
+}
+
+pub fn latency_sentence(bucket: u8) -> &'static str {
+    match bucket {
+        0 => "The next prompt followed within about 5 seconds.",
+        1 => "The next prompt followed within about 5 to 30 seconds.",
+        2 => "The next prompt followed within about 30 seconds to 2 minutes.",
+        3 => "The next prompt followed within about 2 to 10 minutes.",
+        4 => "The next prompt followed after more than 10 minutes.",
+        _ => "There was no prior agent response to measure.",
+    }
+}
+
 pub fn process(root: &Path) -> io::Result<ProcessorOutput> {
     let events = read_events(root)?;
     let config = load_formula(root)?;
@@ -96,14 +160,6 @@ pub fn process(root: &Path) -> io::Result<ProcessorOutput> {
             });
             let boundary = next.is_none() || gap > config.episode_gap_millis || crossed_pause;
             if boundary {
-                if start > 0 && gap > config.episode_gap_millis {
-                    eprintln!(
-                        "Split episode at {}ms gap (>{}ms): {} event(s) in previous episode",
-                        gap,
-                        config.episode_gap_millis,
-                        index - start
-                    );
-                }
                 let episode_events = &timeline[start..index];
                 let episode_id = episode_id(
                     "project",
@@ -425,16 +481,6 @@ fn episode_pesdo_score(
         specification,
         diligence,
     };
-    // Log factor values for tuning/debugging
-    eprintln!(
-        "PESDO factors: presence={} evidence={} specification={} diligence={} process_delta={} -> score={}",
-        factors.presence,
-        factors.evidence,
-        factors.specification,
-        factors.diligence,
-        process_delta,
-        score_pesdo(1_000, factors, true, config.pesdo)
-    );
     u16::try_from(score_pesdo(1_000, factors, true, config.pesdo)).unwrap_or(1_000)
 }
 

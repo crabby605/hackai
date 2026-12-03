@@ -51,6 +51,7 @@ pub struct DashboardSnapshot {
     pub total_human_seconds: i64,
     pub total_agent_seconds: i64,
     pub prompt_count: i64,
+    pub prompt_slop_permille: Option<i64>,
     pub activity_seconds: ActivitySeconds,
     pub input_tokens: Option<i64>,
     pub output_tokens: Option<i64>,
@@ -105,7 +106,7 @@ pub async fn dashboard_stats(
         "SELECT \
              COALESCE(SUM(human_edit_seconds), 0)::BIGINT AS human_seconds, \
              COALESCE(SUM(agent_edit_seconds), 0)::BIGINT AS agent_seconds, \
-             COALESCE(SUM(credited_seconds * outcome_factor_permille / 1000), 0)::BIGINT AS credited_seconds, \
+             COALESCE(SUM(credited_seconds), 0)::BIGINT AS credited_seconds, \
              COUNT(*) FILTER (WHERE attempts > 1)::BIGINT AS struggle_episodes, \
              COUNT(*)::BIGINT AS total_episodes, \
              AVG(pesdo_score_permille)::FLOAT8 AS mean_pesdo \
@@ -244,8 +245,9 @@ pub async fn dashboard_snapshot(
         reading: totals.try_get("reading_seconds").unwrap_or(0),
         waiting: totals.try_get("waiting_seconds").unwrap_or(0),
     };
-    let prompt_count = sqlx::query_scalar::<_, i64>(
-        "SELECT COALESCE(SUM(m.prompt_count), 0)::BIGINT \
+    let (prompt_count, prompt_slop_permille) = sqlx::query_as::<_, (i64, Option<i64>)>(
+        "SELECT COALESCE(SUM(m.prompt_count), 0)::BIGINT, \
+                ROUND(SUM(m.slop_sum_permille) / NULLIF(SUM(m.prompt_count), 0))::BIGINT \
          FROM prompt_metrics m JOIN projects p ON p.id = m.project_id \
          WHERE m.user_id = $1 AND p.deleted_at IS NULL",
     )
@@ -303,7 +305,7 @@ pub async fn dashboard_snapshot(
 
     let project_rows = sqlx::query(
         "SELECT p.id, p.name, COUNT(e.id)::BIGINT AS episode_count, \
-                COALESCE(SUM(e.credited_seconds * e.outcome_factor_permille / 1000), 0)::BIGINT AS credited_seconds, \
+                COALESCE(SUM(e.credited_seconds), 0)::BIGINT AS credited_seconds, \
                 COALESCE(SUM(e.human_edit_seconds), 0)::BIGINT AS human_seconds, \
                 COALESCE(SUM(e.agent_edit_seconds), 0)::BIGINT AS agent_seconds, \
                 to_char(MAX(e.ended_at), 'YYYY-MM-DD\"T\"HH24:MI:SSOF') AS last_active \
@@ -341,6 +343,7 @@ pub async fn dashboard_snapshot(
         total_human_seconds: human_seconds,
         total_agent_seconds: agent_seconds,
         prompt_count,
+        prompt_slop_permille,
         activity_seconds,
         input_tokens,
         output_tokens,

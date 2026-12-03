@@ -313,12 +313,20 @@ pub fn read_event_log_since(
         .iter()
         .rposition(|&byte| byte == b'\n')
         .map_or(start, |position| start + position + 1);
-    let lines = std::str::from_utf8(&content[start..end]).map_err(io::Error::other)?;
-    let events = lines
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| serde_json::from_str(line).map_err(io::Error::other))
-        .collect::<io::Result<Vec<_>>>()?;
+    let mut events = Vec::new();
+    let mut skipped = 0_usize;
+    for line in content[start..end].split(|&byte| byte == b'\n') {
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        match serde_json::from_slice::<Value>(line) {
+            Ok(event) if event.is_object() => events.push(event),
+            _ => skipped += 1,
+        }
+    }
+    if skipped > 0 {
+        eprintln!("Skipped {skipped} malformed record(s) in {name}.");
+    }
     Ok((
         events,
         EventLogPosition {

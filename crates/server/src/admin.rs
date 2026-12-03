@@ -257,7 +257,7 @@ async fn insights(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let credited_seconds: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(credited_seconds * outcome_factor_permille / 1000), 0)::BIGINT FROM productive_episodes",
+        "SELECT COALESCE(SUM(credited_seconds), 0)::BIGINT FROM productive_episodes",
     )
     .fetch_one(&state.db)
     .await
@@ -283,7 +283,7 @@ async fn insights(
         .fetch_one(&state.db)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let harness_rows = sqlx::query("SELECT harness, COUNT(*)::BIGINT AS sessions FROM prompt_events GROUP BY harness ORDER BY sessions DESC")
+    let harness_rows = sqlx::query("SELECT replace(lower(trim(harness)), ' ', '-') AS harness, COUNT(*)::BIGINT AS sessions FROM productive_episodes WHERE NULLIF(trim(harness), '') IS NOT NULL GROUP BY replace(lower(trim(harness)), ' ', '-') ORDER BY sessions DESC")
         .fetch_all(&state.db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let harnesses = harness_rows
         .into_iter()
@@ -294,7 +294,7 @@ async fn insights(
             })
         })
         .collect();
-    let project_rows = sqlx::query("SELECT p.id, p.name, p.owner_id, u.username, u.display_name, COUNT(e.id)::BIGINT AS episodes, COALESCE(SUM(e.credited_seconds * e.outcome_factor_permille / 1000), 0)::BIGINT AS credited_seconds, EXTRACT(EPOCH FROM MAX(e.ended_at))::BIGINT * 1000 AS last_active FROM projects p JOIN users u ON u.id = p.owner_id LEFT JOIN productive_episodes e ON e.project_id = p.id WHERE p.deleted_at IS NULL GROUP BY p.id, u.username, u.display_name ORDER BY MAX(e.ended_at) DESC NULLS LAST LIMIT 100")
+    let project_rows = sqlx::query("SELECT p.id, p.name, p.owner_id, u.username, u.display_name, ARRAY(SELECT DISTINCT replace(lower(trim(h.harness)), ' ', '-') FROM (SELECT harness FROM productive_episodes WHERE project_id = p.id UNION SELECT harness FROM harness_events WHERE project_id = p.id UNION SELECT harness FROM prompt_events WHERE project_id = p.id) h WHERE NULLIF(trim(h.harness), '') IS NOT NULL ORDER BY 1) AS harnesses, COUNT(e.id)::BIGINT AS episodes, COALESCE(SUM(e.credited_seconds), 0)::BIGINT AS credited_seconds, EXTRACT(EPOCH FROM MAX(e.ended_at))::BIGINT * 1000 AS last_active FROM projects p JOIN users u ON u.id = p.owner_id LEFT JOIN productive_episodes e ON e.project_id = p.id WHERE p.deleted_at IS NULL GROUP BY p.id, u.username, u.display_name ORDER BY MAX(e.ended_at) DESC NULLS LAST LIMIT 100")
         .fetch_all(&state.db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let projects_list = project_rows.into_iter().map(|row| serde_json::json!({
         "id": row.try_get::<i64, _>("id").unwrap_or_default().to_string(),
@@ -303,10 +303,11 @@ async fn insights(
         "username": row.try_get::<String, _>("username").unwrap_or_else(|_| "unknown".into()),
         "display_name": row.try_get::<Option<String>, _>("display_name").unwrap_or(None),
         "episodes": row.try_get::<i64, _>("episodes").unwrap_or(0),
+        "harnesses": row.try_get::<Vec<String>, _>("harnesses").unwrap_or_default(),
         "credited_seconds": row.try_get::<i64, _>("credited_seconds").unwrap_or(0),
         "last_active": row.try_get::<Option<i64>, _>("last_active").unwrap_or(None),
     })).collect();
-    let active_rows = sqlx::query("SELECT u.id, u.username, u.display_name, EXTRACT(EPOCH FROM MAX(e.ended_at))::BIGINT * 1000 AS last_active, COALESCE(SUM(e.credited_seconds * e.outcome_factor_permille / 1000), 0)::BIGINT AS credited_seconds FROM users u JOIN productive_episodes e ON e.user_id = u.id GROUP BY u.id, u.username, u.display_name ORDER BY MAX(e.ended_at) DESC LIMIT 10")
+    let active_rows = sqlx::query("SELECT u.id, u.username, u.display_name, EXTRACT(EPOCH FROM MAX(e.ended_at))::BIGINT * 1000 AS last_active, COALESCE(SUM(e.credited_seconds), 0)::BIGINT AS credited_seconds FROM users u JOIN productive_episodes e ON e.user_id = u.id GROUP BY u.id, u.username, u.display_name ORDER BY MAX(e.ended_at) DESC LIMIT 10")
         .fetch_all(&state.db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let recently_active = active_rows
         .into_iter()
@@ -841,7 +842,7 @@ async fn list_users(
          ep AS (
              SELECT user_id,
                     COUNT(*)::BIGINT AS episodes,
-                    COALESCE(SUM(credited_seconds * outcome_factor_permille / 1000), 0)::BIGINT AS credited_seconds
+                    COALESCE(SUM(credited_seconds), 0)::BIGINT AS credited_seconds
              FROM productive_episodes GROUP BY user_id
          )
          SELECT u.id, u.username, u.is_admin, u.display_name, u.email, u.slack_id, u.avatar_url, \
@@ -917,7 +918,7 @@ async fn get_user_review(
     let project_rows = sqlx::query(
         "SELECT p.id, p.name, r.remote_url, r.public, r.head_sha, \
                 COUNT(e.id)::BIGINT AS episodes, \
-                COALESCE(SUM(e.credited_seconds * e.outcome_factor_permille / 1000), 0)::BIGINT AS credited_seconds \
+                    COALESCE(SUM(e.credited_seconds), 0)::BIGINT AS credited_seconds \
          FROM projects p \
          LEFT JOIN repositories r ON r.project_id = p.id \
          LEFT JOIN productive_episodes e ON e.project_id = p.id \
@@ -982,8 +983,7 @@ async fn get_user_review(
                 "attempts": r.try_get::<i32, _>("attempts").unwrap_or(1),
                 "resolved": r.try_get::<i32, _>("resolved").unwrap_or(0),
                 "claimed_seconds": r.try_get::<i64, _>("credited_seconds").unwrap_or(0),
-                "credited_seconds": r.try_get::<i64, _>("credited_seconds").unwrap_or(0)
-                    * r.try_get::<i32, _>("outcome_factor_permille").unwrap_or(1000) as i64 / 1000,
+                "credited_seconds": r.try_get::<i64, _>("credited_seconds").unwrap_or(0),
                 "outcome_factor_permille": r.try_get::<i32, _>("outcome_factor_permille").unwrap_or(1000),
                 "human_edit_seconds": r.try_get::<i64, _>("human_edit_seconds").unwrap_or(0),
                 "agent_edit_seconds": r.try_get::<i64, _>("agent_edit_seconds").unwrap_or(0),

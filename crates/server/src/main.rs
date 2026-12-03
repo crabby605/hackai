@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 // Keep Cargo's dependency graph aware of the newest embedded SQLx migration.
-const _: &str = include_str!("../migrations/0035_shadow_bans.sql");
+const _: &str = include_str!("../migrations/0045_admin_fraud_review_decisions.sql");
 
 mod admin;
 mod annotations;
@@ -43,6 +43,8 @@ async fn get_user_id(db: &PgPool, sub: &str) -> Result<i64, sqlx::Error> {
         .await?;
     row.ok_or(sqlx::Error::RowNotFound)?.try_get("id")
 }
+
+const MAX_REQUEST_BYTES: usize = 5 * 1024 * 1024;
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
@@ -116,7 +118,8 @@ async fn main() -> Result<(), BoxError> {
             StatusCode::REQUEST_TIMEOUT,
             Duration::from_secs(10),
         ))
-        .layer(RequestBodyLimitLayer::new(5_242_880))
+        .layer(axum::extract::DefaultBodyLimit::max(MAX_REQUEST_BYTES))
+        .layer(RequestBodyLimitLayer::new(MAX_REQUEST_BYTES))
         .with_state(state);
 
     let bind_address =
