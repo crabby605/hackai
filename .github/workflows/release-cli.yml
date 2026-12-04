@@ -24,10 +24,12 @@ jobs:
           set -euo pipefail
           mkdir publish
           for file in hackai-linux-aarch64 hackai-linux-x86_64 hackai-windows-x86_64.exe hackai-linux-aarch64.tar.gz hackai-linux-x86_64.tar.gz hackai-windows-x86_64.zip; do
-            expected=$(cat "artifacts/$file.sha256")
-            actual=$(sha256sum "artifacts/$file" | cut -d ' ' -f 1)
+            asset=$(find artifacts -type f -name "$file" -print -quit)
+            test -n "$asset"
+            expected=$(cat "$asset.sha256")
+            actual=$(sha256sum "$asset" | cut -d ' ' -f 1)
             test "$actual" = "$expected"
-            cp "artifacts/$file" "artifacts/$file.sha256" publish/
+            cp "$asset" "$asset.sha256" publish/
           done
           gh release download v0.4.1 --pattern 'hackai-macos-*.sha256' --dir mac-checksums
           python3 - <<'PY'
