@@ -20,4 +20,4 @@ WHERE annotation.id = ranked.id
 
 CREATE UNIQUE INDEX annotations_sync_dedupe_idx
     ON annotations (user_id, (COALESCE(project_id, 0)), session_key, label, evidence)
-    WHERE octet_length(session_key) <= 128 AND octet_length(evidence) <= 1024;
+    WHERE octet_length(session_key) <= 128 AND octet_length(evidence) <= 1_024;
