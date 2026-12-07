@@ -12,7 +12,7 @@ curl -fsSL https://github.com/crabby605/hackai/releases/latest/download/install-
 
 Then run `hackai --version`. If your shell says `command not found`, follow the installer's PATH instructions or run `~/.local/bin/hackai --version` to check the binary directly.
 
-On macOS with Homebrew, install with:
+On macOS with Homebrew, install with the `hackai` formula from the `crabby605/hackai` tap:
 
 ```sh
 brew trust --formula crabby605/hackai/hackai && brew install crabby605/hackai/hackai
@@ -35,7 +35,7 @@ scoop bucket add hackai https://github.com/crabby605/scoop-hackai
 scoop install hackai
 ```
 
-WinGet support is under Microsoft review. Once it is accepted, install with `winget install --id HackClub.HackAI`.
+WinGet support is under Microsoft review. Once it is accepted, install with `winget install --id crabby605.hackai`.
 
 ## Install by downloading a file
 
