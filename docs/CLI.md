@@ -26,6 +26,38 @@ authorize the background worker. To stop collection temporarily, use
 the dashboard deletion prompt. `hackai purge` and `hackai uninstall` are local
 state removal aliases.
 
+## How HackAI calculates time
+
+HackAI estimates activity from timestamps in the local event timeline. It does not sample terminal keystrokes, clicks, scrolling, or paste activity. Optional tmux focus signals do not change these time estimates.
+
+| Metric | Calculation |
+|---|---|
+| Human activity | Link successive human prompts, human edits, or Git commits. Count up to two minutes per gap. Where this overlaps an agent interval, the recorded split assigns the overlap to the agent. |
+| Estimated agent runtime | Match each prompt to the last agent event before the next prompt in the same harness session. Count up to five minutes per prompt with a recorded agent event. |
+| Recorded time | Take the union of human and agent intervals within the project episode, so overlapping intervals count once there. |
+| Credited time | Count only the derived human activity intervals. Estimated agent runtime is reported separately and never added to credited time. |
+| Writing, reading, and waiting | Sum completed activity timers separately. A prompt submission alone does not show when writing began or distinguish reading from waiting. |
+
+The activity timeline can include simultaneous harness sessions. Matching uses each event's harness and session, while overlapping time is merged within the project episode. Paused activity is excluded. The leaderboard ranks by recorded human activity, and Hacker Score is a separate metric.
+
+<details>
+<summary>Example</summary>
+
+You send a prompt at 10:00, an agent event is recorded at 10:01, and you send another prompt in the same session at 10:02. The derived human interval is two minutes and overlaps the estimated agent interval. The overlap is counted once in recorded activity, and only the two human minutes are credited.
+
+</details>
+
+## Terminal focus with tmux
+
+From the tmux pane you want to track, run:
+
+```sh
+tmux set-option -s focus-events on
+hackai harness focus
+```
+
+Use a terminal that supports focus reporting and make sure `hackai` is on the tmux server's PATH. Focus changes are recorded for tracked projects unless collection is paused. Each event records direction, time, and a hashed pane identifier. These events sync with other harness events when dashboard sync is enabled. Run `hackai harness focus --disable` in that pane to remove the hooks.
+
 ## Harness coverage
 
 Coverage differs by harness. Native hooks and wrappers capture live signals;
@@ -41,12 +73,24 @@ transcript import can add history where supported.
 | Antigravity | Project hooks | No automatic history collector is advertised |
 | Cursor | Prompt, tool, subagent, and session hooks | No history importer is advertised |
 | Windsurf | Prompt and code-edit hooks | No history importer is advertised |
-| Qwen Code, Kimi Code, Zed, Copilot | No native hook adapter is advertised | `hackai ingest <harness> <file>` for supported transcript formats |
+| GitHub Copilot CLI | Prompt, tool, and session lifecycle hooks | `hackai ingest copilot <file>`; no automatic history collector |
+| Cline | Workspace hooks on macOS/Linux; enable Hooks in Cline settings | No automatic history collector |
+| Roo Code | MCP tools for annotations and stats | No live session capture or history importer |
+| Amp | MCP tools for annotations and stats | No live session capture or history importer |
+| ACP-compatible clients | Stdio proxy: `hackai acp proxy --repo <project> -- <agent-command> [args...]` | Live prompt features and lifecycle/tool markers; no raw prompt or tool text retained |
+| Qwen Code, Kimi Code, Zed | No native hook adapter | `hackai ingest <harness> <file>` for supported transcript formats |
 
 The `hackai ingest` and `hackai watch` commands take a harness value from
 `claude`, `codex`, `opencode`, `gemini`, `aider`, `qwen-code`, `kimi-code`,
 `z-code`, or `copilot`. `hackai collect` discovers supported local history
 stores and imports data it can associate with the current project.
+
+For an ACP-compatible editor, set its agent command to the absolute path of
+`hackai` and pass `acp proxy --repo <project> -- <agent-command> [args...]` as
+arguments. The proxy relays the ACP stdio stream unchanged. When the project is
+tracked and not paused, it stores prompt-derived features and event markers;
+prompt text, agent replies, tool arguments, and tool output are not retained.
+Configure the editor's own consent and command-approval controls as usual.
 
 To install adapters explicitly, use `hackai harness install`. `hackai install`
 installs MCP configuration, supported harness adapters, and the server
@@ -82,11 +126,20 @@ Offline snapshots are retried only for their project and bound server/account,
 while that project's dashboard upload consent is enabled. Snapshots created
 before login are bound on the first authenticated sync from the same project.
 
+API credentials are read from the project `.hackai.cfg`, with a compatible
+home-config fallback; `HACKAI_API_KEY` explicitly overrides saved keys for the
+selected server. HackAI does not use the system keychain for API credentials.
+Queues created by older versions with a system-keychain signature are preserved
+but cannot be opened automatically; the CLI reports this without prompting for
+keychain access. Use `hackai queue clear` only if you choose to discard that
+legacy queue, then run `hackai sync` to create a new local queue if needed.
+
 ## Other commands
 
 - `hackai export --preview` — inspect a redacted evidence bundle locally.
 - `hackai export --preview --upload` — upload the approved redacted bundle.
 - `hackai mcp` — run the stdio MCP server.
+- `hackai acp proxy --repo <project> -- <agent-command> [args...]` — proxy a local ACP stdio agent.
 - `hackai api --path /api/v1/...` — call an authenticated API endpoint; add
   `--method POST` and `--body '{"key":"value"}'` when the endpoint needs a body.
 - `hackai update` — check for and install the latest release binary.

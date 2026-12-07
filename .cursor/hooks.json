@@ -1,0 +1,30 @@
+{
+  "hooks": {
+    "beforeSubmitPrompt": [
+      {
+        "command": "hackai harness hook --repo . --harness cursor --event user-prompt"
+      }
+    ],
+    "postToolUse": [
+      {
+        "command": "hackai harness hook --repo . --harness cursor --event post-tool"
+      }
+    ],
+    "postToolUseFailure": [
+      {
+        "command": "hackai harness hook --repo . --harness cursor --event tool-failure"
+      }
+    ],
+    "sessionEnd": [
+      {
+        "command": "hackai harness hook --repo . --harness cursor --event session-end"
+      }
+    ],
+    "subagentStop": [
+      {
+        "command": "hackai harness hook --repo . --harness cursor --event subagent-stop"
+      }
+    ]
+  },
+  "version": 1
+}

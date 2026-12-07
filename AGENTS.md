@@ -74,7 +74,7 @@ cd web && INTERNAL_API_URL=http://127.0.0.1:3000 bun run dev
 **Production:**
 - The Hack Club domain edge terminates HTTPS; Caddy proxies the app host to :3000 (API) and :3001 (Web)
 - Systemd services: `hackai-server`, `hackai-web`
-- Env vars in `/home/crabby605/hackai/config/env.production`
+- Production environment variables are stored in the host's private configuration directory
 
 ---
 

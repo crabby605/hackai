@@ -1,6 +1,9 @@
 import { buttonVariants } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
+import { errorPageDb, rotatingErrorPage } from "@/app/lib/error-page-db"
+import { WrasStatusMessage } from "@/components/wras-status-message"
 
 export default function UnavailablePage() {
-  return <section className="state-card"><p className="eyebrow">503 · Briefly unavailable</p><h1>We’re busy<br /><em>being unavailable.</em></h1><p>Your local tracker can keep collecting private features and will retry syncing later. It is, somehow, more reliable than this page.</p><a className={cn(buttonVariants({ variant: "outline" }))} href="/dashboard">See if it got better</a></section>
+  const page = rotatingErrorPage(errorPageDb.unavailable)
+  return <section className="state-card"><p className="eyebrow">{page.eyebrow}</p><h1>{page.title[0]}<br /><em>{page.title[1]}</em></h1><WrasStatusMessage status={page.status} initial={page.description} /><a className={cn(buttonVariants({ variant: "outline" }))} href="/dashboard">{page.action}</a></section>
 }

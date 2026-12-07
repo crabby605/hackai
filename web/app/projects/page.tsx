@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Card, CardContent } from "@/components/ui/card"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { Input } from "@/components/ui/input"
 import Link from "next/link"
 
 interface ProjectSummary {
@@ -16,7 +17,11 @@ interface ProjectSummary {
 }
 
 function formatDate(value: string | null): string {
-  return value ? new Date(value).toLocaleString() : "—"
+  if (!value) return "—"
+  const date = new Date(value)
+  return /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ? date.toLocaleDateString(undefined, { timeZone: "UTC" })
+    : date.toLocaleString()
 }
 
 function formatDuration(seconds: number): string {
@@ -28,8 +33,8 @@ function formatDuration(seconds: number): string {
   return `${s}s`
 }
 
-export default async function ProjectsPage({ searchParams }: { searchParams: Promise<{ sort?: string }> }) {
-  const { sort = "time_desc" } = await searchParams
+export default async function ProjectsPage({ searchParams }: { searchParams: Promise<{ sort?: string; q?: string }> }) {
+  const { sort = "time_desc", q = "" } = await searchParams
   let viewer = await getJson<{ username: string }>("/api/v1/me")
   let projects = await getJson<ProjectSummary[]>(`/api/v1/projects?sort=${encodeURIComponent(sort)}`)
   if ((await isDemoModeEnabled()) && (!viewer || !projects)) {
@@ -66,7 +71,8 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
     )
   }
 
-  const totalSeconds = projects.reduce((sum, p) => sum + p.total_seconds, 0)
+  const visibleProjects = projects.filter(project => project.name.toLocaleLowerCase().includes(q.trim().toLocaleLowerCase()))
+  const totalSeconds = visibleProjects.reduce((sum, p) => sum + p.total_seconds, 0)
 
   return (
     <section>
@@ -77,9 +83,15 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
 
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <span className="text-sm text-muted-foreground">
-          {formatDuration(totalSeconds)} credited across {projects.length} {projects.length === 1 ? "project" : "projects"}
+          {formatDuration(totalSeconds)} credited across {visibleProjects.length} {visibleProjects.length === 1 ? "project" : "projects"}
         </span>
+        <form action="/projects" method="get" className="flex flex-wrap items-center gap-2">
+          <Input type="search" name="q" defaultValue={q} placeholder="Search projects" aria-label="Search projects" className="h-9 w-48" />
+          <Button type="submit" variant="outline" size="sm">Search</Button>
+          <input type="hidden" name="sort" value={sort} />
+        </form>
         <form action="/projects" method="get" className="flex items-center gap-2">
+          <input type="hidden" name="q" value={q} />
           <label htmlFor="project-sort" className="text-sm text-muted-foreground">Sort</label>
           <NativeSelect id="project-sort" name="sort" defaultValue={sort} size="sm">
             <NativeSelectOption value="time_desc">Most credited time</NativeSelectOption>
@@ -93,10 +105,10 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
         </form>
       </div>
 
-      {projects.length === 0 ? (
-        <p className="empty">Your projects will appear here as activity is recorded.</p>
+      {visibleProjects.length === 0 ? (
+        <p className="empty">{q ? `No projects match “${q}”.` : "Your projects will appear here as activity is recorded."}</p>
       ) : (
-        <div className="space-y-2">{projects.map((p) => {
+        <div className="space-y-2">{visibleProjects.map((p) => {
           const recordedSeconds = p.human_seconds + p.agent_seconds
           const humanPct = recordedSeconds > 0 ? Math.round(p.human_seconds / recordedSeconds * 100) : 0
           return (
@@ -110,7 +122,7 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
                   <div className="min-w-0 sm:text-right">
                     {p.avg_pesdo_score_permille != null && <Badge variant="outline">Hacker Score {p.avg_pesdo_score_permille / 10}%</Badge>}
                     <div className="mt-1 font-semibold">{formatDuration(p.total_seconds)} credited</div>
-                    <div className="text-xs text-muted-foreground">{recordedSeconds > 0 ? `${humanPct}% human / ${100 - humanPct}% agent` : "No recorded activity"}</div>
+                    <div className="text-xs text-muted-foreground">{recordedSeconds > 0 ? `${humanPct}% human / ${100 - humanPct}% agent` : p.avg_pesdo_score_permille != null ? "Scored sessions · no activity breakdown" : "No recorded activity"}</div>
                   </div>
                 </CardContent>
               </Card>

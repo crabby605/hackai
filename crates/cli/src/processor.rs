@@ -110,6 +110,7 @@ pub fn agent_turn_sentence(turn: &DialogueTurn) -> String {
         VerificationState::Red => "The agent's result failed a recorded check",
         VerificationState::Unverified => "The agent's changes have not been verified",
         VerificationState::NotApplicable => match turn.agent_state {
+            AgentState::AwaitingResponse => "No agent response has been recorded yet",
             AgentState::Planned => "The agent planned the next step",
             AgentState::Explained => "The agent explained the current result",
             AgentState::Asked => "The agent asked for more input",
@@ -141,15 +142,27 @@ pub fn process(root: &Path) -> io::Result<ProcessorOutput> {
     let config = load_formula(root)?;
     let mut turns = Vec::new();
     let mut episodes = Vec::new();
-    // A tracked directory is one project. Harness session IDs are transport
-    // details, not product boundaries: merge Codex, Claude, Gemini, etc. into
-    // one chronological project timeline and cut collaboration sessions only
-    // on the configured inactivity gap.
+    // Keep concurrent harness sessions separate. Grouping the entire project
+    // timeline together makes one harness inherit another harness's activity
+    // and hides the real session boundaries from dashboards and review.
     let pauses = state::pause_windows(root)?;
     let mut timeline = events;
     timeline.retain(|event| !state::within_pause(&pauses, event.occurred_at.0));
     timeline.sort_by_key(|event| (event.occurred_at.0, event.id.0.clone()));
-    if !timeline.is_empty() {
+    let generated_at_unix_ms = timeline
+        .iter()
+        .map(|event| event.occurred_at.0)
+        .max()
+        .unwrap_or(read_latest_timestamp(root)?);
+    let mut session_groups =
+        std::collections::BTreeMap::<(String, String), Vec<NormalizedEvent<String, String>>>::new();
+    for event in timeline {
+        session_groups
+            .entry((format!("{:?}", event.source), event.session.clone()))
+            .or_default()
+            .push(event);
+    }
+    for ((source_name, session_name), timeline) in &mut session_groups {
         let mut start = 0_usize;
         for index in 1..=timeline.len() {
             let previous = timeline[index - 1].occurred_at.0;
@@ -163,8 +176,9 @@ pub fn process(root: &Path) -> io::Result<ProcessorOutput> {
             let boundary = next.is_none() || gap > config.episode_gap_millis || crossed_pause;
             if boundary {
                 let episode_events = &timeline[start..index];
+                let session_identity = format!("{source_name}:{session_name}");
                 let episode_id = episode_id(
-                    "project",
+                    &session_identity,
                     episode_events.first().map_or(0, |e| e.occurred_at.0),
                 );
                 let started_at_unix_ms = episode_events
@@ -230,12 +244,12 @@ pub fn process(root: &Path) -> io::Result<ProcessorOutput> {
             }
         }
     }
+    episodes.sort_by_key(|episode| (episode.started_at_unix_ms, episode.episode_id.clone()));
 
     attach_activity(&mut episodes, &crate::activity::completed(root)?, &pauses);
 
     // The timestamp comes directly from the store, not the wall clock, so a
     // rerun over the same input serializes identically.
-    let generated_at_unix_ms = read_latest_timestamp(root)?;
     Ok(ProcessorOutput {
         processor_version: PROCESSOR_VERSION,
         formula_version: config.version,
@@ -382,12 +396,17 @@ fn agent_name(events: &[NormalizedEvent<String, String>]) -> &'static str {
         Some(EventSource::ClaudeCode) => "Claude Code",
         Some(EventSource::Codex) => "Codex",
         Some(EventSource::OpenCode) => "OpenCode",
-        Some(EventSource::Gemini) => "Gemini",
+        Some(EventSource::Gemini) => "Gemini CLI",
         Some(EventSource::Aider) => "Aider",
         Some(EventSource::QwenCode) => "Qwen Code",
         Some(EventSource::KimiCode) => "Kimi Code",
         Some(EventSource::ZCode) => "Zed",
         Some(EventSource::Copilot) => "GitHub Copilot",
+        Some(EventSource::Cursor) => "Cursor",
+        Some(EventSource::Antigravity) => "Antigravity",
+        Some(EventSource::Cline) => "Cline",
+        Some(EventSource::Windsurf) => "Windsurf",
+        Some(EventSource::Acp) => "ACP",
         Some(EventSource::ManualCli) | None => "Your coding agent",
     }
 }
@@ -504,23 +523,188 @@ fn episode_pesdo_score(
 
 fn read_events(root: &Path) -> io::Result<Vec<NormalizedEvent<String, String>>> {
     let database_path = state::event_store_path(root);
-    if !database_path.exists() {
-        return Ok(Vec::new());
+    let mut events: Vec<NormalizedEvent<String, String>> = if database_path.exists() {
+        let database = Connection::open_with_flags(database_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|error| io::Error::other(format!("open event store: {error}")))?;
+        let mut statement = database
+            .prepare("SELECT payload_json FROM normalized_events ORDER BY occurred_at_ms, event_id")
+            .map_err(|error| io::Error::other(format!("read event store: {error}")))?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|error| io::Error::other(format!("query event store: {error}")))?;
+        rows.map(|row| {
+            let payload =
+                row.map_err(|error| io::Error::other(format!("read event row: {error}")))?;
+            serde_json::from_str(&payload)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+        })
+        .collect::<io::Result<Vec<_>>>()?
+    } else {
+        Vec::new()
+    };
+
+    // Native hooks are the live path for several harnesses. Fold their
+    // privacy-safe local records into the same derived timeline so a hooks
+    // only project gets sessions and turns, not just detached telemetry rows.
+    let imported_sessions: std::collections::HashSet<_> = events
+        .iter()
+        .map(|event| (event.source, event.session.clone()))
+        .collect();
+    let mut hook_events = read_hook_events(root)?;
+    hook_events.retain(|event| !imported_sessions.contains(&(event.source, event.session.clone())));
+    events.extend(hook_events);
+    events.sort_by_key(|event| (event.occurred_at.0, event.id.0.clone()));
+    Ok(events)
+}
+
+fn read_hook_events(root: &Path) -> io::Result<Vec<NormalizedEvent<String, String>>> {
+    use hackai_schema::{PromptFeatures, ToolFeatures, UnixMillis};
+    use serde_json::Value;
+
+    let directory = state::state_dir(root);
+    let mut events = Vec::new();
+    let project = root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("local-project")
+        .to_owned();
+
+    for (file, is_prompt) in [
+        ("prompt-events.jsonl", true),
+        ("harness-events.jsonl", false),
+    ] {
+        let contents = match fs::read_to_string(directory.join(file)) {
+            Ok(contents) => contents,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        for (line_number, line) in contents.lines().enumerate() {
+            let value: Value = match serde_json::from_str(line) {
+                Ok(value) => value,
+                Err(_) => continue,
+            };
+            let Some(harness) = value.get("harness").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(source) = hook_source(harness) else {
+                continue;
+            };
+            let Some(timestamp) = value.get("occurred_at_unix_ms").and_then(Value::as_i64) else {
+                continue;
+            };
+            let source_session = value
+                .get("session_id")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            let session = if source_session == "unknown" {
+                format!("unknown-{timestamp}")
+            } else {
+                source_session.to_owned()
+            };
+            let (kind, role, prompt, tool) =
+                if is_prompt {
+                    let prompt = value.get("prompt_features").and_then(|features| {
+                        serde_json::from_value::<PromptFeatures>(features.clone()).ok()
+                    });
+                    (EventKind::PromptSubmitted, ActorRole::Human, prompt, None)
+                } else {
+                    let name = value
+                        .get("event")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let outcome = value
+                        .get("outcome")
+                        .and_then(Value::as_str)
+                        .unwrap_or("observed");
+                    let category = value
+                        .get("tool_category")
+                        .and_then(Value::as_str)
+                        .unwrap_or("other");
+                    let mapped = match name {
+                        "pre-tool" | "tool-before" | "pre-invocation" => {
+                            Some((EventKind::ToolStarted, ActorRole::Agent))
+                        }
+                        "post-tool" | "tool-after" | "post-write-code" | "tool-failure" => {
+                            Some((EventKind::ToolFinished, ActorRole::Agent))
+                        }
+                        "turn-end" | "session-end" | "stop" => {
+                            Some((EventKind::SessionEnded, ActorRole::Agent))
+                        }
+                        "user-prompt" | "prompt" => {
+                            Some((EventKind::PromptSubmitted, ActorRole::Human))
+                        }
+                        _ => None,
+                    };
+                    let Some((kind, role)) = mapped else { continue };
+                    let tool = matches!(kind, EventKind::ToolStarted | EventKind::ToolFinished)
+                        .then(|| ToolFeatures {
+                            class: hook_tool_class(category),
+                            started_at: UnixMillis(timestamp),
+                            finished_at: matches!(kind, EventKind::ToolFinished)
+                                .then_some(UnixMillis(timestamp)),
+                            exit_code: (outcome == "error").then_some(1),
+                            error_signature: None,
+                            is_steering: false,
+                            output_low_entropy: false,
+                        });
+                    (kind, role, None, tool)
+                };
+            let id_source = value.get("prompt_id").and_then(Value::as_str).unwrap_or("");
+            let mut hasher = Sha256::new();
+            hasher.update(harness.as_bytes());
+            hasher.update(session.as_bytes());
+            hasher.update(timestamp.to_le_bytes());
+            hasher.update((line_number as u64).to_le_bytes());
+            hasher.update(id_source.as_bytes());
+            let id = format!("hook-{:x}", hasher.finalize());
+            events.push(NormalizedEvent {
+                schema_version: 1,
+                id: EventId(id),
+                occurred_at: UnixMillis(timestamp),
+                kind,
+                role,
+                source,
+                project: project.clone(),
+                session,
+                rel_path: None,
+                prompt,
+                tool,
+                change: None,
+                commit: None,
+            });
+        }
     }
-    let database = Connection::open_with_flags(database_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|error| io::Error::other(format!("open event store: {error}")))?;
-    let mut statement = database
-        .prepare("SELECT payload_json FROM normalized_events ORDER BY occurred_at_ms, event_id")
-        .map_err(|error| io::Error::other(format!("read event store: {error}")))?;
-    let rows = statement
-        .query_map([], |row| row.get::<_, String>(0))
-        .map_err(|error| io::Error::other(format!("query event store: {error}")))?;
-    rows.map(|row| {
-        let payload = row.map_err(|error| io::Error::other(format!("read event row: {error}")))?;
-        serde_json::from_str(&payload)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    Ok(events)
+}
+
+fn hook_source(harness: &str) -> Option<EventSource> {
+    Some(match harness {
+        "claude-code" => EventSource::ClaudeCode,
+        "codex" => EventSource::Codex,
+        "opencode" => EventSource::OpenCode,
+        "gemini" | "gemini-cli" => EventSource::Gemini,
+        "aider" => EventSource::Aider,
+        "copilot" => EventSource::Copilot,
+        "cursor" => EventSource::Cursor,
+        "antigravity" => EventSource::Antigravity,
+        "cline" | "roo" => EventSource::Cline,
+        "windsurf" => EventSource::Windsurf,
+        "acp" => EventSource::Acp,
+        _ => return None,
     })
-    .collect()
+}
+
+fn hook_tool_class(category: &str) -> ToolClass {
+    match category {
+        "test" => ToolClass::Test,
+        "lint" => ToolClass::Lint,
+        "build" => ToolClass::Build,
+        "edit" => ToolClass::FileWrite,
+        "read" => ToolClass::FileRead,
+        "subagent" => ToolClass::Other,
+        _ => ToolClass::Other,
+    }
 }
 
 fn read_latest_timestamp(root: &Path) -> io::Result<i64> {
@@ -624,6 +808,15 @@ fn analyze_agent_reply(
 fn determine_agent_state(
     events: &[&NormalizedEvent<String, String>],
 ) -> (AgentState, VerificationState, u8, u16, Vec<String>) {
+    if !events.iter().any(|event| event.role == ActorRole::Agent) {
+        return (
+            AgentState::AwaitingResponse,
+            VerificationState::Unverified,
+            0,
+            0,
+            vec!["NO_AGENT_RESPONSE_RECORDED".into()],
+        );
+    }
     let tool_errors = u16::try_from(
         events
             .iter()
@@ -850,7 +1043,7 @@ fn label_episode(
     }
 
     let mut sessions = HashMap::<_, SessionDialogue<'_>>::new();
-    for event in events {
+    for (event_index, event) in events.iter().enumerate() {
         let session = sessions
             .entry((event.source, event.session.as_str()))
             .or_default();
@@ -864,8 +1057,7 @@ fn label_episode(
         let (_, _, agent_asked_question, _, _, _) = analyze_agent_reply(since_prompt);
 
         // Now get the refined agent state with verification
-        let (refined_agent_state, verification, files_changed_bucket, refined_tool_errors, reasons) =
-            determine_agent_state(since_prompt);
+        let (refined_agent_state, verification, ..) = determine_agent_state(since_prompt);
 
         let prompt = event.prompt.as_ref();
 
@@ -897,6 +1089,24 @@ fn label_episode(
         // Answers question
         let answers_question = matches!(refined_agent_state, AgentState::Asked);
 
+        let response_events: Vec<_> = events[event_index + 1..]
+            .iter()
+            .take_while(|next| {
+                !(next.kind == EventKind::PromptSubmitted
+                    && next.role == ActorRole::Human
+                    && next.source == event.source
+                    && next.session == event.session)
+            })
+            .filter(|next| next.source == event.source && next.session == event.session)
+            .collect();
+        let (
+            response_state,
+            response_verification,
+            response_files,
+            response_errors,
+            response_reasons,
+        ) = determine_agent_state(&response_events);
+
         let last_agent_end = since_prompt
             .iter()
             .rev()
@@ -924,11 +1134,11 @@ fn label_episode(
             fullcaps,
             answers_question,
             latency_bucket,
-            agent_state: refined_agent_state,
-            verification,
-            files_changed_bucket,
-            tool_errors: refined_tool_errors,
-            reason_codes: reasons,
+            agent_state: response_state,
+            verification: response_verification,
+            files_changed_bucket: response_files,
+            tool_errors: response_errors,
+            reason_codes: response_reasons,
         });
 
         session.previous_prompt = Some(event.id.clone());
@@ -1115,9 +1325,10 @@ mod tests {
     };
     use hackai_schema::{
         ActorRole, AgentState, EventId, EventKind, EventSource, NormalizedEvent, PromptFeatures,
-        ToolFeatures, UnixMillis, UserAct, VerificationState,
+        ToolClass, ToolFeatures, UnixMillis, UserAct, VerificationState,
     };
     use hackai_scorer::{FormulaConfig, OutcomeMode};
+    use std::io;
 
     fn event(kind: EventKind) -> NormalizedEvent<String, String> {
         NormalizedEvent {
@@ -1174,6 +1385,115 @@ mod tests {
         // With a single write and no follow-up tools, agent claims done
         assert_eq!(state, hackai_schema::AgentState::ClaimedDoneUnverified);
         assert_eq!(verification, hackai_schema::VerificationState::Unverified);
+    }
+
+    #[test]
+    fn turns_summarize_the_agent_response_after_the_prompt() {
+        let mut prompt = event(EventKind::PromptSubmitted);
+        prompt.role = ActorRole::Human;
+        prompt.prompt = Some(PromptFeatures {
+            char_len: 80,
+            has_attachment: false,
+            has_code_fence: false,
+            fullcaps: false,
+            is_approval: false,
+            is_hypothesis: false,
+            is_low_effort: false,
+        });
+        let mut write = event(EventKind::ToolFinished);
+        write.role = ActorRole::Agent;
+        write.occurred_at = UnixMillis(2);
+        write.tool = Some(ToolFeatures {
+            class: ToolClass::FileWrite,
+            started_at: UnixMillis(1),
+            finished_at: Some(UnixMillis(2)),
+            exit_code: None,
+            error_signature: None,
+            is_steering: false,
+            output_low_entropy: false,
+        });
+        let mut end = event(EventKind::SessionEnded);
+        end.role = ActorRole::Agent;
+        end.occurred_at = UnixMillis(3);
+        let turns = super::label_episode(&[prompt, write, end], "episode", 4);
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].user_act, UserAct::Specify);
+        assert_eq!(turns[0].agent_state, AgentState::ClaimedDoneUnverified);
+        assert_eq!(turns[0].verification, VerificationState::Unverified);
+    }
+
+    #[test]
+    fn turn_without_agent_events_is_not_labeled_blocked() {
+        let mut prompt = event(EventKind::PromptSubmitted);
+        prompt.role = ActorRole::Human;
+        let turns = super::label_episode(&[prompt], "episode", 4);
+        assert_eq!(turns[0].agent_state, AgentState::AwaitingResponse);
+        assert_eq!(turns[0].reason_codes, ["NO_AGENT_RESPONSE_RECORDED"]);
+    }
+
+    #[test]
+    fn processor_keeps_concurrent_harness_sessions_separate() -> io::Result<()> {
+        let root =
+            std::env::temp_dir().join(format!("hackai-hook-sessions-{}", uuid::Uuid::new_v4()));
+        let directory = crate::state::state_dir(&root);
+        std::fs::create_dir_all(&directory)?;
+        let mut prompts = String::new();
+        let mut hooks = String::new();
+        for (harness, session, start) in [
+            ("copilot", "session-a", 1_000_i64),
+            ("cursor", "session-b", 1_010_i64),
+        ] {
+            prompts.push_str(&format!(
+                "{}\n",
+                serde_json::json!({
+                    "harness": harness,
+                    "event": "user-prompt",
+                    "session_id": session,
+                    "occurred_at_unix_ms": start,
+                    "prompt_features": {
+                        "char_len": 80,
+                        "has_attachment": false,
+                        "has_code_fence": false,
+                        "fullcaps": false,
+                        "is_approval": false,
+                        "is_hypothesis": false,
+                        "is_low_effort": false
+                    },
+                    "signals": {}
+                })
+            ));
+            hooks.push_str(&format!(
+                "{}\n{}\n",
+                serde_json::json!({
+                    "schema_version": 1,
+                    "harness": harness,
+                    "event": "post-tool",
+                    "session_id": session,
+                    "occurred_at_unix_ms": start + 150,
+                    "tool_category": "edit",
+                    "outcome": "observed"
+                }),
+                serde_json::json!({
+                    "schema_version": 1,
+                    "harness": harness,
+                    "event": "turn-end",
+                    "session_id": session,
+                    "occurred_at_unix_ms": start + 250,
+                    "tool_category": "other",
+                    "outcome": "observed"
+                })
+            ));
+        }
+        std::fs::write(directory.join("prompt-events.jsonl"), prompts)?;
+        std::fs::write(directory.join("harness-events.jsonl"), hooks)?;
+
+        let output = super::process(&root)?;
+        assert_eq!(output.episodes.len(), 2);
+        assert_eq!(output.episodes[0].agent_name, "GitHub Copilot");
+        assert_eq!(output.episodes[1].agent_name, "Cursor");
+        assert_eq!(output.dialogue_turns.len(), 2);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]

@@ -74,6 +74,8 @@ pub struct EpisodeSummary {
     pub human_seconds: i64,
     pub agent_seconds: i64,
     pub credited_seconds: i64,
+    pub pre_init_review_status: String,
+    pub pending_review_seconds: i64,
     pub resolved: bool,
     pub attempts: i32,
     pub pesdo_score_permille: Option<i32>,
@@ -104,7 +106,7 @@ pub async fn projects_list(
         "last_worked_desc" => {
             sqlx::query(
                 "SELECT p.id, p.name, \
-             COALESCE(SUM(r.credited_seconds), 0)::BIGINT AS total_seconds, \
+             COALESCE(SUM(LEAST(r.credited_seconds, r.human_seconds)), 0)::BIGINT AS total_seconds, \
              COALESCE(SUM(r.human_seconds), 0)::BIGINT AS human_seconds, \
              COALESCE(SUM(r.agent_seconds), 0)::BIGINT AS agent_seconds, \
              to_char(MAX(r.day), 'YYYY-MM-DD') AS last_active, \
@@ -122,7 +124,7 @@ pub async fn projects_list(
         "last_worked_asc" => {
             sqlx::query(
                 "SELECT p.id, p.name, \
-             COALESCE(SUM(r.credited_seconds), 0)::BIGINT AS total_seconds, \
+             COALESCE(SUM(LEAST(r.credited_seconds, r.human_seconds)), 0)::BIGINT AS total_seconds, \
              COALESCE(SUM(r.human_seconds), 0)::BIGINT AS human_seconds, \
              COALESCE(SUM(r.agent_seconds), 0)::BIGINT AS agent_seconds, \
              to_char(MAX(r.day), 'YYYY-MM-DD') AS last_active, \
@@ -140,7 +142,7 @@ pub async fn projects_list(
         "name_asc" => {
             sqlx::query(
                 "SELECT p.id, p.name, \
-             COALESCE(SUM(r.credited_seconds), 0)::BIGINT AS total_seconds, \
+             COALESCE(SUM(LEAST(r.credited_seconds, r.human_seconds)), 0)::BIGINT AS total_seconds, \
              COALESCE(SUM(r.human_seconds), 0)::BIGINT AS human_seconds, \
              COALESCE(SUM(r.agent_seconds), 0)::BIGINT AS agent_seconds, \
              to_char(MAX(r.day), 'YYYY-MM-DD') AS last_active, \
@@ -158,7 +160,7 @@ pub async fn projects_list(
         "name_desc" => {
             sqlx::query(
                 "SELECT p.id, p.name, \
-             COALESCE(SUM(r.credited_seconds), 0)::BIGINT AS total_seconds, \
+             COALESCE(SUM(LEAST(r.credited_seconds, r.human_seconds)), 0)::BIGINT AS total_seconds, \
              COALESCE(SUM(r.human_seconds), 0)::BIGINT AS human_seconds, \
              COALESCE(SUM(r.agent_seconds), 0)::BIGINT AS agent_seconds, \
              to_char(MAX(r.day), 'YYYY-MM-DD') AS last_active, \
@@ -176,7 +178,7 @@ pub async fn projects_list(
         "time_asc" => {
             sqlx::query(
                 "SELECT p.id, p.name, \
-             COALESCE(SUM(r.credited_seconds), 0)::BIGINT AS total_seconds, \
+             COALESCE(SUM(LEAST(r.credited_seconds, r.human_seconds)), 0)::BIGINT AS total_seconds, \
              COALESCE(SUM(r.human_seconds), 0)::BIGINT AS human_seconds, \
              COALESCE(SUM(r.agent_seconds), 0)::BIGINT AS agent_seconds, \
              to_char(MAX(r.day), 'YYYY-MM-DD') AS last_active, \
@@ -194,7 +196,7 @@ pub async fn projects_list(
         _ => {
             sqlx::query(
                 "SELECT p.id, p.name, \
-             COALESCE(SUM(r.credited_seconds), 0)::BIGINT AS total_seconds, \
+             COALESCE(SUM(LEAST(r.credited_seconds, r.human_seconds)), 0)::BIGINT AS total_seconds, \
              COALESCE(SUM(r.human_seconds), 0)::BIGINT AS human_seconds, \
              COALESCE(SUM(r.agent_seconds), 0)::BIGINT AS agent_seconds, \
              to_char(MAX(r.day), 'YYYY-MM-DD') AS last_active, \
@@ -266,7 +268,7 @@ pub async fn project_detail(
           FROM projects p \
           LEFT JOIN ( \
               SELECT project_id, \
-                  SUM(credited_seconds) AS total_seconds, \
+                  SUM(LEAST(credited_seconds, human_seconds)) AS total_seconds, \
                   SUM(human_seconds) AS human_seconds, \
                   SUM(agent_seconds) AS agent_seconds, \
                   to_char(MAX(day), 'YYYY-MM-DD') AS last_active \
@@ -363,7 +365,7 @@ pub async fn project_detail_by_name(
           FROM projects p \
           LEFT JOIN ( \
               SELECT project_id, \
-                  SUM(credited_seconds) AS total_seconds, \
+                  SUM(LEAST(credited_seconds, human_seconds)) AS total_seconds, \
                   SUM(human_seconds) AS human_seconds, \
                   SUM(agent_seconds) AS agent_seconds, \
                   to_char(MAX(day), 'YYYY-MM-DD') AS last_active \
@@ -453,10 +455,10 @@ pub async fn project_episodes(
 
     let rows = sqlx::query(
         "SELECT id, \
-                 to_char(started_at, 'YYYY-MM-DD HH24:MI') AS started_at, \
-                 to_char(ended_at, 'YYYY-MM-DD HH24:MI') AS ended_at, \
+                 to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS started_at, \
+                 to_char(ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS ended_at, \
                  EXTRACT(EPOCH FROM (ended_at - started_at))::BIGINT AS duration, \
-                human_edit_seconds, agent_edit_seconds, credited_seconds, resolved, attempts, pesdo_score_permille \
+                human_edit_seconds, agent_edit_seconds, credited_seconds, resolved, attempts, pesdo_score_permille, pre_init_review_status, pre_init_candidate_credit_seconds \
           FROM productive_episodes \
           WHERE project_id = $1 AND user_id = $2 \
           ORDER BY started_at DESC \
@@ -478,6 +480,12 @@ pub async fn project_episodes(
             human_seconds: row.try_get("human_edit_seconds").unwrap_or(0),
             agent_seconds: row.try_get("agent_edit_seconds").unwrap_or(0),
             credited_seconds: row.try_get("credited_seconds").unwrap_or(0),
+            pre_init_review_status: row
+                .try_get("pre_init_review_status")
+                .unwrap_or_else(|_| "not_applicable".to_owned()),
+            pending_review_seconds: row
+                .try_get("pre_init_candidate_credit_seconds")
+                .unwrap_or(0),
             resolved: row.try_get("resolved").unwrap_or(false),
             attempts: row.try_get("attempts").unwrap_or(1),
             pesdo_score_permille: row.try_get("pesdo_score_permille").ok(),
@@ -511,10 +519,10 @@ pub async fn project_episodes_by_name(
 
     let rows = sqlx::query(
         "SELECT id, \
-                 to_char(started_at, 'YYYY-MM-DD HH24:MI') AS started_at, \
-                 to_char(ended_at, 'YYYY-MM-DD HH24:MI') AS ended_at, \
+                 to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS started_at, \
+                 to_char(ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS ended_at, \
                  EXTRACT(EPOCH FROM (ended_at - started_at))::BIGINT AS duration, \
-                human_edit_seconds, agent_edit_seconds, credited_seconds, resolved, attempts, pesdo_score_permille \
+                human_edit_seconds, agent_edit_seconds, credited_seconds, resolved, attempts, pesdo_score_permille, pre_init_review_status, pre_init_candidate_credit_seconds \
           FROM productive_episodes \
           WHERE project_id = $1 AND user_id = $2 \
           ORDER BY started_at DESC \
@@ -536,6 +544,12 @@ pub async fn project_episodes_by_name(
             human_seconds: row.try_get("human_edit_seconds").unwrap_or(0),
             agent_seconds: row.try_get("agent_edit_seconds").unwrap_or(0),
             credited_seconds: row.try_get("credited_seconds").unwrap_or(0),
+            pre_init_review_status: row
+                .try_get("pre_init_review_status")
+                .unwrap_or_else(|_| "not_applicable".to_owned()),
+            pending_review_seconds: row
+                .try_get("pre_init_candidate_credit_seconds")
+                .unwrap_or(0),
             resolved: row.try_get("resolved").unwrap_or(false),
             attempts: row.try_get("attempts").unwrap_or(1),
             pesdo_score_permille: row.try_get("pesdo_score_permille").ok(),

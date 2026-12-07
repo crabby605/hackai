@@ -12,6 +12,7 @@
 //! - processor: deterministic dialogue processor
 //! - evidence_export: privacy-safe evidence bundle construction
 
+mod acp;
 mod activity;
 mod api;
 mod classifier;
@@ -231,6 +232,11 @@ enum Command {
     Whoami,
     /// Run the local stdio MCP server for advisory annotations.
     Mcp,
+    /// Proxy an ACP agent process and record privacy-safe local session events.
+    Acp {
+        #[command(subcommand)]
+        command: AcpCommand,
+    },
     /// Install HackAI MCP configuration, supported harness adapters, and policy.
     Install {
         #[arg(default_value = ".")]
@@ -294,6 +300,17 @@ enum ActivityCommand {
 }
 
 #[derive(Subcommand)]
+enum AcpCommand {
+    /// Run an ACP agent through HackAI. Pass the agent command after `--`.
+    Proxy {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
 enum ConfigCommand {
     CheckpointTurnInterval {
         value: u16,
@@ -328,6 +345,20 @@ enum HarnessCommand {
         harness: String,
         #[arg(long)]
         event: String,
+    },
+    /// Enable or disable focus tracking for the current tmux pane.
+    Focus {
+        #[arg(long)]
+        disable: bool,
+    },
+    #[command(hide = true)]
+    FocusEvent {
+        #[arg(long)]
+        repo: PathBuf,
+        #[arg(long)]
+        pane: String,
+        #[arg(long)]
+        direction: String,
     },
     /// Run Aider through the local prompt-classification wrapper.
     Aider {
@@ -530,7 +561,7 @@ fn should_check_for_updates(command: &Command) -> bool {
                 ..
             }
             | Command::Harness {
-                command: HarnessCommand::Hook { .. }
+                command: HarnessCommand::Hook { .. } | HarnessCommand::FocusEvent { .. }
             }
             | Command::CheckpointNudge { .. }
     )
@@ -640,6 +671,9 @@ fn run() -> io::Result<std::process::ExitCode> {
             body,
         } => cmd_api(&repo, method, path, body)?,
         Command::Mcp => cmd_mcp()?,
+        Command::Acp { command } => match command {
+            AcpCommand::Proxy { repo, command } => acp::run_proxy(&repo, &command)?,
+        },
         Command::Harness { command } => match command {
             HarnessCommand::Install { repo } => cmd_install(&repo, false)?,
             HarnessCommand::Hook {
@@ -652,6 +686,12 @@ fn run() -> io::Result<std::process::ExitCode> {
                     return Ok(std::process::ExitCode::from(2));
                 }
             }
+            HarnessCommand::Focus { disable } => harness::configure_tmux_focus(disable)?,
+            HarnessCommand::FocusEvent {
+                repo,
+                pane,
+                direction,
+            } => harness::record_tmux_focus(&repo, &pane, &direction)?,
             HarnessCommand::Aider { repo, args } => harness::run_aider(&repo, &args)?,
         },
         Command::CheckpointNudge { repo } => cmd_checkpoint_nudge(&repo)?,

@@ -183,12 +183,25 @@ pub struct LocalHarnessEvent {
 }
 
 fn valid_harness_event(event: &LocalHarnessEvent) -> bool {
-    event.schema_version == 1
-        && matches!(
+    let valid_source = if event.harness == "tmux" {
+        matches!(event.event.as_str(), "focus-in" | "focus-out")
+            && event.tool_category == "other"
+            && event.outcome == "observed"
+            && event.prompt_id.is_none()
+    } else {
+        matches!(
             event.harness.as_str(),
-            "codex" | "claude-code" | "opencode" | "antigravity" | "aider" | "cursor" | "windsurf"
-        )
-        && matches!(
+            "codex"
+                | "claude-code"
+                | "opencode"
+                | "antigravity"
+                | "aider"
+                | "cursor"
+                | "windsurf"
+                | "copilot"
+                | "cline"
+                | "acp"
+        ) && matches!(
             event.event.as_str(),
             "post-tool"
                 | "tool-failure"
@@ -203,7 +216,16 @@ fn valid_harness_event(event: &LocalHarnessEvent) -> bool {
                 | "prompt"
                 | "post-write-code"
                 | "subagent-stop"
+                | "session-start"
+                | "session-resume"
+                | "turn-start"
+                | "turn-end"
+                | "interrupt"
+                | "pre-tool"
         )
+    };
+    event.schema_version == 1
+        && valid_source
         && safe_metadata(&event.session_id, 128)
         && (0..=253_402_300_799_999).contains(&event.occurred_at_unix_ms)
         && matches!(
@@ -215,6 +237,17 @@ fn valid_harness_event(event: &LocalHarnessEvent) -> bool {
             .prompt_id
             .as_deref()
             .is_none_or(|id| safe_metadata(id, 64))
+}
+
+fn should_store_harness_event(event: &LocalHarnessEvent) -> bool {
+    // Session lifecycle markers are useful evidence even when they do not map
+    // to a specific tool category. Keep them instead of silently acknowledging
+    // and dropping them during sync.
+    let lifecycle_event = matches!(
+        event.event.as_str(),
+        "session-start" | "session-resume" | "session-end" | "turn-end" | "interrupt"
+    );
+    lifecycle_event || event.tool_category != "other" || event.outcome == "error"
 }
 
 fn valid_prompt_event(event: &LocalPromptEvent) -> bool {
@@ -370,6 +403,7 @@ fn valid_transcript_turn(turn: &LocalTranscriptTurn) -> bool {
     ) && matches!(
         turn.agent_state.as_str(),
         "asked"
+            | "awaiting_response"
             | "planned"
             | "explained"
             | "edited_green"
@@ -397,11 +431,17 @@ fn valid_harness(value: &str) -> bool {
             | "Codex"
             | "OpenCode"
             | "Gemini"
+            | "Gemini CLI"
             | "Aider"
             | "Qwen Code"
             | "Kimi Code"
             | "Zed"
             | "GitHub Copilot"
+            | "Cline"
+            | "Cursor"
+            | "Antigravity"
+            | "Windsurf"
+            | "ACP"
             | "Your coding agent"
     )
 }
@@ -954,13 +994,18 @@ async fn sync(
         let episode_id: Option<i64> = sqlx::query_scalar(
             "INSERT INTO productive_episodes \
              (user_id, project_id, session_key, harness, started_at, ended_at, attempts, signatures, files_touched, \
-              human_edit_seconds, agent_edit_seconds, resolved, credited_seconds, evidence_ids, formula_version, batch_id, outcome_factor_permille, pesdo_score_permille, activity_seconds, snapshot_at_ms, session_titles) \
-             VALUES ($1, $2, $3, $4, to_timestamp($5), to_timestamp($6), $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21) \
+              human_edit_seconds, agent_edit_seconds, resolved, credited_seconds, evidence_ids, formula_version, batch_id, outcome_factor_permille, pesdo_score_permille, activity_seconds, snapshot_at_ms, session_titles, pre_init_review_status, pre_init_candidate_credit_seconds) \
+             VALUES ($1, $2, $3, $4, to_timestamp($5), to_timestamp($6), $7, $8, $9, $10, $11, $12, \
+               CASE WHEN to_timestamp($5) < (SELECT tracking_initialized_at FROM projects WHERE id = $2) AND $13 > 0 THEN 0 ELSE $13 END, \
+               $14, $15, $16, $17, $18, $19, $20, $21, \
+               CASE WHEN to_timestamp($5) < (SELECT tracking_initialized_at FROM projects WHERE id = $2) AND $13 > 0 THEN 'pending' ELSE 'not_applicable' END, $13) \
              ON CONFLICT (user_id, project_id, session_key, started_at) DO UPDATE SET \
                harness = EXCLUDED.harness, ended_at = EXCLUDED.ended_at, attempts = EXCLUDED.attempts, signatures = EXCLUDED.signatures, \
                files_touched = EXCLUDED.files_touched, human_edit_seconds = EXCLUDED.human_edit_seconds, \
                agent_edit_seconds = EXCLUDED.agent_edit_seconds, resolved = EXCLUDED.resolved, \
-               credited_seconds = EXCLUDED.credited_seconds, evidence_ids = EXCLUDED.evidence_ids, \
+               credited_seconds = CASE WHEN productive_episodes.pre_init_review_status = 'approved' THEN LEAST(EXCLUDED.pre_init_candidate_credit_seconds, EXCLUDED.human_edit_seconds) WHEN productive_episodes.pre_init_review_status IN ('pending', 'rejected') THEN 0 ELSE EXCLUDED.credited_seconds END, \
+               pre_init_review_status = CASE WHEN productive_episodes.pre_init_review_status IN ('approved', 'rejected') THEN productive_episodes.pre_init_review_status ELSE EXCLUDED.pre_init_review_status END, \
+               pre_init_candidate_credit_seconds = EXCLUDED.pre_init_candidate_credit_seconds, evidence_ids = EXCLUDED.evidence_ids, \
                formula_version = EXCLUDED.formula_version, outcome_factor_permille = EXCLUDED.outcome_factor_permille, \
                pesdo_score_permille = EXCLUDED.pesdo_score_permille, activity_seconds = COALESCE(EXCLUDED.activity_seconds, productive_episodes.activity_seconds), \
                snapshot_at_ms = EXCLUDED.snapshot_at_ms, batch_id = EXCLUDED.batch_id, session_titles = EXCLUDED.session_titles \
@@ -982,7 +1027,7 @@ async fn sync(
         .bind(i64::try_from(episode.human_edit_seconds).ok().unwrap_or(0))
         .bind(i64::try_from(episode.agent_edit_seconds).ok().unwrap_or(0))
         .bind(episode.resolved)
-        .bind(i64::try_from(episode.credited_seconds).ok().unwrap_or(0))
+        .bind(i64::try_from(episode.credited_seconds.min(episode.human_edit_seconds)).ok().unwrap_or(0))
         .bind(serde_json::json!(evidence))
         .bind(i32::from(episode.formula_version))
         .bind(req.batch_id.as_deref())
@@ -1001,6 +1046,34 @@ async fn sync(
         let Some(episode_id) = episode_id else {
             continue;
         };
+
+        let pre_init_pending: bool = sqlx::query_scalar(
+            "SELECT pre_init_review_status = 'pending' FROM productive_episodes WHERE id = $1",
+        )
+        .bind(episode_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| sync_db_error(&error))?;
+        if pre_init_pending {
+            let cluster_id: i64 = sqlx::query_scalar(
+                "INSERT INTO review_clusters (cluster_key) VALUES ($1) ON CONFLICT (cluster_key) DO UPDATE SET updated_at = now() RETURNING id",
+            )
+            .bind(format!("pre-init:{user_id}:{project_id}"))
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|error| sync_db_error(&error))?;
+            sqlx::query(
+                "INSERT INTO review_cases (cluster_id, subject_user_id, dedupe_key, priority, summary) \
+                 VALUES ($1, $2, $3, 100, 'Pre-initialization session time awaits admin approval') \
+                 ON CONFLICT (dedupe_key) DO UPDATE SET updated_at = now()",
+            )
+            .bind(cluster_id)
+            .bind(user_id)
+            .bind(format!("pre-init-episode:{episode_id}"))
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| sync_db_error(&error))?;
+        }
 
         // Replace this episode's derived trace as a unit. The parent upsert
         // makes retries idempotent; deleting dependent rows prevents stale
@@ -1044,7 +1117,7 @@ async fn sync(
 
     let mut harness_events_synced = 0;
     for event in &req.harness_events {
-        if event.tool_category == "other" && event.outcome == "observed" {
+        if !should_store_harness_event(event) {
             continue;
         }
         let result = sqlx::query("INSERT INTO harness_events (user_id, project_id, harness, session_id, event, occurred_at, tool_category, outcome, prompt_id) VALUES ($1, $2, $3, $4, $5, to_timestamp($6::double precision / 1000), $7, $8, $9) ON CONFLICT DO NOTHING")
@@ -1451,6 +1524,92 @@ mod tests {
         assert_eq!(hashes, ["a".repeat(64), "b".repeat(64), "c".repeat(64)]);
         assert!(!hashes.is_empty());
         assert!(merge_hardware_review_hashes(Vec::new(), Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn sync_accepts_new_copilot_and_cline_hook_events() {
+        let event = |harness: &str, name: &str| LocalHarnessEvent {
+            schema_version: 1,
+            harness: harness.to_owned(),
+            event: name.to_owned(),
+            session_id: "session-1".to_owned(),
+            occurred_at_unix_ms: 1_800_000_000_000,
+            tool_category: "other".to_owned(),
+            outcome: "observed".to_owned(),
+            prompt_id: None,
+        };
+
+        for (harness, name) in [
+            ("copilot", "session-start"),
+            ("copilot", "user-prompt"),
+            ("copilot", "post-tool"),
+            ("copilot", "turn-end"),
+            ("copilot", "session-end"),
+            ("cline", "session-start"),
+            ("cline", "session-resume"),
+            ("cline", "interrupt"),
+            ("cline", "user-prompt"),
+            ("cline", "pre-tool"),
+            ("cline", "post-tool"),
+            ("acp", "session-start"),
+            ("acp", "user-prompt"),
+            ("acp", "turn-start"),
+            ("acp", "pre-tool"),
+            ("acp", "post-tool"),
+            ("acp", "turn-end"),
+        ] {
+            assert!(
+                valid_harness_event(&event(harness, name)),
+                "expected {harness} {name} event to pass sync validation"
+            );
+        }
+
+        assert!(!valid_harness_event(&event("copilot", "unknown-event")));
+        assert!(!valid_harness_event(&event(
+            "unknown-harness",
+            "user-prompt"
+        )));
+    }
+
+    #[test]
+    fn sync_keeps_lifecycle_markers_and_discards_empty_tool_observations() {
+        let event = |name: &str, tool_category: &str, outcome: &str| LocalHarnessEvent {
+            schema_version: 1,
+            harness: "copilot".to_owned(),
+            event: name.to_owned(),
+            session_id: "session-1".to_owned(),
+            occurred_at_unix_ms: 1_800_000_000_000,
+            tool_category: tool_category.to_owned(),
+            outcome: outcome.to_owned(),
+            prompt_id: None,
+        };
+
+        for lifecycle in [
+            "session-start",
+            "session-resume",
+            "session-end",
+            "turn-end",
+            "interrupt",
+        ] {
+            assert!(should_store_harness_event(&event(
+                lifecycle, "other", "observed"
+            )));
+        }
+        assert!(!should_store_harness_event(&event(
+            "post-tool",
+            "other",
+            "observed"
+        )));
+        assert!(should_store_harness_event(&event(
+            "post-tool",
+            "other",
+            "error"
+        )));
+        assert!(should_store_harness_event(&event(
+            "post-tool",
+            "edit",
+            "observed"
+        )));
     }
 
     #[test]

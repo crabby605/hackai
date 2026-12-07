@@ -18,7 +18,7 @@ import {
   SidebarMenuItem,
   SidebarSeparator,
 } from "@/components/ui/sidebar";
-import { LayoutDashboard, BarChart3, CircleDot, FileCheck2, FolderGit2, LogOut, Settings, ShieldCheck } from "lucide-react";
+import { Activity, LayoutDashboard, BarChart3, CircleDot, FolderGit2, LogOut, Settings, ShieldCheck } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 interface Viewer { display_name: string | null; username: string; email: string | null; country_code: string | null; avatar_url: string | null; is_admin: boolean }
@@ -30,8 +30,7 @@ function flag(country: string | null | undefined) {
 const nav: Array<[string, string, LucideIcon]> = [
   ["Overview", "/dashboard", LayoutDashboard],
   ["Projects", "/projects", FolderGit2],
-  ["Struggles", "/struggles", CircleDot],
-  ["Evidence", "/evidence", FileCheck2],
+  ["Sessions", "/struggles", CircleDot],
   ["Leaderboard", "/leaderboard", BarChart3],
 ]
 
@@ -62,27 +61,16 @@ export default async function RootLayout({ children }: { children: React.ReactNo
     <html lang="en" className={cn("dark font-sans")}>
       <body>
         <WorkspaceShell hasSession={Boolean(cookie && viewer)} sidebar={
-          <Sidebar collapsible="icon">
+          <Sidebar className="workspace-sidebar" collapsible="icon">
             <SidebarHeader>
-            {name ? (
               <SidebarMenu>
                 <SidebarMenuItem>
-              <SidebarMenuButton render={<a href="/settings" />} size="lg" tooltip="Settings">
-                <Avatar className="profile-avatar" aria-hidden="true"><AvatarFallback>{name.slice(0, 2).toUpperCase()}</AvatarFallback>{viewer?.avatar_url && <AvatarImage src={viewer.avatar_url} alt="" referrerPolicy="no-referrer" />}</Avatar>
-                <span>{name} {flag(viewer?.country_code)}</span>
-              </SidebarMenuButton>
+                  <SidebarMenuButton render={<a href="/dashboard" />} size="lg" tooltip="HackAI workspace">
+                    <span className="workspace-brand-mark"><Activity aria-hidden="true" /></span>
+                    <span className="workspace-brand-copy"><b>HackAI</b><small>BUILD ACTIVITY</small></span>
+                  </SidebarMenuButton>
                 </SidebarMenuItem>
               </SidebarMenu>
-            ) : (
-              <SidebarMenu>
-                <SidebarMenuItem>
-              <SidebarMenuButton render={<a href="/login" />} size="lg" tooltip={cookie ? "Reset sign-in" : "Sign in"}>
-                <Avatar className="profile-avatar profile-avatar-quiet" aria-hidden="true"><AvatarFallback>H</AvatarFallback></Avatar>
-                <span>{cookie ? "Reset sign-in" : "Sign in"}</span>
-              </SidebarMenuButton>
-                </SidebarMenuItem>
-              </SidebarMenu>
-            )}
             </SidebarHeader>
             <SidebarSeparator />
             <SidebarContent>
@@ -91,6 +79,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
                 <SidebarGroupContent>
                   <SidebarMenu>
                     {nav.map(([label, href, Icon]) => <SidebarMenuItem key={href}><WorkspaceNavLink href={href} label={label}><Icon /><span>{label}</span></WorkspaceNavLink></SidebarMenuItem>)}
+                    {viewer?.is_admin && <SidebarMenuItem><WorkspaceNavLink href="/admin" label="Admin"><ShieldCheck /><span>Admin</span></WorkspaceNavLink></SidebarMenuItem>}
                   </SidebarMenu>
                 </SidebarGroupContent>
               </SidebarGroup>
@@ -101,8 +90,11 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             </SidebarContent>
             <SidebarFooter>
               <SidebarMenu>
-                {viewer?.is_admin && <SidebarMenuItem><WorkspaceNavLink href="/admin" label="Admin"><ShieldCheck /><span>Admin</span></WorkspaceNavLink></SidebarMenuItem>}
                 <SidebarMenuItem>{name ? <form action="/logout" method="post"><SidebarMenuButton type="submit" tooltip="Sign out"><LogOut /><span>Sign out</span></SidebarMenuButton></form> : <SidebarMenuButton render={<a href="/login" />} tooltip={cookie ? "Reset sign-in" : "Sign in"}><LogOut /><span>{cookie ? "Reset sign-in" : "Sign in"}</span></SidebarMenuButton>}</SidebarMenuItem>
+                {viewer && <SidebarMenuItem><SidebarMenuButton render={<a href={`/profile/${encodeURIComponent(viewer.username)}`} />} size="lg" tooltip={name ?? viewer.username}>
+                  <Avatar className="profile-avatar" aria-hidden="true"><AvatarFallback>{(name ?? viewer.username).slice(0, 2).toUpperCase()}</AvatarFallback>{viewer.avatar_url && <AvatarImage src={viewer.avatar_url} alt="" referrerPolicy="no-referrer" />}</Avatar>
+                  <span>{name} {flag(viewer.country_code)}</span>
+                </SidebarMenuButton></SidebarMenuItem>}
               </SidebarMenu>
             </SidebarFooter>
           </Sidebar>

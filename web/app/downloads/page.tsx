@@ -1,6 +1,7 @@
 import { getJson } from "@/app/lib/api"
 import { DownloadSetup, type ReleaseInfo } from "./download-setup"
 import Link from "next/link"
+import { redirect } from "next/navigation"
 
 const repo = "https://github.com/crabby605/hackai"
 const latest = `${repo}/releases/latest`
@@ -38,11 +39,18 @@ async function latestRelease(): Promise<ReleaseInfo> {
   }
 }
 
-export default async function DownloadsPage() {
+export default async function DownloadsPage({ searchParams }: {
+  searchParams: Promise<{ setup?: string }>
+}) {
+  const { setup } = await searchParams
   const [release, user] = await Promise.all([
     latestRelease(),
-    getJson<{ username: string }>("/api/v1/me"),
+    getJson<{ username: string; needs_username: boolean }>("/api/v1/me"),
   ])
+
+  if (user?.needs_username) redirect("/onboarding")
+  const firstSync = setup === "1" && !!user
+  const snapshot = firstSync ? await getJson<{ last_sync_at?: string | null }>("/api/v1/dashboard/snapshot") : null
 
   return <main className="downloads-page">
     <header className="marketing-nav">
@@ -50,12 +58,13 @@ export default async function DownloadsPage() {
       <nav aria-label="Marketing navigation">
         <Link href="/">Home</Link>
         <Link href="/downloads" aria-current="page">Downloads</Link>
+        <Link href="/compatibility">Compatibility</Link>
         <Link href={user ? "/dashboard" : "/login?and=%2Fdownloads"} className="marketing-signin">{user ? "Dashboard" : "Sign in"}</Link>
       </nav>
     </header>
     <section className="downloads-hero">
       <h1>Set up HackAI</h1>
     </section>
-    <DownloadSetup release={release} signedIn={Boolean(user)} />
+    <DownloadSetup release={release} signedIn={Boolean(user)} firstSync={firstSync} initiallySynced={Boolean(snapshot?.last_sync_at)} />
   </main>
 }

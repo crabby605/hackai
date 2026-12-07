@@ -84,6 +84,7 @@ struct PublicStats {
     username: String,
     credited_seconds: i64,
     sessions: i64,
+    primary_harness: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -98,7 +99,14 @@ async fn public_stats(
 ) -> Result<Json<PublicStats>, StatusCode> {
     let row = sqlx::query(
         "SELECT u.username, COUNT(e.id)::BIGINT AS sessions,
-                COALESCE(SUM(e.credited_seconds), 0)::BIGINT AS credited_seconds
+                COALESCE(SUM(LEAST(e.credited_seconds, e.human_edit_seconds)), 0)::BIGINT AS credited_seconds
+                , (SELECT lower(trim(he.harness)) FROM productive_episodes he
+                   JOIN projects hp ON hp.id = he.project_id
+                   WHERE he.user_id = u.id AND COALESCE(hp.stats_shared, u.profile_public)
+                     AND hp.deleted_at IS NULL AND ($2::BIGINT IS NULL OR hp.id = $2)
+                     AND NULLIF(trim(he.harness), '') IS NOT NULL
+                   GROUP BY lower(trim(he.harness))
+                   ORDER BY SUM(LEAST(he.credited_seconds, he.human_edit_seconds)) DESC, lower(trim(he.harness)) ASC LIMIT 1) AS primary_harness
          FROM users u
          LEFT JOIN projects p ON p.owner_id = u.id AND COALESCE(p.stats_shared, u.profile_public) AND p.deleted_at IS NULL
               AND ($2::BIGINT IS NULL OR p.id = $2)
@@ -119,6 +127,7 @@ async fn public_stats(
         sessions: row
             .try_get("sessions")
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        primary_harness: row.try_get("primary_harness").ok(),
     }))
 }
 
@@ -142,7 +151,7 @@ pub async fn leaderboard(
     let rows = sqlx::query(
         "WITH ep AS (
              SELECT user_id,
-                    COALESCE(SUM(human_edit_seconds), 0)::BIGINT AS human_seconds
+                    COALESCE(SUM(CASE WHEN pre_init_review_status IN ('not_applicable', 'approved') THEN human_edit_seconds ELSE 0 END), 0)::BIGINT AS human_seconds
              FROM productive_episodes GROUP BY user_id
          ),
          pc AS (

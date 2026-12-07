@@ -2,12 +2,15 @@ import { TurnReview, type ReviewTurn } from "./turn-review"
 import { ActivityTimePie, type ActivitySeconds } from "@/components/activity-time-pie"
 import { getJsonResult, isDemoModeEnabled } from "@/app/lib/api"
 import { Badge } from "@/components/ui/badge"
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { TechnologyMark } from "@/components/technology-mark"
 import Link from "next/link"
+import { getDemoSession } from "@/app/lib/demo-sessions"
+import { LocalizedDateTime } from "@/components/localized-date-time"
 
 type SessionImprovement = {
   activity_seconds?: ActivitySeconds | null
   agent_name: string
+  primary_language?: string | null
   project_name?: string | null
   session_titles?: string[]
   started_at?: string
@@ -17,6 +20,8 @@ type SessionImprovement = {
   human_seconds: number
   agent_seconds: number
   credited_seconds: number
+  pre_init_review_status?: "not_applicable" | "pending" | "approved" | "rejected"
+  pending_review_seconds?: number
   resolved: boolean
   turns: ReviewTurn[]
 }
@@ -31,23 +36,37 @@ export default async function SessionImprovementPage({ params }: { params: Promi
   const { id } = await params
   const result = await getJsonResult<SessionImprovement>(`/api/v1/episodes/${encodeURIComponent(id)}/improvement`)
   let session = result.ok ? result.data : null
-  if (!session && (await isDemoModeEnabled()) && id === "preview-1") {
+  const demo = getDemoSession(id)
+  if (!session && (await isDemoModeEnabled()) && demo) {
+    const endMs = new Date(demo.endedAt).getTime()
+    const startMs = new Date(demo.startedAt).getTime()
     session = {
-      agent_name: "Codex",
-      pesdo_score_permille: 824,
-      pesdo_delta: 53,
-      human_seconds: 1260,
-      agent_seconds: 720,
-      credited_seconds: 1980,
-      resolved: true,
-      activity_seconds: { writing: 360, reading: 480, waiting: 600 },
-      turns: [{
-        turn: 1,
-        user_summary: "You described the failure and gave a success criterion.",
-        agent_summary: "The agent ran a check after the change.",
-        impact: "The check passed.",
-        next_step: "Add the original failure to your regression cases.",
-      }],
+      project_name: demo.project,
+      session_titles: [demo.title],
+      started_at: new Date(startMs).toISOString(),
+      ended_at: new Date(endMs).toISOString(),
+      agent_name: demo.harness,
+      primary_language: demo.language,
+      pesdo_score_permille: demo.score,
+      pesdo_delta: demo.delta,
+      human_seconds: demo.humanSeconds,
+      agent_seconds: demo.agentSeconds,
+      credited_seconds: demo.creditedSeconds,
+      pre_init_review_status: "not_applicable",
+      pending_review_seconds: 0,
+      resolved: demo.resolved,
+      activity_seconds: { writing: Math.round(demo.humanSeconds * 0.35), reading: Math.round(demo.humanSeconds * 0.4), waiting: Math.round(demo.agentSeconds * 0.2) },
+      turns: [
+        { turn: 1, user_summary: "You described the task and gave a success criterion.", agent_summary: "The agent inspected the relevant code.", impact: "The work started with a clear target.", next_step: "Keep the verification criterion visible." },
+        ...Array.from({ length: 32 }, (_, index) => ({
+          turn: index + 12,
+          user_summary: "You gave a specific direction for the next change.",
+          agent_summary: index % 8 === 7 ? "The agent applied the change and checked the result." : "The agent continued the requested implementation.",
+          impact: index % 8 === 7 ? "A verification point was reached." : "The session moved forward with the same direction.",
+          next_step: index % 8 === 7 ? "Check the new behavior before proceeding." : "Continue with the same concrete goal.",
+        })),
+        { turn: 44, user_summary: "You confirmed the final behavior against the original criterion.", agent_summary: "The final check passed.", impact: "The session reached a verified result.", next_step: "Record what changed and move on." },
+      ],
     }
   }
   if (!session) {
@@ -68,36 +87,31 @@ export default async function SessionImprovementPage({ params }: { params: Promi
 
   return <section className="data-page w-full min-w-0 space-y-6">
     <Link className="text-sm underline" href="/struggles">All sessions</Link>
-    <header className="flex min-w-0 flex-wrap items-start justify-between gap-3">
-      <div className="min-w-0">
-        {session.project_name && <p className="eyebrow">{session.project_name}</p>}
-        <h1 className="break-words text-3xl font-semibold">{session.session_titles?.join(" · ") || "Session overview"}</h1>
-        <p className="mt-2 text-sm text-muted-foreground">{session.agent_name} · {session.turns.length} recorded turns</p>
-        {start && end && Number.isFinite(elapsed) && <p className="mt-1 text-sm text-muted-foreground">
-          {start.toLocaleString()} to {end.toLocaleString()} · {duration(elapsed ?? undefined)} elapsed
-        </p>}
+    <section className="session-review-hero" aria-label="Session overview">
+      <header className="session-review-heading">
+        <div className="min-w-0">
+          <p className="usage-eyebrow">{session.project_name || "SESSION"}</p>
+          <h1 className="break-words">{session.session_titles?.join(" · ") || "Session overview"}</h1>
+          <div className="session-review-meta">
+            <span><TechnologyMark kind="harness" value={session.agent_name} className="size-4"/>{session.agent_name}</span>
+            {session.primary_language && <span><TechnologyMark kind="language" value={session.primary_language} className="size-4"/>{session.primary_language}</span>}
+            <span>{session.turns.length} turns</span>
+          </div>
+          {start && end && Number.isFinite(elapsed) && <p className="session-review-date"><LocalizedDateTime value={start.toISOString()} /> to <LocalizedDateTime value={end.toISOString()} /> · {duration(elapsed ?? undefined)} elapsed</p>}
+        </div>
+        {session.pre_init_review_status === "pending" ? <Badge variant="outline" className="pending-review-badge">Needs authenticity review</Badge> : session.resolved != null && <Badge variant="outline">{session.resolved ? "Resolved" : "Needs review"}</Badge>}
+      </header>
+      <div className="session-review-summary">
+          <div className={`session-review-credit${session.pre_init_review_status === "pending" ? " pending-review-panel" : ""}`}><span>{session.pre_init_review_status === "pending" ? "Human time awaiting review" : "Human time credited"}</span><strong>{duration(session.pre_init_review_status === "pending" ? Math.min(session.pending_review_seconds ?? 0, session.human_seconds) : session.credited_seconds)}</strong>
+          {recordedSeconds > 0 && <><div className="session-review-bar" aria-hidden="true"><i style={{ width: `${humanPercent}%` }} /><i style={{ width: `${100 - humanPercent}%` }} /></div><small>Human activity {Math.round(humanPercent)}% · Agent runtime estimate {100 - Math.round(humanPercent)}% (not credited)</small></>}
+        </div>
+        <div className="session-review-metrics">
+          <div><span>Hacker Score</span><strong>{session.pesdo_score_permille == null ? "—" : `${session.pesdo_score_permille / 10}%`}</strong><small>{session.pesdo_score_permille == null ? "Not scored" : delta}</small></div>
+          <div><span>Human activity</span><strong>{duration(session.human_seconds)}</strong><small>Observed human time</small></div>
+          <div><span>Agent runtime</span><strong>{duration(session.agent_seconds)}</strong><small>Estimate · not credited</small></div>
+        </div>
       </div>
-      {session.resolved != null && <Badge variant="outline">{session.resolved ? "Resolved" : "Needs review"}</Badge>}
-    </header>
-    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-      <Card><CardHeader><CardTitle>Hacker Score</CardTitle></CardHeader><CardContent><strong>{session.pesdo_score_permille == null ? "—" : `${session.pesdo_score_permille / 10}%`}</strong>{session.pesdo_score_permille != null && <p className="item-meta">{delta}</p>}</CardContent></Card>
-      <Card><CardHeader><CardTitle>Credited time</CardTitle></CardHeader><CardContent>{duration(session.credited_seconds)}</CardContent></Card>
-      <Card><CardHeader><CardTitle>Human activity</CardTitle></CardHeader><CardContent>{duration(session.human_seconds)}</CardContent></Card>
-      <Card><CardHeader><CardTitle>Estimated agent runtime</CardTitle></CardHeader><CardContent>{duration(session.agent_seconds)}</CardContent></Card>
-    </div>
-    {recordedSeconds > 0 && <Card>
-      <CardHeader><CardTitle>Recorded activity</CardTitle></CardHeader>
-      <CardContent className="space-y-2">
-        <div className="flex h-3 overflow-hidden rounded-full bg-muted" aria-hidden="true">
-          <span className="bg-emerald-500" style={{ width: `${humanPercent}%` }} />
-          <span className="bg-violet-500" style={{ width: `${100 - humanPercent}%` }} />
-        </div>
-        <div className="flex flex-wrap justify-between gap-2 text-sm">
-          <span>Human activity · {Math.round(humanPercent)}%</span>
-          <span>Estimated agent runtime · {100 - Math.round(humanPercent)}%</span>
-        </div>
-      </CardContent>
-    </Card>}
+    </section>
     {Object.values(session.activity_seconds ?? {}).some(seconds => seconds > 0) && <ActivityTimePie totals={session.activity_seconds} />}
     <TurnReview turns={session.turns} />
   </section>

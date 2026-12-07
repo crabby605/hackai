@@ -276,7 +276,9 @@ pub fn cmd_collect(repo: &Path) -> io::Result<()> {
 
     // Git observation runs after transcript ingestion so agent commits already
     // recorded from the transcript can be correlated with observed commits.
-    if let Err(error) = collect_git_evidence(&root, None) {
+    if root.join(".git").exists()
+        && let Err(error) = collect_git_evidence(&root, None)
+    {
         eprintln!("Could not collect local git evidence: {error}");
     }
     println!(

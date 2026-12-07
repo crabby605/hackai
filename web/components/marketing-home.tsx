@@ -1,15 +1,19 @@
-import { ArrowRight, ArrowUpRight, Braces, ChartNoAxesCombined, CodeXml, Command, Fingerprint, GitBranch, Sparkles, Terminal } from "lucide-react"
+import { ArrowRight, ArrowUpRight, ChartNoAxesCombined, Fingerprint, GitBranch } from "lucide-react"
 import { buttonVariants } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
+import { TechnologyMark } from "@/components/technology-mark"
 
 const harnesses = [
-  { name: "Claude Code", icon: Sparkles, detail: "Hooks + local session history" },
-  { name: "Codex", icon: Command, detail: "Hooks + local session history" },
-  { name: "Gemini CLI", icon: Braces, detail: "MCP + local history import" },
-  { name: "OpenCode", icon: CodeXml, detail: "Plugin hooks + local session database" },
-  { name: "Aider", icon: Terminal, detail: "CLI wrapper + conversation import" },
-  { name: "Cursor", icon: Command, detail: "Prompt, tool, subagent, and session hooks" },
-  { name: "Windsurf", icon: Sparkles, detail: "Prompt and code edit hooks" },
+  { name: "Claude Code", detail: "Hooks + local session history", accent: "#D97757" },
+  { name: "Codex", detail: "Hooks + local session history", accent: "#10A37F" },
+  { name: "GitHub Copilot CLI", detail: "Prompt, tool, and session hooks", accent: "#8B5CF6" },
+  { name: "Cline", detail: "Workspace hooks on macOS and Linux", accent: "#7C5CFC" },
+  { name: "Roo Code", detail: "MCP tools for annotations and stats", accent: "#E5484D" },
+  { name: "Gemini CLI", detail: "MCP + local history import", accent: "#8E75FF" },
+  { name: "OpenCode", detail: "Plugin hooks + local session database", accent: "#55A6A0" },
+  { name: "Aider", detail: "CLI wrapper + conversation import", accent: "#E8A23A" },
+  { name: "Cursor", detail: "Prompt, tool, subagent, and session hooks", accent: "#7C9BFF" },
+  { name: "Windsurf", detail: "Prompt and code edit hooks", accent: "#21A6C7" },
 ]
 
 const features = [
@@ -51,7 +55,7 @@ export function MarketingHome() {
           <span>Workspace preview · Example data</span>
         </div>
         <div className="grid sm:grid-cols-[150px_minmax(0,1fr)]">
-          <div aria-hidden="true" className="hidden border-r border-white/10 p-5 text-xs text-neutral-500 sm:block"><b className="mb-8 block text-base text-neutral-200">HackAI</b><span className="mb-4 block rounded bg-white/5 px-3 py-2 text-neutral-200">Overview</span><span className="mb-5 block px-3">Projects</span><span className="block px-3">Struggles</span></div>
+          <div aria-hidden="true" className="hidden border-r border-white/10 p-5 text-xs text-neutral-500 sm:block"><b className="mb-8 block text-base text-neutral-200">HackAI</b><span className="mb-4 block rounded bg-white/5 px-3 py-2 text-neutral-200">Overview</span><span className="mb-5 block px-3">Projects</span><span className="block px-3">Sessions</span></div>
           <div className="min-w-0 p-5 sm:p-8">
             <p className="text-xs text-neutral-500">Your workspace, at a glance</p>
             <h2 className="mt-2 text-xl font-medium sm:text-2xl">The work behind the build.</h2>
@@ -70,7 +74,7 @@ export function MarketingHome() {
       <section id="harnesses" aria-labelledby="harness-heading" className="scroll-mt-8 border-y border-white/10 py-14 sm:py-20">
         <div className="max-w-2xl"><p className="mb-4 text-xs tracking-widest text-neutral-500 uppercase">Fits your workflow</p><h2 id="harness-heading" className="text-3xl font-semibold tracking-tight sm:text-4xl">Works with your harness.</h2><p className="mt-5 text-base leading-8 text-neutral-400">Track, import, and connect supported coding agents locally. The signals available depend on each harness.</p></div>
         <ul className="mt-9 grid list-none grid-cols-1 gap-3 p-0 min-[400px]:grid-cols-2 lg:grid-cols-5">
-          {harnesses.map(({ name, icon: Icon, detail }) => <li key={name}><a href="/downloads#setup" aria-label={`${name}: view CLI setup`} className="group flex h-full flex-col gap-5 rounded-lg border border-white/10 bg-[#111] p-5 transition-colors hover:border-white/30 hover:bg-[#171717] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white"><div className="flex items-center justify-between"><Icon className="size-6 text-neutral-300" aria-hidden="true" /><ArrowUpRight className="size-4 text-neutral-600 group-hover:text-neutral-300" aria-hidden="true" /></div><div><h3 className="text-sm font-medium">{name}</h3><p className="mt-2 text-xs leading-5 text-neutral-500">{detail}</p></div></a></li>)}
+          {harnesses.map(({ name, detail, accent }) => <li key={name}><a href="/downloads#setup" aria-label={`${name}: view CLI setup`} style={{ "--harness-accent": accent } as React.CSSProperties} className="harness-card group flex h-full flex-col gap-5 rounded-lg border border-white/10 bg-[#111] p-5 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white"><div className="flex items-center justify-between"><span className="harness-logo"><TechnologyMark kind="harness" value={name} className="size-6"/></span><ArrowUpRight className="size-4 text-neutral-600 transition-colors group-hover:text-neutral-300" aria-hidden="true" /></div><div><h3 className="text-sm font-medium">{name}</h3><p className="mt-2 text-xs leading-5 text-neutral-500">{detail}</p></div></a></li>)}
         </ul>
         <p className="mt-5 max-w-2xl text-xs leading-6 text-neutral-500">Tracking starts with <code>hackai track --dashboard</code>. Aider runs through the HackAI CLI wrapper; imported Aider history does not include precise per-turn timing.</p>
       </section>

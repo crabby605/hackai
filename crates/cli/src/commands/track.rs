@@ -183,7 +183,7 @@ pub fn cmd_status(repo: &Path) -> io::Result<()> {
         } else if !upload_enabled {
             "tracked (local-only)"
         } else if api::resolve_credentials(&r).is_err() {
-            "tracked (dashboard upload enabled, run `hackai login`)"
+            "tracked (dashboard upload enabled, check API key configuration)"
         } else {
             "tracked (dashboard upload enabled)"
         }

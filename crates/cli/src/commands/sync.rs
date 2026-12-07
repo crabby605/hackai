@@ -12,6 +12,12 @@ pub fn cmd_sync(
     install_background: bool,
 ) -> io::Result<()> {
     let r = state::root(repo)?;
+    if !state::is_tracked(&r) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "this directory is not tracked; run `hackai track` to choose whether to sync it",
+        ));
+    }
     if install_background {
         return install_background_worker(&r);
     }

@@ -1,0 +1,14 @@
+{
+  "hooks": {
+    "post_write_code": [
+      {
+        "command": "hackai harness hook --repo . --harness windsurf --event post-write-code"
+      }
+    ],
+    "pre_user_prompt": [
+      {
+        "command": "hackai harness hook --repo . --harness windsurf --event user-prompt"
+      }
+    ]
+  }
+}

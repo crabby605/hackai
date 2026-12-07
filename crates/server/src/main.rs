@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
 // Keep Cargo's dependency graph aware of the newest embedded SQLx migration.
-const _: &str = include_str!("../migrations/0050_stats_card_referrals.sql");
+const _: &str = include_str!("../migrations/0052_human_only_credit.sql");
+const _: &str = include_str!("../migrations/0053_credit_cannot_exceed_human_time.sql");
+const _: &str = include_str!("../migrations/0054_pre_initialization_review.sql");
 
 mod admin;
 mod annotations;
@@ -9,10 +11,12 @@ mod auth;
 mod cli;
 mod coach;
 mod evidence;
+mod exports;
 mod ingest;
 mod modules;
 mod openapi;
 mod policy;
+mod rate_limit;
 mod risk;
 mod rollups;
 mod sse;
@@ -100,6 +104,7 @@ async fn main() -> Result<(), BoxError> {
         .merge(sync::routes())
         .merge(ingest::routes())
         .merge(evidence::routes())
+        .merge(exports::routes())
         .merge(policy::routes())
         .merge(admin::routes())
         .merge(coach::routes())
@@ -113,7 +118,11 @@ async fn main() -> Result<(), BoxError> {
         .merge(modules::episodes::routes())
         .merge(modules::struggles::routes())
         .merge(openapi::routes())
-        .layer(cors)
+        .layer(axum::middleware::from_fn_with_state(
+            rate_limit::RateLimiter::default(),
+            rate_limit::enforce,
+        ))
+        .layer(cors.expose_headers([header::RETRY_AFTER]))
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
             Duration::from_secs(10),
@@ -125,6 +134,10 @@ async fn main() -> Result<(), BoxError> {
     let bind_address =
         std::env::var("HACKAI_BIND_ADDRESS").unwrap_or_else(|_| "0.0.0.0:3000".into());
     let listener = tokio::net::TcpListener::bind(bind_address).await?;
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }

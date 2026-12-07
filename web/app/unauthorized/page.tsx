@@ -1,6 +1,9 @@
 import { buttonVariants } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
+import { errorPageDb, rotatingErrorPage } from "@/app/lib/error-page-db"
+import { WrasStatusMessage } from "@/components/wras-status-message"
 
 export default function UnauthorizedPage() {
-  return <section className="state-card"><p className="eyebrow">401 · Credentials, please</p><h1>This bit is<br /><em>members-only.</em></h1><p>Sign in with Hack Club Auth. We need to know which dashboard is yours, shockingly.</p><a className={cn(buttonVariants())} href="/login">Prove it’s me <span>→</span></a></section>
+  const page = rotatingErrorPage(errorPageDb.unauthorized)
+  return <section className="state-card"><p className="eyebrow">{page.eyebrow}</p><h1>{page.title[0]}<br /><em>{page.title[1]}</em></h1><WrasStatusMessage status={page.status} initial={page.description} /><a className={cn(buttonVariants())} href="/login">{page.action} <span>→</span></a></section>
 }

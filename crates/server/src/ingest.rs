@@ -133,7 +133,7 @@ async fn waka_heartbeats_bulk(
         return Err(StatusCode::BAD_REQUEST);
     }
 
-    let sub = crate::auth::extract_current_user(&state.auth, &state.db, &headers)
+    let sub = crate::auth::extract_wakatime_user(&state.auth, &state.db, &headers)
         .await
         .ok_or(StatusCode::UNAUTHORIZED)?;
 

@@ -1,5 +1,4 @@
 // Local state management: paths, config, queue, audit
-use keyring::Entry;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -19,8 +18,11 @@ pub fn root(input: &Path) -> io::Result<PathBuf> {
     } else {
         start
     };
+    let home = dirs::home_dir().and_then(|path| path.canonicalize().ok());
     Ok(start
         .ancestors()
+        // A new folder must not inherit tracking from the entire home directory.
+        .take_while(|path| *path == start || home.as_deref() != Some(*path))
         .find(|p| p.join(".git").exists() || is_tracked(p))
         .map(Path::to_path_buf)
         // Non-Git directories are first-class projects too. Git contributes
@@ -445,7 +447,10 @@ pub fn read_queue(root: &Path) -> io::Result<Vec<OfflineQueueItem>> {
     let key = if queue.local_key {
         fs::read(queue_key_path(root))?
     } else {
-        legacy_queue_key(root)?
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "this offline queue uses the retired system-keychain format; it was left untouched. Run `hackai queue clear` to discard it, then sync again",
+        ));
     };
     let expected = queue_mac(&key, &payload);
     if !constant_time_eq(queue.mac.as_bytes(), expected.as_bytes()) {
@@ -609,23 +614,6 @@ fn local_queue_key(root: &Path) -> io::Result<Vec<u8>> {
     std::io::Write::write_all(&mut file, &key)?;
     file.sync_all()?;
     Ok(key)
-}
-
-fn legacy_queue_key(root: &Path) -> io::Result<Vec<u8>> {
-    let account = format!(
-        "repo-{:x}",
-        Sha256::digest(root.as_os_str().as_encoded_bytes())
-    );
-    let entry = Entry::new("hackai-queue-integrity", &account).map_err(io::Error::other)?;
-    match entry.get_password() {
-        Ok(value) => Ok(value.into_bytes()),
-        Err(keyring::Error::NoEntry) => {
-            let key = Uuid::new_v4().to_string();
-            entry.set_password(&key).map_err(io::Error::other)?;
-            Ok(key.into_bytes())
-        }
-        Err(error) => Err(io::Error::other(error)),
-    }
 }
 
 fn queue_mac(key: &[u8], payload: &[u8]) -> String {

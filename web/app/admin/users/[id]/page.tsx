@@ -1,3 +1,4 @@
+import { ProjectFeedback, type ProjectFeedbackItem } from "@/components/project-feedback"
 import { ReviewTime, ReviewTimes } from "./review-time"
 import { HardwareBan } from "./hardware-ban"
 import { notFound } from "next/navigation"
@@ -56,11 +57,12 @@ export default async function AccountReview({ params }: { params: Promise<{ id: 
   const me = await getJson<Me>("/api/v1/me")
   if (!me?.is_admin) notFound()
   const { id } = await params
-  const [account, bundles, understanding, risk] = await Promise.all([
+  const [account, bundles, understanding, risk, feedback] = await Promise.all([
     getJson<Account>(`/api/v1/admin/users/${encodeURIComponent(id)}`),
     getJson<EvidenceBundle[]>(`/api/v1/admin/users/${encodeURIComponent(id)}/evidence-bundles`),
     getJson<AdminUnderstanding>(`/api/v1/admin/users/${encodeURIComponent(id)}/understanding`),
     getJson<RiskReview>(`/api/v1/admin/users/${encodeURIComponent(id)}/risk-findings`),
+    getJson<ProjectFeedbackItem[]>(`/api/v1/admin/users/${encodeURIComponent(id)}/feedback`),
   ])
   if (!account) notFound()
 
@@ -69,6 +71,7 @@ export default async function AccountReview({ params }: { params: Promise<{ id: 
     <div className="dashboard-heading" style={{ marginTop: "1.5rem" }}><div><p className="eyebrow">Account review</p><h1>{account.display_name ?? account.username}<br /><em>@{account.username}</em></h1><p className="heading-copy">{account.profile_public ? "Public" : "Private"} · {account.country_code ?? "—"} · {account.installations.length} installation(s)</p></div><Avatar className="profile-avatar" aria-label={`${account.username}'s profile image`}><AvatarFallback>{(account.display_name ?? account.username).slice(0, 2).toUpperCase()}</AvatarFallback>{account.avatar_url && <AvatarImage src={account.avatar_url} alt="" referrerPolicy="no-referrer" />}</Avatar></div>
 
     <ReviewTimes accountId={id}>
+    {feedback?.length ? <ProjectFeedback items={feedback} renderTime={value => <ReviewTime value={value} />} /> : <p className="item-meta mt-4">{feedback ? "No synced agent feedback." : "Agent feedback is unavailable."}</p>}
     <h2 className="mt-6">Integrity review</h2>
     <Card size="sm"><CardContent>
       {risk?.review_score == null ? <p>Review score unavailable.</p> : <>

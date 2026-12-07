@@ -36,6 +36,7 @@ All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), s
 | GET | `/api/v1/me/username-availability/{username}` | Session | Check if username available |
 | GET | `/api/v1/me/api-key` | Session | Check if API key exists (masked) |
 | POST | `/api/v1/me/api-key` | Session | Rotate API key (returns new plaintext key once) |
+| GET | `/api/v1/me/data-export.tar` | Session | Download a self-contained HTML report and JSON archive of the account data used for HackAI dashboards and reviews |
 
 ### Dashboard
 
@@ -44,6 +45,7 @@ All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), s
 | GET | `/api/v1/dashboard/stats` | Session | Last-24h stats, mean PESDO when available; habit labels are null until synced |
 | GET | `/api/v1/dashboard/insights` | Session | Insights (harness, language, active day, PESDO) |
 | GET | `/api/v1/dashboard/snapshot` | Session | All-time tracked totals, hook-captured prompt count, writing/reading/waiting seconds, tokens, subagent calls, and feedback |
+| GET | `/api/v1/dashboard/usage?from_ms=…&to_ms=…&timezone_offset_minutes=…` | Session | Date-range totals, daily human/agent activity, per-harness and per-project usage, languages, and latest/previous session comparison. Includes up to 1,000 chronological session points with project, harness, title, human/agent seconds, human-only credit, and Hacker Score for the dashboard trend. Today also includes hourly active-heartbeat minutes; omit both bounds for all time. Session titles are included; prompt and transcript content is not. |
 | GET | `/api/v1/coach` | Session | Privacy-safe coaching patterns from opt-in derived evidence; never returns prompt text |
 | GET | `/api/v1/risk-findings` | Session | Always-on integrity review signals; signals are not a fraud decision |
 | GET | `/api/v1/rollups` | Session | Daily rollups for user |
@@ -73,7 +75,7 @@ All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), s
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | GET | `/api/v1/episodes?limit=20&offset=0` | Session | Page through episodes; limit is 1–50 |
-| GET | `/api/v1/episodes/{id}/improvement` | Session owner | Per-turn self-improvement narrative and session PESDO delta; never exposes raw prompts or internal user labels |
+| GET | `/api/v1/episodes/{id}/improvement` | Session owner | Per-turn self-improvement narrative and Hacker Score delta, with advisory annotations and opted-in feedback attached to matching turns. Shows whether advisory annotations are applied or still awaiting verification; omits raw prompts, event IDs, source code, and tool output. |
 | GET | `/api/v1/struggles` | Session | Struggle days with human/agent/struggle breakdown |
 
 ### Leaderboard
@@ -94,21 +96,48 @@ All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), s
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | GET | `/api/v1/admin/insights` | Admin | System-wide stats |
+| GET | `/api/v1/admin/pre-init-reviews` | Admin | List pre-initialization sessions whose candidate human-time credit is held for review |
+| POST | `/api/v1/admin/pre-init-reviews/{id}/approve` | Admin | Approve a pending session and restore only its candidate human-time credit (body: `{reason}`) |
+| POST | `/api/v1/admin/pre-init-reviews/{id}/reject` | Admin | Reject a pending session and permanently retain zero credit (body: `{reason}`) |
 | GET | `/api/v1/admin/users` | Admin | List all users (with query: `q`, `limit`) |
 | GET | `/api/v1/admin/users/{id}` | Admin | User detail (projects, recorded activity credit, commit claims/GitHub state, installations, hardware hashes) |
 | GET | `/api/v1/admin/users/{id}/understanding` | Admin | Detailed derived session classifications and aggregate staff-only user understanding; never includes raw prompts, replies, code, paths, or tool output |
 | GET | `/api/v1/admin/users/{id}/projects` | Admin | User's projects with rollup stats |
+| GET | `/api/v1/admin/users/{id}/time-export` | Admin | Paginated derived session times for external dashboards |
+| GET | `/api/v1/admin/review/{user_id}?project_id=…&after_id=…&limit=100` | Admin | Versioned, paginated verification export with account visibility, aggregate time totals, and derived session times; access is audit logged |
+| GET | `/api/v1/admin/users/{id}/feedback` | Admin | Latest 50 opted-in coaching notes with project identity and matched session when available |
 | GET | `/api/v1/admin/activity` | Admin | Recent activity feed (query: `limit`) |
 | POST | `/api/v1/admin/users/{id}/ban` | Admin | Ban user (body: `{until?}`) |
 | POST | `/api/v1/admin/users/{id}/unban` | Admin | Unban user |
 | POST | `/api/v1/admin/users/{id}/shadow-ban` | Admin | Hide a user from public profile and leaderboard results |
 | POST | `/api/v1/admin/users/{id}/unshadow` | Admin | Restore public visibility after shadow ban |
 | POST | `/api/v1/admin/users/{id}/cooldown` | Admin | Set ingest cooldown (body: `{until}`) |
+
+Sessions whose start time predates the project’s first successfully received HackAI sync are kept in the admin-only pre-initialization queue with zero credit. An admin approval restores the session’s stored candidate human-time credit; agent runtime remains excluded. Older projects use their earliest recorded batch as the initialization boundary.
 | POST | `/api/v1/admin/hardware-ban` | Admin | Flag syncs presenting an observed SHA-256 hardware digest for review; uploads continue (body: `{sha256_hash}`) |
 | DELETE | `/api/v1/admin/hardware-ban` | Admin | Remove the hardware review flag (body: `{sha256_hash}`) |
 | POST | `/api/v1/admin/users/{id}/admin` | Admin | Grant/revoke admin role (body: `{is_admin}`) |
 | GET | `/api/v1/admin/sessions` | Admin | Session integrity review (query: `limit`) |
 | GET | `/api/v1/admin/harness-integrity` | Admin | Harness hook integrity review (query: `limit`) |
+
+### Admin time export
+
+Call `GET /api/v1/admin/review/{user_id}?limit=100` with an admin session or
+`Authorization: Bearer <admin-api-key>` from your verification dashboard backend.
+Use `next_after_id` as `after_id` to fetch the next page. Optionally set
+`project_id` to scope both totals and sessions. The payload intentionally omits
+prompt text, transcript contents, local paths, and raw tool output. Keep the API
+key on a trusted backend; an admin API key carries the account's full permissions.
+
+The response contains `user_id`, `sessions`, and `next_after_id`. Session rows
+include an ID, project ID, harness, start and end times in Unix milliseconds,
+credited seconds, recorded human and agent seconds, and the stored activity
+breakdown. Pass `next_after_id` as `after_id` until the cursor is null. Use
+`project_id` to restrict the export to one project. The page limit is 500.
+Resume from the beginning to pick up changes to previously exported sessions.
+
+Time records contain derived metrics. Reviewers can use the existing admin
+evidence endpoints for redacted bundles the user opted to share.
 
 ### CLI Pairing (OAuth 2.0 Device Flow)
 
@@ -146,7 +175,7 @@ All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), s
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | POST | `/v1/events` | Bearer token | Native event ingest |
-| POST | `/api/hackatime/v1/users/current/heartbeats.bulk` | Bearer token | WakaTime heartbeat bulk |
+| POST | `/api/hackatime/v1/users/current/heartbeats.bulk` | WakaTime Basic API key or HackAI Bearer token | WakaTime heartbeat bulk; Basic auth is base64 of the raw HackAI API key |
 
 ---
 
@@ -207,9 +236,23 @@ Errors use appropriate HTTP statuses; most status-only failures have an empty bo
 
 ---
 
+## First login
+
+`GET /api/v1/me` includes `needs_username` when a new account's Slack nickname is already taken. To claim a replacement, send `POST /api/v1/me/username` with `{"username":"your-name"}`. It requires a signed-in account awaiting a username and returns `204` on success, `400` for an invalid name, or `409` on conflict.
+
 ## Rate Limits
 
-Only per-user ingest cooldowns are currently enforced; global auth/API/sync rate limits are not implemented.
+The API applies the following limits per 60-second window. Limits are per API process.
+
+| Request group | Per client IP | Across all clients |
+|---|---:|---:|
+| Login, pairing creation, and API key rotation | 30 | 600 |
+| Pairing status polling | 120 | 2,400 |
+| Sync, evidence uploads, and heartbeat ingest | 120 | 2,400 |
+| Stats card referral submissions | 30 | 600 |
+| Other API requests | 300 | 6,000 |
+
+Rate-limited responses return HTTP `429`, a `Retry-After` header in seconds, and a JSON `retry_after_seconds` field. Existing per-user ingest cooldowns also apply.
 
 
 ### Evidence integrity receipts

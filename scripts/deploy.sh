@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the Linux release locally and deploy API + standalone web to production.
-# Usage: ./scripts/deploy.sh [--api-only|--web-only] [host]
+# Usage: ./scripts/deploy.sh [--api-only|--web-only] user@production-host.example
 
 set -euo pipefail
 
@@ -13,7 +13,11 @@ elif [ "${1:-}" = "--web-only" ]; then
   WEB_ONLY=true
   shift
 fi
-HOST="${1:-user@staging-host.example}"
+HOST="${1:-${HACKAI_PRODUCTION_SSH_TARGET:-}}"
+if [ -z "$HOST" ]; then
+  echo "Usage: $0 [--api-only|--web-only] <ssh-user@production-host> (or set HACKAI_PRODUCTION_SSH_TARGET locally)" >&2
+  exit 2
+fi
 TARGET="x86_64-unknown-linux-gnu"
 API_DIR="/root/hackai/bin"
 WEB_DIR="/opt/hackai-web"
@@ -113,7 +117,12 @@ echo "Deploying API to $HOST:$API_DIR..."
 # during restart. Writing over a running executable fails with ETXTBSY.
 run_remote "if [ -e '$API_DIR/hackai-server.previous' ]; then echo 'A previous API rollback is still present; restore or remove it before deploying.' >&2; exit 1; fi
 mkdir -p '$REMOTE_STAGE'"
-scp -O "$DEPLOY_STAGE/hackai-server" "$DEPLOY_STAGE/hackai-migrate" "$HOST:$REMOTE_STAGE/"
+if ! COPYFILE_DISABLE=1 tar --no-xattrs -C "$DEPLOY_STAGE" -cf - hackai-server hackai-migrate | \
+  run_remote "tar -xf - -C '$REMOTE_STAGE'"; then
+  run_remote "rm -rf '$REMOTE_STAGE'" || true
+  echo "Could not upload the API binaries." >&2
+  exit 1
+fi
 fi
 if [ "$API_ONLY" = false ]; then
   echo "Deploying web to $HOST:$WEB_DIR..."

@@ -156,47 +156,70 @@ pub fn resolve_server_url(config: &LocalConfig) -> io::Result<String> {
 /// Environment credentials apply to the selected server. Stored credentials
 /// apply only to the server where they were saved.
 pub fn resolve_credentials(root: &Path) -> io::Result<(String, String)> {
-    let config = read_local_config(root)?;
+    let mut config = read_local_config(root)?;
+    if config.api_key.is_none()
+        && let Some(home) = dirs::home_dir()
+        && home != root
+    {
+        let fallback = read_local_config(&home)?;
+        let fallback_url =
+            normalize_server_url(fallback.server_url.as_deref().unwrap_or(DEFAULT_SERVER))?;
+        if config.server_url.is_none() {
+            config.server_url = fallback.server_url;
+            config.api_key = fallback.api_key;
+        } else if resolve_server_url(&config)? == fallback_url {
+            config.api_key = fallback.api_key;
+        }
+    }
     let server_url = resolve_server_url(&config)?;
-    let override_key = std::env::var("HACKAI_API_KEY")
+    let environment_key = std::env::var("HACKAI_API_KEY")
         .ok()
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty());
-    if override_key.is_none()
-        && config.api_key.is_some()
-        && normalize_server_url(config.server_url.as_deref().unwrap_or(DEFAULT_SERVER))?
-            != server_url
-    {
+    let token = select_api_key(
+        &server_url,
+        config.server_url.as_deref(),
+        config.api_key.as_deref(),
+        environment_key.as_deref(),
+    )?;
+    Ok((server_url, token))
+}
+
+fn select_api_key(
+    server_url: &str,
+    saved_server_url: Option<&str>,
+    saved_key: Option<&str>,
+    environment_key: Option<&str>,
+) -> io::Result<String> {
+    // An explicit environment override is scoped to HACKAI_SERVER_URL (or the
+    // configured default), so it takes precedence over a project/home key.
+    if let Some(key) = environment_key.map(str::trim).filter(|key| !key.is_empty()) {
+        return Ok(key.to_owned());
+    }
+    let saved_key = saved_key.map(str::trim).filter(|key| !key.is_empty());
+    let saved_server = normalize_server_url(saved_server_url.unwrap_or(DEFAULT_SERVER))?;
+    if saved_key.is_some() && saved_server != server_url {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "saved key belongs to another server; run hackai login for the selected server",
+            "saved API key belongs to another server; check HACKAI_SERVER_URL and .hackai.cfg",
         ));
     }
-    let token = override_key
-        .or(config.api_key.filter(|value| !value.trim().is_empty()))
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "no API key; set HACKAI_API_KEY, .hackai.cfg, or run hackai login",
-            )
-        })?;
-    Ok((server_url, token))
+    saved_key.map(str::to_owned).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "no API key configured; check .hackai.cfg or HACKAI_API_KEY",
+        )
+    })
 }
 
 pub fn clear_local_api_key(root: &Path) -> io::Result<()> {
     let existing = read_local_config(root)?;
-    if let Some(server_url) = existing.server_url {
-        fs::write(
-            root.join(".hackai.cfg"),
-            format!("server_url={server_url}\n"),
-        )
-    } else {
-        match fs::remove_file(root.join(".hackai.cfg")) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error),
-        }
-    }
+    // An empty project key records logout and prevents falling back to the home key.
+    write_local_api_key(
+        root,
+        "",
+        existing.server_url.as_deref().unwrap_or(DEFAULT_SERVER),
+    )
 }
 
 pub fn api_request(
@@ -231,6 +254,11 @@ pub fn api_request(
         .send()
         .map_err(|error| io::Error::other(format!("API request failed: {error}")))?;
     let status = response.status();
+    let retry_after = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok());
     const MAX_RESPONSE_BYTES: u64 = 1_048_576;
     if response
         .content_length()
@@ -250,12 +278,17 @@ pub fn api_request(
     if !status.is_success() {
         let detail = api_error_detail(&value).unwrap_or_else(|| "no error details".to_owned());
         let hint = match status.as_u16() {
-            401 => " Check the selected server and run `hackai login` again.",
+            401 => {
+                " The server rejected this key. If it was rotated or revoked, update .hackai.cfg or run `hackai login`."
+            }
             404 => " Check the server URL and whether its proxy routes this API path.",
             _ => "",
         };
         return Err(io::Error::other(format!(
-            "{method_label} {server_url}{normalized} returned HTTP {status}: {detail}.{hint}"
+            "{method_label} {server_url}{normalized} returned HTTP {status}: {detail}.{hint}{}",
+            retry_after
+                .filter(|_| status.as_u16() == 429)
+                .map_or_else(String::new, |seconds| format!(" Try again in {seconds}s."))
         )));
     }
     Ok(value)
@@ -283,6 +316,10 @@ pub fn build_sync_payload(
     let cursors = crate::state::read_event_log_cursors(repo_root)?;
     let (prompt_events, prompt_offset) =
         crate::state::read_event_log_since(repo_root, "prompt-events.jsonl", &cursors.prompt)?;
+    let prompt_events = prompt_events
+        .into_iter()
+        .map(strip_local_prompt_features)
+        .collect();
     let (harness_events, harness_offset) =
         crate::state::read_event_log_since(repo_root, "harness-events.jsonl", &cursors.harness)?;
     let (user_feedback, feedback_offset) =
@@ -346,6 +383,13 @@ pub fn build_sync_payload(
         },
         new_cursors,
     ))
+}
+
+fn strip_local_prompt_features(mut event: Value) -> Value {
+    if let Some(object) = event.as_object_mut() {
+        object.remove("prompt_features");
+    }
+    event
 }
 
 fn sha256_hex(value: &str) -> String {
@@ -972,6 +1016,45 @@ mod sync_tests {
     }
 
     #[test]
+    fn explicit_environment_key_overrides_saved_key_for_selected_server() -> io::Result<()> {
+        assert_eq!(
+            select_api_key(
+                "https://staging.example",
+                Some("https://production.example"),
+                Some("saved-production-key"),
+                Some("staging-key"),
+            )?,
+            "staging-key"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn saved_key_is_scoped_to_its_server() -> io::Result<()> {
+        assert_eq!(
+            select_api_key(
+                "https://production.example",
+                Some("https://production.example/"),
+                Some("saved-key"),
+                None,
+            )?,
+            "saved-key"
+        );
+        assert_eq!(
+            select_api_key(
+                "https://staging.example",
+                Some("https://production.example"),
+                Some("saved-key"),
+                None,
+            )
+            .err()
+            .map(|error| error.kind()),
+            Some(io::ErrorKind::PermissionDenied)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn multipart_retries_keep_all_hook_events_and_identical_batch_ids() -> io::Result<()> {
         let payload: SyncPayload = serde_json::from_value(json!({
             "batch_id": "snapshot",
@@ -1015,5 +1098,16 @@ mod sync_tests {
             assert!(serde_json::to_vec(&batch).map_err(io::Error::other)?.len() <= 1024);
         }
         Ok(())
+    }
+
+    #[test]
+    fn prompt_features_stay_local_to_the_processor() {
+        let event = strip_local_prompt_features(json!({
+            "harness": "codex",
+            "signals": {"all_caps": false},
+            "prompt_features": {"char_len": 120, "has_code_fence": true}
+        }));
+        assert!(event.get("prompt_features").is_none());
+        assert_eq!(event["signals"]["all_caps"], false);
     }
 }

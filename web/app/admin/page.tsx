@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation"
 import { getJson } from "@/app/lib/api"
 import AccountsTable, { type Account } from "./accounts-table"
+import { PreInitReview, type PreInitEpisode } from "./pre-init-review"
 import { Badge } from "@/components/ui/badge"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 
@@ -23,11 +24,12 @@ function duration(seconds: number) {
 export default async function AdminPage() {
   const me = await getJson<Me>("/api/v1/me")
   if (!me?.is_admin) notFound()
-  const [accounts, insights, activity, sources] = await Promise.all([
+  const [accounts, insights, activity, sources, preInitReviews] = await Promise.all([
     getJson<Account[]>("/api/v1/admin/users"),
     getJson<AdminInsights>("/api/v1/admin/insights"),
     getJson<Activity[]>("/api/v1/admin/activity?limit=10"),
     getJson<{ source: string; visits: number }[]>("/api/v1/admin/stats-card-sources"),
+    getJson<PreInitEpisode[]>("/api/v1/admin/pre-init-reviews"),
   ])
   const metrics = [
     ["Accounts", insights?.users ?? 0, `${insights?.public_profiles ?? 0} public profiles`],
@@ -41,6 +43,8 @@ export default async function AdminPage() {
   return <section className="dashboard">
     <div className="dashboard-heading"><div><h1>Workspace health</h1></div></div>
     <div className="metrics-strip">{metrics.map(([label, value, note]) => <div key={String(label)}><span>{label}</span><strong>{value}</strong><small>{note}</small></div>)}</div>
+
+    <PreInitReview initialItems={preInitReviews ?? []} />
 
     <section className="mt-10">
       <h2>Stats card referrals</h2>

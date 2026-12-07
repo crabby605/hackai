@@ -14,6 +14,7 @@ use axum::{
     routing::get,
 };
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD as base64_standard;
 use jsonwebtoken::{
     Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode, jwk::JwkSet,
 };
@@ -402,21 +403,7 @@ pub async fn extract_current_user(
         .and_then(|v| v.to_str().ok())
         && let Some(token) = value.strip_prefix("Bearer ").map(str::trim)
     {
-        let hash = Sha256::digest(token.as_bytes());
-        let row = sqlx::query(
-            "SELECT u.auth_subject, u.banned FROM api_keys k JOIN users u ON u.id = k.user_id
-             WHERE k.token_hash = $1 AND k.revoked_at IS NULL",
-        )
-        .bind(hash.as_slice())
-        .fetch_optional(db)
-        .await
-        .ok()
-        .flatten()?;
-        let banned: bool = row.try_get("banned").ok()?;
-        if banned {
-            return None;
-        }
-        return row.try_get("auth_subject").ok();
+        return api_key_subject(db, token).await;
     }
     let raw_val = cookie_value(headers, HOST_SESSION_COOKIE)
         .or_else(|| cookie_value(headers, PLAIN_SESSION_COOKIE))
@@ -448,6 +435,65 @@ pub async fn extract_current_user(
         // an authenticated identity, even in a local development server.
         None
     }
+}
+
+/// WakaTime plugins send API keys with HTTP Basic authentication rather than
+/// HackAI's native Bearer scheme. Keep this compatibility at the heartbeat
+/// boundary so Basic credentials do not silently change auth on other routes.
+pub async fn extract_wakatime_user(
+    auth: &AuthState,
+    db: &sqlx::Pool<sqlx::Postgres>,
+    headers: &HeaderMap,
+) -> Option<String> {
+    let Some(value) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return extract_current_user(auth, db, headers).await;
+    };
+    let Some((scheme, _credential)) = value.split_once(' ') else {
+        return extract_current_user(auth, db, headers).await;
+    };
+    if !scheme.eq_ignore_ascii_case("Basic") {
+        return extract_current_user(auth, db, headers).await;
+    }
+    let token = decode_wakatime_basic(value)?;
+    api_key_subject(db, &token).await
+}
+
+fn decode_wakatime_basic(value: &str) -> Option<String> {
+    let (scheme, encoded) = value.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("Basic")
+        || encoded.is_empty()
+        || encoded.len() > 1024
+        || encoded.bytes().any(|byte| byte.is_ascii_whitespace())
+    {
+        return None;
+    }
+    let decoded = base64_standard.decode(encoded).ok()?;
+    let token = String::from_utf8(decoded).ok()?;
+    if token.is_empty() || token.contains(':') || token.chars().any(char::is_control) {
+        return None;
+    }
+    Some(token)
+}
+
+async fn api_key_subject(db: &sqlx::Pool<sqlx::Postgres>, token: &str) -> Option<String> {
+    let hash = Sha256::digest(token.as_bytes());
+    let row = sqlx::query(
+        "SELECT u.auth_subject, u.banned FROM api_keys k JOIN users u ON u.id = k.user_id
+         WHERE k.token_hash = $1 AND k.revoked_at IS NULL",
+    )
+    .bind(hash.as_slice())
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()?;
+    let banned: bool = row.try_get("banned").ok()?;
+    if banned {
+        return None;
+    }
+    row.try_get("auth_subject").ok()
 }
 
 /// Returns true if the user is banned (banned = TRUE and (banned_until IS NULL OR
@@ -647,26 +693,46 @@ async fn callback(
             .fetch_optional(&app.db)
             .await
             .map_err(|e| AuthError::Upstream(format!("user lookup: {e}")))?;
+    let first_login = existing_username.is_none();
     let username = existing_username
         .unwrap_or_else(|| slack_username(claims.nickname.as_deref(), &claims.sub));
+    let display_name = claims.name.as_ref().or(claims.nickname.as_ref());
+    let provision = |username: String, needs_username: bool| {
+        sqlx::query(
+            "INSERT INTO users (username, auth_subject, display_name, email, slack_id, avatar_url, needs_username)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
+             ON CONFLICT (auth_subject) DO UPDATE SET
+               display_name = EXCLUDED.display_name, email = EXCLUDED.email,
+               slack_id = EXCLUDED.slack_id, avatar_url = EXCLUDED.avatar_url",
+        )
+        .bind(username)
+        .bind(&claims.sub)
+        .bind(display_name)
+        .bind(&claims.email)
+        .bind(&claims.slack_id)
+        .bind(&avatar_url)
+        .bind(needs_username)
+    };
+    if let Err(error) = provision(username, false).execute(&app.db).await {
+        if !first_login
+            || !error
+                .as_database_error()
+                .is_some_and(|error| error.is_unique_violation())
+        {
+            return Err(AuthError::Upstream(format!("user provision: {error}")));
+        }
+        let temporary = uuid::Uuid::new_v4().simple().to_string();
+        provision(format!("new-{}", &temporary[..24]), true)
+            .execute(&app.db)
+            .await
+            .map_err(|error| AuthError::Upstream(format!("user provision: {error}")))?;
+    }
 
-    sqlx::query(
-        "INSERT INTO users (username, auth_subject, display_name, email, slack_id, avatar_url) \
-         VALUES ($1, $2, $3, $4, $5, $6) \
-         ON CONFLICT (auth_subject) DO UPDATE SET \
-           display_name = EXCLUDED.display_name, email = EXCLUDED.email, \
-           slack_id = EXCLUDED.slack_id, avatar_url = EXCLUDED.avatar_url",
-    )
-    .bind(username)
-    .bind(claims.sub.clone())
-    .bind(claims.name.or(claims.nickname))
-    .bind(claims.email)
-    .bind(claims.slack_id)
-    .bind(avatar_url)
-    .execute(&app.db)
-    .await
-    .map_err(|e| AuthError::Upstream(format!("user provision: {e}")))?;
-
+    let continue_path = if first_login && continue_path == "/dashboard" {
+        "/onboarding"
+    } else {
+        continue_path
+    };
     let session_token = app.auth.issue_session_token(&claims.sub)?;
     let is_https = app.auth.redirect_uri.starts_with("https://");
     let frontend_url = std::env::var("FRONTEND_URL")
@@ -722,10 +788,36 @@ impl IntoResponse for AuthError {
 #[cfg(test)]
 mod tests {
     use super::{
-        clear_session_cookie, cookie_value, safe_continue_path, session_cookie,
-        session_cookie_name, slack_username,
+        clear_session_cookie, cookie_value, decode_wakatime_basic, safe_continue_path,
+        session_cookie, session_cookie_name, slack_username,
     };
     use axum::http::{HeaderMap, header};
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    #[test]
+    fn wakatime_basic_auth_decodes_the_raw_api_key() {
+        let encoded = STANDARD.encode("hak_test_api_key");
+        assert_eq!(
+            decode_wakatime_basic(&format!("Basic {encoded}")),
+            Some("hak_test_api_key".to_owned())
+        );
+        assert_eq!(
+            decode_wakatime_basic(&format!("basic {encoded}")),
+            Some("hak_test_api_key".to_owned())
+        );
+    }
+
+    #[test]
+    fn wakatime_basic_auth_rejects_password_pairs_and_malformed_headers() {
+        let password_pair = STANDARD.encode("user:password");
+        assert_eq!(
+            decode_wakatime_basic(&format!("Basic {password_pair}")),
+            None
+        );
+        assert_eq!(decode_wakatime_basic("Bearer token"), None);
+        assert_eq!(decode_wakatime_basic("Basic not-base64"), None);
+        assert_eq!(decode_wakatime_basic("Basic "), None);
+    }
 
     fn header_text(headers: &HeaderMap) -> &str {
         assert!(headers.contains_key(header::SET_COOKIE));

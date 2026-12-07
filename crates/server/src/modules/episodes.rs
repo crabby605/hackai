@@ -8,6 +8,7 @@ use axum::{
 use serde::Deserialize;
 use serde::Serialize;
 use sqlx::Row;
+use std::collections::HashMap;
 
 use crate::{AppState, get_user_id};
 
@@ -23,6 +24,8 @@ pub struct EpisodeSummary {
     pub human_seconds: i64,
     pub agent_seconds: i64,
     pub credited_seconds: i64,
+    pub pre_init_review_status: String,
+    pub pending_review_seconds: i64,
     pub activity_seconds: Option<serde_json::Value>,
     pub resolved: bool,
     pub attempts: i32,
@@ -39,11 +42,14 @@ pub struct SessionImprovement {
     pub started_at: String,
     pub ended_at: String,
     pub agent_name: String,
+    pub primary_language: Option<String>,
     pub pesdo_score_permille: Option<i32>,
     pub pesdo_delta: Option<i32>,
     pub human_seconds: i64,
     pub agent_seconds: i64,
     pub credited_seconds: i64,
+    pub pre_init_review_status: String,
+    pub pending_review_seconds: i64,
     pub activity_seconds: Option<serde_json::Value>,
     pub resolved: bool,
     pub turns: Vec<ImprovementTurn>,
@@ -56,6 +62,16 @@ pub struct ImprovementTurn {
     pub agent_summary: String,
     pub impact: &'static str,
     pub next_step: &'static str,
+    pub annotations: Vec<TurnAnnotation>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct TurnAnnotation {
+    pub kind: String,
+    pub label: Option<String>,
+    pub note: Option<String>,
+    pub recorded_at: Option<String>,
+    pub applied: bool,
 }
 
 #[derive(Deserialize)]
@@ -78,11 +94,11 @@ pub async fn episodes_list(
 
     let rows = sqlx::query(
         "SELECT e.id, e.harness, p.name AS project_name, e.session_titles, \
-                to_char(e.started_at, 'YYYY-MM-DD HH24:MI') AS started_at, \
-                to_char(e.ended_at, 'YYYY-MM-DD HH24:MI') AS ended_at, \
+                to_char(e.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS started_at, \
+                to_char(e.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS ended_at, \
                 EXTRACT(EPOCH FROM (e.ended_at - e.started_at))::BIGINT AS duration, \
                 attempts, resolved, \
-                credited_seconds, \
+                credited_seconds, pre_init_review_status, pre_init_candidate_credit_seconds, \
                 human_edit_seconds, agent_edit_seconds, pesdo_score_permille, activity_seconds \
          FROM productive_episodes e LEFT JOIN projects p ON p.id = e.project_id WHERE e.user_id = $1 \
          ORDER BY e.started_at DESC, e.id DESC LIMIT $2 OFFSET $3",
@@ -128,6 +144,12 @@ pub async fn episodes_list(
             credited_seconds: row
                 .try_get("credited_seconds")
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+            pre_init_review_status: row
+                .try_get("pre_init_review_status")
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+            pending_review_seconds: row
+                .try_get("pre_init_candidate_credit_seconds")
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
             activity_seconds: row
                 .try_get("activity_seconds")
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
@@ -166,9 +188,17 @@ async fn session_improvement(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let owned = sqlx::query(
-        "SELECT e.project_id, p.name AS project_name, e.session_titles, e.started_at::TEXT AS started_at,
-                e.ended_at::TEXT AS ended_at, e.pesdo_score_permille, e.harness,
-                e.human_edit_seconds, e.agent_edit_seconds, e.credited_seconds, e.resolved, e.activity_seconds
+        "SELECT e.project_id, p.name AS project_name, e.session_titles,
+                to_char(e.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS started_at,
+                to_char(e.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS ended_at,
+                e.pesdo_score_permille, e.harness,
+                e.human_edit_seconds, e.agent_edit_seconds, e.credited_seconds, e.resolved, e.activity_seconds,
+                e.pre_init_review_status, e.pre_init_candidate_credit_seconds,
+                (SELECT h.language FROM heartbeats h
+                 WHERE h.user_id = e.user_id AND h.project_id = e.project_id
+                   AND h.created_at >= e.started_at AND h.created_at <= e.ended_at
+                   AND NULLIF(trim(h.language), '') IS NOT NULL
+                 GROUP BY h.language ORDER BY COUNT(*) DESC, h.language ASC LIMIT 1) AS primary_language
          FROM productive_episodes e LEFT JOIN projects p ON p.id = e.project_id
          WHERE e.id = $1 AND e.user_id = $2",
     )
@@ -202,16 +232,109 @@ async fn session_improvement(
     .flatten();
 
     let rows = sqlx::query(
-        "SELECT turn_index, user_act, fullcaps, new_information, prompt_length_bucket, answers_question, agent_state, verification, files_changed_bucket, tool_errors \
+        "SELECT turn_index, event_id, user_act, fullcaps, new_information, prompt_length_bucket, answers_question, agent_state, verification, files_changed_bucket, tool_errors \
          FROM derived_session_transcript_turns WHERE episode_id = $1 ORDER BY turn_index ASC",
     )
     .bind(id)
     .fetch_all(&state.db)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let event_ids = rows
+        .iter()
+        .filter_map(|row| row.try_get::<String, _>("event_id").ok())
+        .collect::<Vec<_>>();
+    let event_id_set = event_ids
+        .iter()
+        .cloned()
+        .collect::<std::collections::HashSet<_>>();
+    let mut annotations_by_event: HashMap<String, Vec<TurnAnnotation>> = HashMap::new();
+    if !event_ids.is_empty() {
+        let advisory_rows = sqlx::query(
+            "SELECT label, evidence, applied, to_char(created_at, 'YYYY-MM-DD\"T\"HH24:MI:SSOF') AS recorded_at
+             FROM annotations
+             WHERE user_id = $1 AND project_id = $2
+               AND session_key = (SELECT session_key FROM productive_episodes WHERE id = $3)
+             ORDER BY created_at ASC, id ASC",
+        )
+        .bind(user_id)
+        .bind(project_id)
+        .bind(id)
+        .fetch_all(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        for row in advisory_rows {
+            let label: String = row
+                .try_get("label")
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            let evidence: String = row
+                .try_get("evidence")
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            let event_ids = serde_json::from_str::<Vec<String>>(&evidence).unwrap_or_default();
+            let annotation = TurnAnnotation {
+                kind: "advisory".to_owned(),
+                label: Some(label),
+                note: None,
+                recorded_at: row
+                    .try_get("recorded_at")
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+                applied: row
+                    .try_get("applied")
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+            };
+            for event_id in event_ids {
+                if event_id_set.contains(&event_id) {
+                    annotations_by_event
+                        .entry(event_id)
+                        .or_default()
+                        .push(annotation.clone());
+                }
+            }
+        }
+        let annotation_rows = sqlx::query(
+            "SELECT feedback, annotation_label, to_char(recorded_at, 'YYYY-MM-DD\"T\"HH24:MI:SSOF') AS recorded_at, annotation_events
+             FROM user_feedback
+             WHERE user_id = $1 AND project_id = $2 AND annotation_events && $3::TEXT[]
+             ORDER BY recorded_at ASC, id ASC",
+        )
+        .bind(user_id)
+        .bind(project_id)
+        .bind(&event_ids)
+        .fetch_all(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        for row in annotation_rows {
+            let annotation = TurnAnnotation {
+                kind: "feedback".to_owned(),
+                note: Some(
+                    row.try_get("feedback")
+                        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+                ),
+                label: row
+                    .try_get("annotation_label")
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+                recorded_at: Some(
+                    row.try_get("recorded_at")
+                        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+                ),
+                applied: false,
+            };
+            let annotation_event_ids: Vec<String> = row
+                .try_get("annotation_events")
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            for event_id in annotation_event_ids {
+                if event_id_set.contains(&event_id) {
+                    annotations_by_event
+                        .entry(event_id)
+                        .or_default()
+                        .push(annotation.clone());
+                }
+            }
+        }
+    }
     let turns = rows
         .into_iter()
         .map(|row| {
+            let event_id: String = row.try_get("event_id").unwrap_or_default();
             let new_information: String = row.try_get("new_information").unwrap_or_default();
             let user_act: String = row.try_get("user_act").unwrap_or_default();
             let fullcaps: bool = row.try_get("fullcaps").unwrap_or(false);
@@ -227,6 +350,7 @@ async fn session_improvement(
             );
             ImprovementTurn {
                 turn: row.try_get::<i32, _>("turn_index").unwrap_or(0) + 1,
+                annotations: annotations_by_event.remove(&event_id).unwrap_or_default(),
                 user_summary: user_copy(
                     &user_act,
                     fullcaps,
@@ -267,6 +391,9 @@ async fn session_improvement(
             .try_get("ended_at")
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
         agent_name: harness.unwrap_or_else(|| "Your coding agent".to_owned()),
+        primary_language: owned
+            .try_get("primary_language")
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
         pesdo_score_permille,
         pesdo_delta: pesdo_score_permille
             .zip(prior_score)
@@ -279,6 +406,12 @@ async fn session_improvement(
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
         credited_seconds: owned
             .try_get("credited_seconds")
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        pre_init_review_status: owned
+            .try_get("pre_init_review_status")
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        pending_review_seconds: owned
+            .try_get("pre_init_candidate_credit_seconds")
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
         activity_seconds: owned
             .try_get("activity_seconds")
@@ -339,6 +472,7 @@ fn agent_copy(agent_state: &str, verification: &str) -> &'static str {
         return "The agent made a change, but the result was still failing.";
     }
     match agent_state {
+        "awaiting_response" => "No agent response has been recorded yet.",
         "planned" => "The agent formed a plan for the next step.",
         "explained" => "The agent explained its reasoning or result.",
         "looping" => "The agent repeated an unproductive path.",

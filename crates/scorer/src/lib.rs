@@ -847,12 +847,31 @@ fn interval_measure(intervals: &[Interval]) -> u64 {
         .sum()
 }
 
-/// Derive elapsed collaboration time as a union of intervals, never as a sum
-/// of concurrent harness sessions. Agent runs are measured from a prompt to
-/// the last response event (with a cap), even if the historical transcript
-/// ends before the user returns. This makes the agent-time display useful for
-/// imported history; scoring policy can still decide whether that interval is
-/// creditable human presence.
+fn subtract_intervals(source: &[Interval], excluded: &[Interval]) -> Vec<Interval> {
+    let mut remaining = Vec::new();
+    for (start, end) in source {
+        let mut cursor = *start;
+        for (excluded_start, excluded_end) in excluded {
+            if *excluded_end <= cursor || *excluded_start >= *end {
+                continue;
+            }
+            if *excluded_start > cursor {
+                remaining.push((cursor, (*excluded_start).min(*end)));
+            }
+            cursor = cursor.max(*excluded_end);
+            if cursor >= *end {
+                break;
+            }
+        }
+        if cursor < *end {
+            remaining.push((cursor, *end));
+        }
+    }
+    remaining
+}
+
+/// Derive human activity time and agent runtime separately. Agent runs are
+/// measured for display, but only human presence intervals can be credited.
 pub fn account_time<P, I>(
     events: &[NormalizedEvent<P, I>],
     config: TimeAccountingConfig,
@@ -868,9 +887,15 @@ pub fn account_time<P, I>(
     };
     let presence: Vec<_> = timeline.iter().filter(|event| is_presence(event)).collect();
     let mut human = Vec::new();
-    for pair in presence.windows(2) {
-        let start = pair[0].occurred_at.0;
-        let end = pair[1]
+    for (index, current) in presence.iter().enumerate() {
+        let Some(next) = presence[index + 1..]
+            .iter()
+            .find(|event| event.source == current.source && event.session == current.session)
+        else {
+            continue;
+        };
+        let start = current.occurred_at.0;
+        let end = next
             .occurred_at
             .0
             .min(start.saturating_add(config.human_gap_cap_millis));
@@ -878,7 +903,6 @@ pub fn account_time<P, I>(
     }
 
     let mut agent = Vec::new();
-    let mut attended = Vec::new();
     let mut follow_up_intervals = Vec::new();
     for (index, prompt) in timeline.iter().enumerate() {
         if prompt.kind != EventKind::PromptSubmitted || prompt.role != ActorRole::Human {
@@ -921,36 +945,27 @@ pub fn account_time<P, I>(
                     .min(start.saturating_add(config.human_gap_cap_millis));
                 follow_up_intervals.push((start, end));
             }
-            let follow_ups = &presence[presence
-                .partition_point(|event| event.occurred_at.0 <= last_agent.occurred_at.0)..];
-            if follow_ups
-                .iter()
-                .take_while(|event| {
-                    event.occurred_at.0.saturating_sub(last_agent.occurred_at.0)
-                        <= config.follow_up_idle_limit_millis
-                })
-                .any(|event| event.source == prompt.source && event.session == prompt.session)
-            {
-                attended.push(interval);
-            }
         }
     }
-    let human = merge_intervals(human);
     let agent = merge_intervals(agent);
+    // A prompt-to-prompt gap can include an agent's run. Keep the two clocks
+    // mutually exclusive: only the residual interval after estimated agent
+    // runtime is attributed to human activity. Follow-up time is a bounded
+    // human interval after the last agent event and before the next prompt.
+    human.extend(follow_up_intervals.iter().copied());
+    let human = subtract_intervals(&merge_intervals(human), &agent);
     let human_presence_millis = interval_measure(&human);
     let combined = merge_intervals(human.iter().chain(&agent).copied().collect::<Vec<_>>());
     let union_millis = interval_measure(&combined);
     let agent_attended_millis = interval_measure(&agent);
-    let human_active_millis = union_millis.saturating_sub(agent_attended_millis);
+    let human_active_millis = human_presence_millis;
     let sum_interval_millis = human_presence_millis.saturating_add(agent_attended_millis);
     TimeAccounting {
         human_active_millis,
         response_to_prompt_millis: interval_measure(&merge_intervals(follow_up_intervals)),
         agent_attended_millis,
         union_millis,
-        credited_millis: interval_measure(&merge_intervals(
-            human.iter().copied().chain(attended).collect(),
-        )),
+        credited_millis: human_presence_millis,
         sum_interval_millis,
         concurrency_ratio_permille: sum_interval_millis
             .saturating_mul(1_000)
@@ -1302,12 +1317,12 @@ mod tests {
             event("edit", 190_000, EventKind::HumanEdit, ActorRole::Human),
         ];
         let accounting = account_time(&events, TimeAccountingConfig::default());
-        // The first 60 seconds belong to the agent within the human presence window.
-        assert_eq!(accounting.human_active_millis, 70_000);
+        // Human and estimated agent time partition the observed active window.
+        assert_eq!(accounting.human_active_millis, 130_000);
         assert_eq!(accounting.response_to_prompt_millis, 120_000);
         assert_eq!(accounting.agent_attended_millis, 60_000);
-        assert_eq!(accounting.union_millis, 130_000);
-        assert!(accounting.concurrency_ratio_permille > 1_000);
+        assert_eq!(accounting.union_millis, 190_000);
+        assert_eq!(accounting.concurrency_ratio_permille, 1_000);
     }
 
     #[test]
@@ -1323,7 +1338,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_runtime_only_adds_credit_after_a_same_session_follow_up() {
+    fn agent_runtime_never_increases_credited_human_time() {
         let prompt = event("prompt", 0, EventKind::PromptSubmitted, ActorRole::Human);
         let agent = event("agent", 240_000, EventKind::ToolFinished, ActorRole::Agent);
         let mut follow_up = event(
@@ -1337,10 +1352,11 @@ mod tests {
         assert_eq!(unattended.union_millis, 240_000);
         assert_eq!(unattended.credited_millis, 0);
         let attended = account_time(&[prompt.clone(), agent.clone(), follow_up.clone()], config);
-        assert_eq!(attended.credited_millis, 240_000);
+        assert_eq!(attended.credited_millis, 10_000);
+        assert_eq!(attended.credited_millis, attended.human_active_millis);
         follow_up.session = "unrelated".into();
         let unrelated = account_time(&[prompt, agent, follow_up], config);
-        assert_eq!(unrelated.credited_millis, 120_000);
+        assert_eq!(unrelated.credited_millis, 0);
     }
 
     #[test]

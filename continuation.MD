@@ -2,7 +2,26 @@
 
 **First deliverable: a fresh CLI installation can sign in, sync one synthetic session, and show that session on the correct dashboard.** Prioritize this over new collectors or score tuning.
 
-Reviewed 2026-12-02 against the current working tree and live host. Rust workspace tests and strict Clippy passed in the preceding session. Local synthetic CLI-to-API sync passed with timers and a transcript. The public upload route is reachable, but authenticated production sync and deployment remain open. The local API and web dev servers are currently stopped (ports 3000 and 3001 refuse connections); they were left stopped per the request to stop them. Do not describe them as running without rechecking.
+Reviewed 2026-12-07 against the current working tree. Rust workspace tests and strict Clippy passed in the preceding session. A synthetic local CLI-to-API sync passed with timers and a transcript. Fresh loopback checks returned HTTP 200 for the web app on port 3001 and API health on port 3000; both local dev services are running. Authenticated production sync and deployment remain unverified. The compatibility page now includes per-integration privacy disclosures and keeps browser-chat capture out of the feature-fit score.
+
+## Compatibility sync check — 2026-12-07
+
+- Copilot CLI and Cline project hooks are now explicitly accepted by the server sync validator. Added focused server validation coverage for each emitted lifecycle, prompt, and tool event; added installer coverage for preserving existing hooks and setting executable permissions.
+- `cargo fmt --all` and the focused server and CLI tests pass. The CLI package is named `hackai` in Cargo, not `hackai-cli`.
+- Added a privacy-preserving ACP stdio agent proxy. It relays frames byte-for-byte and records derived prompt features plus lifecycle/tool markers only when the project is tracked and not paused. The server accepts the new `acp` source and turn markers. ACP clients still need manual command configuration; editor integration and remote ACP transport are open. Browser chat remains intentionally out of scope; T3 has no distinct adapter; remote collection is host-local; automatic WakaTime dual-forwarding is still open.
+- Rechecked local services after the initial sandboxed probe: web `/compatibility` and API `/healthz` both return HTTP 200 on loopback. PostgreSQL on localhost:5432 is unavailable, so database-backed sync and authenticated OIDC cannot be verified in this environment.
+
+## Dashboard graph and ACP proxy check — 2026-12-07
+
+- The dashboard session graph now plots human credited time and striped, uncredited agent runtime only. Softer rounded bars use each harness color; Hacker Score remains in its own metric and comparison views instead of sharing the time axis.
+- Built a fake local ACP agent and drove `session/new`, `session/prompt`, tool-call updates, and `session/close` through `hackai acp proxy`. The frame round-trip completed; the private prompt text was absent from local logs; `hackai process <repo>` produced one dialogue turn from the events.
+- `cargo test --workspace --offline` passed before the relay's bounded-memory refactor. After that refactor, ACP relay/prompt tests and the ACP privacy test passed; strict Clippy and web typecheck passed. Local root, compatibility page, and API health returned HTTP 200.
+- Still open: native ACP editor configuration, real ACP agent versions, authenticated production sync/deployment, native lifecycle verification across supported harnesses, WakaTime dual-forwarding, and remote-host forwarding.
+
+## WakaTime authentication compatibility — 2026-12-07
+
+- Fixed the heartbeat endpoint's auth mismatch: WakaTime plugins send `Authorization: Basic <base64(api_key)>`, while HackAI previously accepted only Bearer tokens there. Only the WakaTime heartbeat route decodes this scheme and hashes the resulting HackAI API key through the existing revocation/ban check; other API routes keep their existing auth behavior.
+- Added decoder tests for valid raw API keys, case-insensitive Basic scheme, malformed values, and rejected username/password pairs. Updated API and compatibility docs. Automatic dual-forwarding is still an open feature.
 
 ## Current status on 2026-12-02
 
@@ -259,3 +278,18 @@ For each phase record the failing fixture, changed files, verification commands 
 - Prevented malformed harness session IDs from poisoning every future sync: hook prompt/tool events now preserve valid IDs and replace empty, overlong, control-character, or bidi IDs with a stable SHA-256-derived local identifier before writing either event log. This matches the server's 128-byte safe-metadata validation while avoiding raw identifiers in sync. `cargo fmt --all --check` and `git diff --check` pass; no tests were run.
 - Corrected harness error parsing: `error: false`, zero, null, and empty strings/containers no longer count as failures; explicit true, nonzero, and nonempty error values still do. This avoids inflating tool-error metrics from structured hook payloads. Formatting and diff checks pass; harness fixtures were not run.
 - Pruned annotation fields that were transmitted but discarded by the server: `applied` and `discount_permille` are now omitted from the client sync payload and removed from the server DTO. The server still initializes stored annotations as unapplied with zero discount; old local JSON keys remain tolerated as unknown fields. Updated the API example. Formatting and diff checks pass; no sync request was run.
+
+## Dashboard reference and harness marks — 2026-12-07
+
+- Changed the dashboard activity chart to daily bars, hourly bars for Today, and weekly aggregation for ranges longer than 60 days. Human time is solid and capped at credited human seconds; estimated agent runtime is striped and explicitly uncredited. Hacker Score stays in its separate metric row, with no score line on the time chart. Removed the duplicated page-level Activity heading; sync/demo status now sits in the overview heading.
+- Added harness marks to the chart legend and language marks for each project's main and auxiliary languages. Replaced hand-drawn harness approximations with local SVG assets; unknown tools use a neutral initial. Added asset license/source notes.
+- WakaTime heartbeat bulk ingest now accepts its standard Basic API-key header while other endpoints retain Bearer/cookie auth. Auth decoding tests cover valid raw keys, malformed headers, and username/password pairs.
+- Verification: Rust format check, 33 server unit tests, strict server Clippy, web typecheck, and production web build passed. Existing local web and API health endpoints both returned HTTP 200. No production deploy or authenticated production sync was performed.
+
+## Dashboard and CLI sync follow-up — 2026-12-07
+
+- Recent dashboard sessions are now grouped by date, project, and harness. Project names lead each group; session titles stay hidden until the harness group is expanded. Harness marks use the local SVG asset set.
+- Redesigned the workspace navigation with a compact brand mark, clearer workspace/account hierarchy, distinct active-page cue, page-specific top bar label, and the existing responsive shadcn drawer behavior. Increased the agent-time hatch stroke weight in the dashboard chart.
+- CLI credential selection now honors `HACKAI_API_KEY` as an explicit selected-server override before saved keys. Added focused coverage for server scoping and environment precedence. API credentials do not use the system keychain. Legacy queue MACs that depended on the old keychain format now fail with a non-destructive recovery message instead of prompting; those queues remain preserved, and clearing them is an explicit user choice.
+- Verification: full offline Rust workspace tests and strict Clippy passed; web typecheck and isolated production build passed. The production build used `.next-verify` so it would not overwrite the running dev output; that temporary 288 MiB cache was removed. Local `/api/v1/health` and `/dashboard` both returned HTTP 200.
+- Still open: authenticated production CLI sync and production deployment were not performed. Native harness lifecycle coverage remains incomplete. The local smoke check validates route availability, not the user's production credentials or data correctness.

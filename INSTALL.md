@@ -1,0 +1,58 @@
+# Install HackAI
+
+Pick your operating system, paste the command into your terminal, and press Enter. You can also get the command for your device on the [Downloads page](https://hackai.crabby605.hackclub.app/downloads).
+
+## macOS or Linux
+
+Open Terminal and run:
+
+```bash
+curl -fsSL https://github.com/crabby605/hackai/releases/latest/download/install-cli.sh | bash
+```
+
+Then run `hackai --version`. If your shell says `command not found`, follow the installer's PATH instructions or run `~/.local/bin/hackai --version` to check the binary directly.
+
+## Windows x64
+
+Open PowerShell and run:
+
+```powershell
+irm https://github.com/crabby605/hackai/releases/latest/download/install.ps1 | iex
+```
+
+Open a new PowerShell window and run `hackai --version`. The installer adds HackAI to your user PATH. The execution policy flag applies only to the installer process.
+
+## Install by downloading a file
+
+If you'd rather download the CLI yourself, open the [latest release](https://github.com/crabby605/hackai/releases/latest) and choose the archive under **Assets**.
+
+| Your computer | Download |
+|---|---|
+| Mac with an Apple chip | `hackai-macos-aarch64.tar.gz` |
+| Mac with an Intel chip | `hackai-macos-x86_64.tar.gz` |
+| Linux on Intel or AMD | `hackai-linux-x86_64.tar.gz` |
+| Linux on ARM64 | `hackai-linux-aarch64.tar.gz` |
+| Windows x64 | `hackai-windows-x86_64.zip` |
+
+On a Mac, **Apple menu → About This Mac** shows which chip or processor you have. Extract the archive, then open a terminal in the extracted folder. Run `./hackai --version` on macOS or Linux, or `.\hackai.exe --version` on Windows. To use `hackai` from any folder, use the installer above or move the binary into a directory on your PATH.
+
+## Connect your first project
+
+1. Open a terminal in your Git project folder.
+2. Run `hackai login`. Follow the browser prompts to sign in.
+3. Run `hackai track` and answer the setup prompts. Enable dashboard sync if you want this project's activity on the website.
+4. Run `hackai sync`, then open your [dashboard](https://hackai.crabby605.hackclub.app/dashboard).
+
+If you prefer an API key, choose **API key** on the [Downloads page](https://hackai.crabby605.hackclub.app/downloads). Download `.hackai.cfg` into the project folder and start at step 3. Keep that file out of Git.
+
+For tracking on your device only, skip sign-in and run `hackai track --local-only`. Open `hackai dash` to review it in the terminal.
+
+## For coding agents
+
+- If the request is to install HackAI, run only the installer for the current operating system and verify the result. Report the installed version and path.
+- Download from the official GitHub release URLs above. The installers verify the binary checksum. Reuse an existing installation if it already meets the requested version.
+- To install a specific release, replace `releases/latest/download` with `releases/download/<tag>` in the download URL. Also pass `--version <tag>` to the Unix installer (for the piped command, use `bash -s -- --version <tag>`) or `-Version <tag>` to the PowerShell script.
+- When project setup is requested, confirm the target folder is a Git repository. Use `hackai track --local-only` for local setup or `hackai track --dashboard` when the user has chosen dashboard sync. Let the user complete browser pairing or supply their own local config. Keep API keys out of logs, chat, and Git.
+- If dashboard setup was requested and credentials are available, run `hackai whoami` and `hackai sync` from the project. Report whether sync succeeded. If pairing or a setup prompt needs the user's input, tell them which step is waiting.
+
+See the [CLI guide](docs/CLI.md) for commands and harness coverage.

@@ -1,0 +1,12 @@
+{
+  "mcp": {
+    "hackai": {
+      "command": [
+        "hackai",
+        "mcp"
+      ],
+      "enabled": true,
+      "type": "local"
+    }
+  }
+}

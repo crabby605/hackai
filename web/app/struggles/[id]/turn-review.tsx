@@ -10,6 +10,83 @@ export type ReviewTurn = {
   agent_summary: string
   impact: string
   next_step: string
+  annotations?: TurnAnnotation[]
+}
+
+type TurnAnnotation = { kind: "advisory" | "feedback"; label: string | null; note: string | null; recorded_at: string | null; applied: boolean }
+
+type TurnGroup = { turns: ReviewTurn[]; first: ReviewTurn; last: ReviewTurn }
+
+function collapseRepeats(turns: ReviewTurn[]): TurnGroup[] {
+  const sorted = [...turns].sort((a, b) => a.turn - b.turn)
+  const groups: TurnGroup[] = []
+  for (const turn of sorted) {
+    const last = groups.at(-1)
+    const previous = last?.last
+    const hasAnnotation = (turn.annotations ?? []).length > 0
+    const previousHasAnnotation = (previous?.annotations ?? []).length > 0
+    const sameSummary = previous && previous.turn + 1 === turn.turn
+      && previous.user_summary === turn.user_summary
+      && !hasAnnotation && !previousHasAnnotation
+    if (sameSummary && last) {
+      last.last = turn
+      last.turns.push(turn)
+    } else {
+      groups.push({ turns: [turn], first: turn, last: turn })
+    }
+  }
+  return groups
+}
+
+function repeatedValues(turns: ReviewTurn[], field: "agent_summary" | "impact" | "next_step") {
+  const groups: Array<{ value: string; first: number; last: number }> = []
+  for (const turn of turns) {
+    const value = turn[field]
+    const previous = groups.at(-1)
+    if (previous?.value === value && previous.last + 1 === turn.turn) previous.last = turn.turn
+    else groups.push({ value, first: turn.turn, last: turn.turn })
+  }
+  return groups
+}
+
+function annotationsFor(turns: ReviewTurn[]) {
+  const grouped = new Map<string, { annotation: TurnAnnotation; turnNumbers: number[] }>()
+  for (const turn of turns) {
+    for (const annotation of turn.annotations ?? []) {
+      const key = `${annotation.kind}\u0000${annotation.recorded_at ?? ""}\u0000${annotation.label ?? ""}\u0000${annotation.note ?? ""}`
+      const item = grouped.get(key) ?? { annotation, turnNumbers: [] }
+      if (!item.turnNumbers.includes(turn.turn)) item.turnNumbers.push(turn.turn)
+      grouped.set(key, item)
+    }
+  }
+  return [...grouped.values()]
+}
+
+function annotationBadges(turns: ReviewTurn[]) {
+  const badges = new Map<string, TurnAnnotation>()
+  for (const turn of turns) {
+    for (const annotation of turn.annotations ?? []) {
+      badges.set(`${annotation.kind}:${annotation.label ?? ""}`, annotation)
+    }
+  }
+  return [...badges.values()]
+}
+
+function annotationTurns(turnNumbers: number[]) {
+  const sorted = [...turnNumbers].sort((a, b) => a - b)
+  if (sorted.length > 1 && sorted.every((turn, index) => index === 0 || turn === sorted[index - 1] + 1)) {
+    return `Turns ${sorted[0]}–${sorted.at(-1)}`
+  }
+  return `${sorted.length === 1 ? "Turn" : "Turns"} ${sorted.join(", ")}`
+}
+
+function annotationDate(value: string | null) {
+  if (!value) return ""
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ""
+  const options: Intl.DateTimeFormatOptions = { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }
+  if (date.getFullYear() !== new Date().getFullYear()) options.year = "numeric"
+  return new Intl.DateTimeFormat(undefined, options).format(date)
 }
 
 const PAGE_SIZE = 20
@@ -24,7 +101,8 @@ export function TurnReview({ turns }: { turns: ReviewTurn[] }) {
     groups.set(turn.next_step, group)
   }
   const patterns = [...groups.entries()].sort((a, b) => b[1].length - a[1].length)
-  const timeline = selected === null ? turns : groups.get(selected) ?? []
+  const selectedTurns = (selected === null ? turns : groups.get(selected) ?? []).toSorted((a, b) => a.turn - b.turn)
+  const timeline = collapseRepeats(selectedTurns)
   const pageCount = Math.ceil(timeline.length / PAGE_SIZE)
 
   if (!turns.length) return <p className="empty">No derived dialogue trace is stored for this session.</p>
@@ -54,20 +132,35 @@ export function TurnReview({ turns }: { turns: ReviewTurn[] }) {
       </CardContent>
     </Card>
     <details className="rounded-xl border bg-card" open={selected !== null || undefined}>
-      <summary className="cursor-pointer p-4 font-medium">Turn timeline · {timeline.length} turns</summary>
+      <summary className="cursor-pointer p-4 font-medium">Turn timeline · {selectedTurns.length} turns</summary>
       <ol className="divide-y border-t">
-        {timeline.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map(turn => <li key={turn.turn}>
-          <details>
-            <summary className="cursor-pointer px-4 py-3 text-sm">
-              <strong>Turn {turn.turn}</strong><span className="ml-2 text-muted-foreground">{turn.impact}</span>
-            </summary>
-            <div className="space-y-2 px-4 pb-4 text-sm">
-              <p>{turn.user_summary}</p>
-              <p>{turn.agent_summary}</p>
-              <p><strong>Next step</strong> {turn.next_step}</p>
+        {timeline.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map(({ turns: groupTurns, first, last }) => {
+          const annotations = annotationsFor(groupTurns)
+          return <li key={`${first.turn}-${last.turn}`} className={`grid gap-3 px-4 py-3 ${annotations.length ? "md:grid-cols-[minmax(0,1fr)_minmax(16rem,0.42fr)]" : "grid-cols-1"}`}>
+            <div className="relative min-w-0 border-l pl-5">
+              <span aria-hidden="true" className="absolute -left-[0.4rem] top-3 size-3 rounded-full border-2 border-background bg-foreground" />
+              <details>
+                <summary className="cursor-pointer py-1 text-sm">
+                  <strong>{groupTurns.length > 1 ? `Turns ${first.turn}–${last.turn}` : `Turn ${first.turn}`}</strong>
+                  {groupTurns.length > 1 && <span className="ml-2 text-muted-foreground">{groupTurns.length} turns with the same direction</span>}
+                  {annotationBadges(groupTurns).map(annotation => <span key={`${annotation.kind}-${annotation.label}`} className="ml-2 inline-flex rounded border border-violet-400/40 px-2 py-0.5 text-xs text-violet-200">{annotation.kind === "advisory" ? "Annotation" : "Feedback"}{annotation.label ? ` · ${annotation.label}` : ""}</span>)}
+                </summary>
+                <div className="space-y-2 pb-2 pt-1 text-sm">
+                  <p><strong>Direction</strong> {first.user_summary}</p>
+                  {repeatedValues(groupTurns, "agent_summary").map(item => <p key={`agent-${item.first}`}><strong>Agent</strong> {item.value}{item.first !== item.last && <span className="text-muted-foreground"> · Turns {item.first}–{item.last}</span>}</p>)}
+                  {repeatedValues(groupTurns, "impact").map(item => <p key={`impact-${item.first}`}><strong>Impact</strong> {item.value}{item.first !== item.last && <span className="text-muted-foreground"> · Turns {item.first}–{item.last}</span>}</p>)}
+                  {repeatedValues(groupTurns, "next_step").map(item => <p key={`next-${item.first}`}><strong>Next step</strong> {item.value}{item.first !== item.last && <span className="text-muted-foreground"> · Turns {item.first}–{item.last}</span>}</p>)}
+                </div>
+              </details>
             </div>
-          </details>
-        </li>)}
+            {annotations.length > 0 && <aside className="space-y-2 md:pt-1" aria-label="Feedback and annotations for these turns">
+              {annotations.map(({ annotation, turnNumbers }) => <div key={`${annotation.recorded_at}-${annotation.label}-${annotation.note}`} className="rounded-lg border bg-muted/30 p-3 text-sm">
+                <p className="m-0 text-xs font-medium text-muted-foreground">{annotation.kind === "advisory" ? "Annotation" : "Agent feedback"} · {annotationTurns(turnNumbers)}{annotation.kind === "advisory" ? ` · ${annotation.applied ? "Verified" : "Awaiting review"}` : ""}{annotationDate(annotation.recorded_at) ? ` · ${annotationDate(annotation.recorded_at)}` : ""}</p>
+                {annotation.note && <p className="mb-0 mt-2">{annotation.note}</p>}
+              </div>)}
+            </aside>}
+          </li>
+        })}
       </ol>
       {pageCount > 1 && <nav aria-label="Timeline pages" className="flex flex-wrap items-center justify-between gap-2 border-t p-4">
         <Button variant="outline" size="sm" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous</Button>

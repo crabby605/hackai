@@ -1,5 +1,6 @@
 "use client"
 
+import { FirstSync } from "./first-sync"
 import { useState } from "react"
 import Link from "next/link"
 import { Badge } from "@/components/ui/badge"
@@ -38,7 +39,7 @@ function CopyCommand({ value }: { value: string }) {
   </div>
 }
 
-export function DownloadSetup({ release, signedIn }: { release: ReleaseInfo; signedIn: boolean }) {
+export function DownloadSetup({ release, signedIn, firstSync, initiallySynced }: { release: ReleaseInfo; signedIn: boolean; firstSync: boolean; initiallySynced: boolean }) {
   const [system, setSystem] = useState<System>("macOS")
   const [method, setMethod] = useState<"browser" | "key">("browser")
   const [key, setKey] = useState("")
@@ -128,11 +129,11 @@ export function DownloadSetup({ release, signedIn }: { release: ReleaseInfo; sig
     </Card>
 
     <Card>
-      <CardHeader><CardTitle>3. Track and sync</CardTitle></CardHeader>
+      <CardHeader><CardTitle>3. Track a folder and sync</CardTitle><CardDescription>Open a terminal in the Git project folder you want to track, then run these commands.</CardDescription></CardHeader>
       <CardContent className="space-y-4">
         <CopyCommand value={"hackai track --dashboard\nhackai whoami\nhackai sync"} />
         <p className="text-sm text-muted-foreground">Tracking starts a background worker when your system scheduler is available.</p>
-        <Link href="/dashboard" className={buttonVariants({ variant: "outline" })}>Open dashboard</Link>
+        {firstSync ? <FirstSync initiallySynced={initiallySynced} /> : <Link href="/dashboard" className={buttonVariants({ variant: "outline" })}>Open dashboard</Link>}
       </CardContent>
     </Card>
   </section>

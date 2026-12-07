@@ -14,24 +14,16 @@
     ],
     "PreInvocation": [
       {
-        "hooks": [
-          {
-            "command": "hackai harness hook --repo . --harness antigravity --event pre-invocation",
-            "timeout": 5,
-            "type": "command"
-          }
-        ]
+        "command": "hackai harness hook --repo . --harness antigravity --event pre-invocation",
+        "timeout": 5,
+        "type": "command"
       }
     ],
     "Stop": [
       {
-        "hooks": [
-          {
-            "command": "hackai harness hook --repo . --harness antigravity --event stop",
-            "timeout": 5,
-            "type": "command"
-          }
-        ]
+        "command": "hackai harness hook --repo . --harness antigravity --event stop",
+        "timeout": 5,
+        "type": "command"
       }
     ]
   }

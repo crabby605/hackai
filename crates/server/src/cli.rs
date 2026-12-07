@@ -33,6 +33,7 @@ pub fn routes() -> axum::Router<AppState> {
         .route("/api/v1/cli/pairings/complete", post(complete_pairing))
         .route(hackai_schema::routes::PAIR_STATUS, post(pairing_status))
         .route(hackai_schema::routes::ME, get(me))
+        .route("/api/v1/me/username", post(claim_username))
         .route("/api/v1/me/profile", post(set_profile))
         .route(
             "/api/v1/me/username-availability/{username}",
@@ -58,6 +59,7 @@ pub struct PairingStatusBody {
 /// Next.js frontend expects from GET /api/v1/me.
 #[derive(Clone, Debug, Serialize)]
 pub struct Me {
+    pub needs_username: bool,
     pub id: String,
     pub username: String,
     pub display_name: Option<String>,
@@ -383,7 +385,7 @@ async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Me
         .ok_or(StatusCode::UNAUTHORIZED)?;
     let row = sqlx::query(
         "SELECT id, username, display_name, email, slack_id, avatar_url, country_code, \
-                 profile_public, leaderboard_opt_out, is_admin \
+                 profile_public, leaderboard_opt_out, is_admin, needs_username \
              FROM users WHERE auth_subject = $1",
     )
     .bind(&sub)
@@ -392,6 +394,9 @@ async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Me
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .ok_or(StatusCode::NOT_FOUND)?;
     Ok(Json(Me {
+        needs_username: row
+            .try_get("needs_username")
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
         id: row
             .try_get::<i64, _>("id")
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -421,6 +426,47 @@ pub struct ProfileBody {
 
 /// Username rule mirrored from the frontend: lowercase alphanumerics and single
 /// hyphens, 3–30 chars, no leading/trailing/consecutive hyphens.
+#[derive(Deserialize)]
+struct UsernameClaim {
+    username: String,
+}
+
+async fn claim_username(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<UsernameClaim>,
+) -> Result<StatusCode, StatusCode> {
+    let sub = crate::auth::extract_current_user(&state.auth, &state.db, &headers)
+        .await
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let username = body.username.trim().to_ascii_lowercase();
+    if !username_valid(&username) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let result = sqlx::query(
+        "UPDATE users SET username = $1, needs_username = FALSE
+         WHERE auth_subject = $2 AND needs_username",
+    )
+    .bind(username)
+    .bind(sub)
+    .execute(&state.db)
+    .await
+    .map_err(|error| {
+        if error
+            .as_database_error()
+            .is_some_and(|error| error.is_unique_violation())
+        {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+    })?;
+    if result.rows_affected() == 0 {
+        return Err(StatusCode::CONFLICT);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 fn username_valid(s: &str) -> bool {
     let bytes = s.as_bytes();
     if !(3..=30).contains(&bytes.len()) {
@@ -486,7 +532,7 @@ async fn set_profile(
     }
 
     sqlx::query(
-        "UPDATE users SET username = $1, profile_public = $2, country_code = $3, \
+        "UPDATE users SET username = $1, needs_username = FALSE, profile_public = $2, country_code = $3, \
                  leaderboard_opt_out = $4 WHERE id = $5",
     )
     .bind(&username)
@@ -500,7 +546,7 @@ async fn set_profile(
 
     let row = sqlx::query(
         "SELECT id, username, display_name, email, slack_id, avatar_url, country_code, \
-                 profile_public, leaderboard_opt_out, is_admin \
+                 profile_public, leaderboard_opt_out, is_admin, needs_username \
              FROM users WHERE id = $1",
     )
     .bind(user_id)
@@ -510,6 +556,9 @@ async fn set_profile(
     .ok_or(StatusCode::NOT_FOUND)?;
 
     Ok(Json(Me {
+        needs_username: row
+            .try_get("needs_username")
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
         id: row
             .try_get::<i64, _>("id")
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?

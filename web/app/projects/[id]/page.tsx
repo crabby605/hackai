@@ -33,13 +33,19 @@ interface EpisodeSummary {
   human_seconds: number
   agent_seconds: number
   credited_seconds: number
+  pre_init_review_status?: "not_applicable" | "pending" | "approved" | "rejected"
+  pending_review_seconds?: number
   resolved: boolean
   attempts: number
   pesdo_score_permille: number | null
 }
 
 function formatDate(value: string | null): string {
-  return value ? new Date(value).toLocaleString() : "—"
+  if (!value) return "—"
+  const date = new Date(value)
+  return /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ? date.toLocaleDateString(undefined, { timeZone: "UTC" })
+    : date.toLocaleString()
 }
 
 function formatDuration(seconds: number): string {
@@ -84,10 +90,10 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
   if ((await isDemoModeEnabled()) && !project) {
     project = { id, name: "ironbind", total_seconds: 14_460, human_seconds: 8_640, agent_seconds: 5_820, last_active: new Date().toISOString(), episodes: 4, git_url: "https://github.com/hackclub/ironbind", rollups: [{ day: "2026-11-22", total_seconds: 3_840, human_seconds: 2_520, agent_seconds: 1_320 }, { day: "2026-11-24", total_seconds: 4_920, human_seconds: 2_760, agent_seconds: 2_160 }, { day: "2026-11-25", total_seconds: 5_700, human_seconds: 3_360, agent_seconds: 2_340 }] }
     episodes = [
-      { id: "preview-4", started_at: "2026-11-25T13:30:00Z", ended_at: "2026-11-25T14:50:00Z", duration: 4_800, human_seconds: 2_820, agent_seconds: 1_980, credited_seconds: 4_800, resolved: true, attempts: 2, pesdo_score_permille: 824 },
-      { id: "preview-3", started_at: "2026-11-24T10:20:00Z", ended_at: "2026-11-24T11:45:00Z", duration: 5_100, human_seconds: 2_760, agent_seconds: 2_340, credited_seconds: 5_100, resolved: true, attempts: 3, pesdo_score_permille: 771 },
-      { id: "preview-2", started_at: "2026-11-22T12:10:00Z", ended_at: "2026-11-22T13:20:00Z", duration: 4_200, human_seconds: 2_520, agent_seconds: 1_680, credited_seconds: 4_200, resolved: false, attempts: 2, pesdo_score_permille: 694 },
-      { id: "preview-1", started_at: "2026-11-21T10:30:00Z", ended_at: "2026-11-21T11:15:00Z", duration: 2_700, human_seconds: 540, agent_seconds: 2_160, credited_seconds: 2_700, resolved: true, attempts: 1, pesdo_score_permille: 736 },
+      { id: "preview-4", started_at: "2026-11-25T13:30:00Z", ended_at: "2026-11-25T14:50:00Z", duration: 4_800, human_seconds: 2_820, agent_seconds: 1_980, credited_seconds: 2_820, resolved: true, attempts: 2, pesdo_score_permille: 824 },
+      { id: "preview-3", started_at: "2026-11-24T10:20:00Z", ended_at: "2026-11-24T11:45:00Z", duration: 5_100, human_seconds: 2_760, agent_seconds: 2_340, credited_seconds: 2_760, resolved: true, attempts: 3, pesdo_score_permille: 771 },
+      { id: "preview-2", started_at: "2026-11-22T12:10:00Z", ended_at: "2026-11-22T13:20:00Z", duration: 4_200, human_seconds: 2_520, agent_seconds: 1_680, credited_seconds: 2_520, resolved: false, attempts: 2, pesdo_score_permille: 694 },
+      { id: "preview-1", started_at: "2026-11-21T10:30:00Z", ended_at: "2026-11-21T11:15:00Z", duration: 2_700, human_seconds: 540, agent_seconds: 2_160, credited_seconds: 540, resolved: true, attempts: 1, pesdo_score_permille: 736 },
     ]
   }
 
@@ -103,7 +109,7 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
     <PesdoHistory episodes={recordedEpisodes} />
     <div className="project-stats" aria-label="Project activity summary"><Card><CardHeader><CardDescription>Human time</CardDescription><CardTitle>{formatDuration(project.human_seconds)}</CardTitle></CardHeader><CardContent>{humanPct}% of recorded time</CardContent></Card><Card><CardHeader><CardDescription>Agent time</CardDescription><CardTitle>{formatDuration(project.agent_seconds)}</CardTitle></CardHeader><CardContent>{agentPct}% of recorded time</CardContent></Card><Card><CardHeader><CardDescription>Sessions</CardDescription><CardTitle>{project.episodes}</CardTitle></CardHeader><CardContent>{recordedEpisodes.filter((episode) => episode.resolved).length} resolved</CardContent></Card></div>
     <Separator />
-    <Card className="project-section" aria-labelledby="session-heading"><CardHeader><CardTitle id="session-heading">Sessions</CardTitle></CardHeader><CardContent>{recordedEpisodes.length ? <div className="episode-list">{recordedEpisodes.map((episode, index) => { const older = recordedEpisodes[index + 1]?.pesdo_score_permille ?? undefined; return <article key={episode.id}><div><Badge variant={episode.resolved ? "secondary" : "outline"}>{episode.resolved ? "Resolved" : "Needs review"}</Badge><span>{formatDate(episode.started_at)} · {episode.attempts} pass{episode.attempts === 1 ? "" : "es"}</span></div><div><b>{formatDuration(episode.human_seconds + episode.agent_seconds)} recorded</b><span>{formatDuration(episode.credited_seconds)} credited</span><span>{episode.pesdo_score_permille == null ? "Not scored" : `${episode.pesdo_score_permille / 10}% · ${scoreDelta(episode.pesdo_score_permille, older)}`}</span></div></article> })}</div> : <p className="empty">No sessions recorded for this project.</p>}</CardContent></Card>
+    <Card className="project-section" aria-labelledby="session-heading"><CardHeader><CardTitle id="session-heading">Sessions</CardTitle></CardHeader><CardContent>{recordedEpisodes.length ? <div className="episode-list">{recordedEpisodes.map((episode, index) => { const older = recordedEpisodes[index + 1]?.pesdo_score_permille ?? undefined; const pendingReview = episode.pre_init_review_status === "pending"; return <article key={episode.id}><div><Badge variant={pendingReview ? "outline" : episode.resolved ? "secondary" : "outline"} className={pendingReview ? "pending-review-badge" : ""}>{pendingReview ? "Needs authenticity review" : episode.resolved ? "Resolved" : "Needs review"}</Badge><span>{formatDate(episode.started_at)} · {episode.attempts} pass{episode.attempts === 1 ? "" : "es"}</span></div><div><b>{formatDuration(episode.human_seconds + episode.agent_seconds)} recorded</b>{pendingReview ? <span className="pending-review-label">{formatDuration(Math.min(episode.pending_review_seconds ?? 0, episode.human_seconds))} pending admin review</span> : <span>{formatDuration(episode.credited_seconds)} credited</span>}<span>{episode.pesdo_score_permille == null ? "Not scored" : `${episode.pesdo_score_permille / 10}% · ${scoreDelta(episode.pesdo_score_permille, older)}`}</span></div></article> })}</div> : <p className="empty">No sessions recorded for this project.</p>}</CardContent></Card>
     {project.rollups.length > 0 && <Card className="project-section" aria-labelledby="rollups-heading"><CardHeader><CardTitle id="rollups-heading">Daily activity</CardTitle><CardDescription>Recorded time combines estimated human activity and agent runtime. Credited time is calculated separately.</CardDescription></CardHeader><CardContent><Table><TableHeader><TableRow><TableHead>Day</TableHead><TableHead>Recorded</TableHead><TableHead>Human</TableHead><TableHead>Agent</TableHead><TableHead>Credited</TableHead></TableRow></TableHeader><TableBody>{project.rollups.map((rollup) => <TableRow key={rollup.day}><TableCell>{rollup.day}</TableCell><TableCell>{formatDuration(rollup.human_seconds + rollup.agent_seconds)}</TableCell><TableCell>{formatDuration(rollup.human_seconds)}</TableCell><TableCell>{formatDuration(rollup.agent_seconds)}</TableCell><TableCell>{formatDuration(rollup.total_seconds)}</TableCell></TableRow>)}</TableBody></Table></CardContent></Card>}
   </section>
 }

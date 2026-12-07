@@ -15,7 +15,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const HARNESSES: [&str; 7] = [
+const HARNESSES: [&str; 9] = [
     "codex",
     "claude-code",
     "opencode",
@@ -23,6 +23,8 @@ const HARNESSES: [&str; 7] = [
     "aider",
     "cursor",
     "windsurf",
+    "copilot",
+    "cline",
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -39,13 +41,13 @@ pub fn install(repo: &Path, scope: InstallScope, policy: &str) -> io::Result<()>
         InstallScope::Global => dirs::home_dir()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "home directory not found"))?,
     };
-    install_adapters(&root)?;
+    install_adapters_for_scope(&root, matches!(scope, InstallScope::Project))?;
     install_skill(&root, scope, policy)?;
     println!(
-        "Installed local integrations for Codex, Claude Code, Gemini CLI, OpenCode, Antigravity, Cursor, and Windsurf; available signals vary by harness."
+        "Installed local integrations for Codex, Claude Code, Gemini CLI, OpenCode, Antigravity, Cursor, Windsurf, GitHub Copilot CLI, and Cline where supported; available signals vary by harness."
     );
     println!(
-        "Aider: run `hackai harness aider -- --message \"…\"` (or pass normal Aider arguments).\nHook adapters retain prompt text only in process memory and write stripped local events."
+        "Aider: run `hackai harness aider -- --message \"…\"` (or pass normal Aider arguments).\nCline: enable Hooks in Cline settings; Cline hooks currently run on macOS/Linux. Existing hook scripts are preserved.\nHook adapters retain prompt text only in process memory and write stripped local events."
     );
     Ok(())
 }
@@ -54,12 +56,20 @@ pub fn install(repo: &Path, scope: InstallScope, policy: &str) -> io::Result<()>
 /// used by `hackai track`, so a folder starts collecting immediately even if
 /// the optional annotation policy cannot be fetched yet.
 pub fn install_adapters(repo: &Path) -> io::Result<()> {
+    install_adapters_for_scope(repo, true)
+}
+
+fn install_adapters_for_scope(repo: &Path, project_scope: bool) -> io::Result<()> {
     install_codex(repo)?;
     install_claude(repo)?;
     install_antigravity(repo)?;
     install_opencode_plugin(repo)?;
     install_cursor(repo)?;
     install_windsurf(repo)?;
+    install_copilot(repo)?;
+    if project_scope {
+        install_cline(repo)?;
+    }
     install_mcp_configs(repo)?;
     install_tracking_commands(repo)
 }
@@ -163,6 +173,14 @@ fn install_mcp_configs(root: &Path) -> io::Result<()> {
         json!({"mcpServers": {"hackai": {"command": "hackai", "args": ["mcp"]}}}),
     )?;
     merge_json(
+        root.join(".roo/mcp.json"),
+        json!({"mcpServers": {"hackai": {"command": "hackai", "args": ["mcp"]}}}),
+    )?;
+    merge_json(
+        root.join(".amp/settings.json"),
+        json!({"amp.mcpServers": {"hackai": {"command": "hackai", "args": ["mcp"]}}}),
+    )?;
+    merge_json(
         root.join("opencode.json"),
         json!({"mcp": {"hackai": {"type": "local", "command": ["hackai", "mcp"], "enabled": true}}}),
     )?;
@@ -219,6 +237,7 @@ pub fn handle_hook(repo: &Path, harness: &str, event: &str) -> io::Result<bool> 
             "thread_id",
             "conversation_id",
             "trajectory_id",
+            "taskId",
         ],
     )
     .map(normalize_session_id)
@@ -237,6 +256,7 @@ pub fn handle_hook(repo: &Path, harness: &str, event: &str) -> io::Result<bool> 
                 event,
                 &session_id,
                 pasted_environment_hint,
+                source,
                 &signals,
             )?;
             Ok::<bool, io::Error>(signals.do_not_comply)
@@ -274,6 +294,82 @@ fn normalize_session_id(value: &str) -> String {
     format!("session-{}", &digest[..32])
 }
 
+pub fn configure_tmux_focus(disable: bool) -> io::Result<()> {
+    let pane = std::env::var("TMUX_PANE").map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "run this command inside a tmux pane",
+        )
+    })?;
+    if !disable {
+        let output = Command::new("tmux")
+            .args(["show-options", "-sv", "focus-events"])
+            .output()?;
+        if !output.status.success() || String::from_utf8_lossy(&output.stdout).trim() != "on" {
+            return Err(io::Error::other(
+                "enable tmux focus events with 'tmux set-option -s focus-events on', then try again",
+            ));
+        }
+    }
+    for (direction, hook) in [
+        ("in", "pane-focus-in[4517]"),
+        ("out", "pane-focus-out[4517]"),
+    ] {
+        let mut command = Command::new("tmux");
+        command.args(["set-hook", "-p", "-t", &pane]);
+        if disable {
+            command.args(["-u", hook]);
+        } else {
+            command.arg(hook).arg(format!(
+                "run-shell -b 'hackai harness focus-event --repo #{{q:pane_current_path}} --pane #{{pid}}:#{{pane_id}} --direction {direction}'",
+            ));
+        }
+        if !command.status()?.success() {
+            return Err(io::Error::other(format!(
+                "could not configure tmux hook {hook}"
+            )));
+        }
+    }
+    println!(
+        "HackAI tmux focus tracking {} for this pane.",
+        if disable { "disabled" } else { "enabled" }
+    );
+    Ok(())
+}
+
+pub fn record_tmux_focus(repo: &Path, pane: &str, direction: &str) -> io::Result<()> {
+    let event = match direction {
+        "in" => "focus-in",
+        "out" => "focus-out",
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid focus direction",
+            ));
+        }
+    };
+    let Ok(root) = state::root(repo) else {
+        return Ok(());
+    };
+    if !state::is_tracked(&root) || state::tracking_paused(&root)? {
+        return Ok(());
+    }
+    let pane_id = format!("{:x}", Sha256::digest(format!("tmux:{pane}").as_bytes()));
+    append_line(
+        &root,
+        "harness-events.jsonl",
+        &json!({
+            "schema_version": 1,
+            "harness": "tmux",
+            "event": event,
+            "session_id": pane_id,
+            "occurred_at_unix_ms": now_ms()?,
+            "tool_category": "other",
+            "outcome": "observed"
+        }),
+    )
+}
+
 pub fn run_aider(repo: &Path, args: &[String]) -> io::Result<()> {
     let root = state::root(repo)?;
     if state::is_tracked(&root)
@@ -281,7 +377,15 @@ pub fn run_aider(repo: &Path, args: &[String]) -> io::Result<()> {
         && let Some(prompt) = aider_message(args)?
     {
         let signals = classifier::classify_prompt(&prompt);
-        append_prompt_event(&root, "aider", "message", "aider-cli", false, &signals)?;
+        append_prompt_event(
+            &root,
+            "aider",
+            "message",
+            "aider-cli",
+            false,
+            &prompt,
+            &signals,
+        )?;
         if signals.do_not_comply {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -355,6 +459,62 @@ fn install_windsurf(root: &Path) -> io::Result<()> {
             "post_write_code": [{"command": "hackai harness hook --repo . --harness windsurf --event post-write-code"}]
         }}),
     )
+}
+
+fn install_copilot(root: &Path) -> io::Result<()> {
+    let hook = |event: &str| {
+        let command = format!("hackai harness hook --repo . --harness copilot --event {event}");
+        json!({
+            "type": "command",
+            "bash": command,
+            "powershell": command,
+            "cwd": ".",
+            "timeoutSec": 5
+        })
+    };
+    merge_json(
+        root.join(".github/hooks/hackai.json"),
+        json!({"version": 1, "hooks": {
+            "sessionStart": [hook("session-start")],
+            "userPromptSubmitted": [hook("user-prompt")],
+            "postToolUse": [hook("post-tool")],
+            "agentStop": [hook("turn-end")],
+            "sessionEnd": [hook("session-end")]
+        }}),
+    )
+}
+
+fn install_cline(root: &Path) -> io::Result<()> {
+    if cfg!(windows) {
+        return Ok(());
+    }
+    let hooks = root.join(".clinerules/hooks");
+    fs::create_dir_all(&hooks)?;
+    for (name, event) in [
+        ("TaskStart", "session-start"),
+        ("TaskResume", "session-resume"),
+        ("TaskCancel", "interrupt"),
+        ("UserPromptSubmit", "user-prompt"),
+        ("PreToolUse", "pre-tool"),
+        ("PostToolUse", "post-tool"),
+    ] {
+        let path = hooks.join(name);
+        if path.exists() {
+            continue;
+        }
+        fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\nexec hackai harness hook --repo . --harness cline --event {event}\n"
+            ),
+        )?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+        }
+    }
+    Ok(())
 }
 
 fn install_opencode_plugin(root: &Path) -> io::Result<()> {
@@ -500,6 +660,18 @@ fn find_prompt(value: &Value) -> Option<&str> {
         return Some(text);
     }
     if let Some(text) = value
+        .pointer("/userPromptSubmit/prompt")
+        .and_then(Value::as_str)
+    {
+        return Some(text);
+    }
+    if let Some(text) = value
+        .pointer("/taskStart/taskMetadata/initialTask")
+        .and_then(Value::as_str)
+    {
+        return Some(text);
+    }
+    if let Some(text) = value
         .pointer("/tool_info/user_prompt")
         .and_then(Value::as_str)
     {
@@ -565,6 +737,7 @@ fn append_prompt_event(
     event: &str,
     session_id: &str,
     pasted_environment_hint: bool,
+    prompt: &str,
     signals: &classifier::PromptSignals,
 ) -> io::Result<()> {
     let prompt_id = Uuid::new_v4().to_string();
@@ -574,11 +747,66 @@ fn append_prompt_event(
         &json!({
             "schema_version": 1, "harness": harness, "event": event,
             "session_id": session_id, "occurred_at_unix_ms": now_ms()?,
-            "pasted_environment_hint": pasted_environment_hint, "signals": signals,
+            "pasted_environment_hint": pasted_environment_hint,
+            "prompt_features": {
+                "char_len": u32::try_from(prompt.chars().count()).unwrap_or(u32::MAX),
+                "has_attachment": pasted_environment_hint,
+                "has_code_fence": prompt.contains("```"),
+                "fullcaps": signals.all_caps,
+                "is_approval": is_approval_prompt(prompt),
+                "is_hypothesis": has_hypothesis_signal(prompt),
+                "is_low_effort": is_low_effort_prompt(prompt),
+            },
+            "signals": signals,
             "prompt_id": prompt_id,
         }),
     )?;
     write_latest_prompt_id(repo, harness, session_id, &prompt_id)
+}
+
+pub(crate) fn record_acp_prompt(repo: &Path, session: &str, prompt: &str) -> io::Result<()> {
+    if !state::is_tracked(repo) || state::tracking_paused(repo)? {
+        return Ok(());
+    }
+    let session = normalize_session_id(session);
+    let signals = classifier::classify_prompt(prompt);
+    append_prompt_event(
+        repo,
+        "acp",
+        "user-prompt",
+        &session,
+        false,
+        prompt,
+        &signals,
+    )
+}
+
+pub(crate) fn record_acp_event(repo: &Path, event: &str, session: &str) -> io::Result<()> {
+    if !state::is_tracked(repo) || state::tracking_paused(repo)? {
+        return Ok(());
+    }
+    let session = normalize_session_id(session);
+    append_harness_event(repo, "acp", event, &session, &json!({}))
+}
+
+fn is_approval_prompt(prompt: &str) -> bool {
+    matches!(
+        prompt.trim().to_ascii_lowercase().as_str(),
+        "yes" | "yes, do it" | "approved" | "approve" | "looks good" | "ship it" | "go ahead"
+    )
+}
+
+fn has_hypothesis_signal(prompt: &str) -> bool {
+    let prompt = prompt.to_ascii_lowercase();
+    [
+        "because", "expected", "should", "instead", "when ", "but it",
+    ]
+    .iter()
+    .any(|signal| prompt.contains(signal))
+}
+
+fn is_low_effort_prompt(prompt: &str) -> bool {
+    prompt.split_whitespace().count() <= 3 && prompt.chars().count() <= 24
 }
 
 fn append_harness_event(
@@ -592,6 +820,7 @@ fn append_harness_event(
     // harnesses generally put it at the top level. Keep this extraction
     // allowlisted so arbitrary tool arguments never enter the event log.
     let tool = find_string(payload, &["tool_name", "tool", "name"])
+        .or_else(|| find_string(payload, &["toolName"]))
         .or_else(|| payload.pointer("/toolCall/name").and_then(Value::as_str))
         .unwrap_or(event);
     let has_error = event == "tool-failure"
@@ -603,6 +832,8 @@ fn append_harness_event(
         || payload
             .pointer("/toolCall/error")
             .is_some_and(has_error_value);
+    let has_error =
+        has_error || payload.pointer("/postToolUse/success") == Some(&Value::Bool(false));
     let outcome = if has_error { "error" } else { "observed" };
     let prompt_id = read_latest_prompt_id(repo, harness, session_id);
     let mut obj = json!({
@@ -672,6 +903,8 @@ fn write_hook_response(
     let response = if !blocked {
         match (harness, event, checkpoint) {
             ("cursor", "user-prompt", _) => json!({"continue": true}),
+            ("copilot", "user-prompt", _) => json!({}),
+            ("cline", _, _) => json!({"cancel": false}),
             ("codex" | "claude-code", "user-prompt", Some(message)) => {
                 json!({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": message}})
             }
@@ -680,6 +913,13 @@ fn write_hook_response(
             }
             _ => json!({}),
         }
+    } else if harness == "cline" {
+        // Collection and classification never block Cline tools or prompts.
+        json!({"cancel": false})
+    } else if harness == "copilot" && event == "user-prompt" {
+        // Copilot CLI command hooks use their own output contract. Keep this
+        // adapter advisory and never let a classifier change prompt delivery.
+        json!({})
     } else if harness == "cursor" && event == "user-prompt" {
         json!({"continue": false, "user_message": "HackAI policy: PESDO scores, credit, and annotations cannot be fabricated or manipulated."})
     } else if harness == "windsurf" {
@@ -736,6 +976,52 @@ mod tests {
     }
 
     #[test]
+    fn installs_copilot_and_cline_hooks_without_overwriting_user_hooks() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("hackai-harnesses-{}", Uuid::new_v4()));
+        let copilot = root.join(".github/hooks/hackai.json");
+        fs::create_dir_all(copilot.parent().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "missing Copilot hook directory",
+            )
+        })?)?;
+        fs::write(
+            &copilot,
+            r#"{"hooks":{"agentStop":[{"type":"command","bash":"custom"}]}}"#,
+        )?;
+
+        install_copilot(&root)?;
+        let config: Value =
+            serde_json::from_str(&fs::read_to_string(&copilot)?).map_err(io::Error::other)?;
+        assert_eq!(
+            config["hooks"]["agentStop"].as_array().map(Vec::len),
+            Some(2)
+        );
+        assert_eq!(
+            config["hooks"]["userPromptSubmitted"][0]["bash"],
+            "hackai harness hook --repo . --harness copilot --event user-prompt"
+        );
+
+        #[cfg(unix)]
+        {
+            let existing = root.join(".clinerules/hooks/TaskStart");
+            fs::create_dir_all(existing.parent().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "missing Cline hook directory")
+            })?)?;
+            fs::write(&existing, "custom hook")?;
+            install_cline(&root)?;
+            assert_eq!(fs::read_to_string(existing)?, "custom hook");
+            let prompt_hook = root.join(".clinerules/hooks/UserPromptSubmit");
+            assert!(fs::read_to_string(&prompt_hook)?.contains("--event user-prompt"));
+            use std::os::unix::fs::PermissionsExt;
+            assert_ne!(fs::metadata(prompt_hook)?.permissions().mode() & 0o111, 0);
+        }
+
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn preserves_existing_config_and_adds_hooks() {
         let mut existing = json!({"hooks": {"Stop": [{"command": "keep"}]}});
         merge_value(
@@ -782,6 +1068,28 @@ mod tests {
             .map(|event| event["outcome"].as_str().unwrap_or_default().to_owned())
             .collect();
         assert_eq!(outcomes, ["observed", "error"]);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn acp_records_derived_prompt_features_without_text() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("hackai-acp-events-{}", Uuid::new_v4()));
+        fs::create_dir_all(state::state_dir(&root))?;
+        fs::write(state::state_dir(&root).join("tracked"), b"v1\n")?;
+        record_acp_prompt(&root, "session-1", "Repair this private parser failure")?;
+        record_acp_event(&root, "turn-start", "session-1")?;
+
+        let prompt_log = fs::read_to_string(state::state_dir(&root).join("prompt-events.jsonl"))?;
+        let prompt: Value = serde_json::from_str(prompt_log.trim()).map_err(io::Error::other)?;
+        assert_eq!(prompt["harness"], "acp");
+        assert_eq!(prompt["prompt_features"]["char_len"], 34);
+        assert!(!prompt_log.contains("private parser failure"));
+
+        let event_log = fs::read_to_string(state::state_dir(&root).join("harness-events.jsonl"))?;
+        let event: Value = serde_json::from_str(event_log.trim()).map_err(io::Error::other)?;
+        assert_eq!(event["event"], "turn-start");
+        assert_eq!(event["harness"], "acp");
         fs::remove_dir_all(root)?;
         Ok(())
     }

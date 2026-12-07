@@ -26,7 +26,6 @@
       {
         "hooks": [
           {
-            "async": true,
             "command": "hackai harness hook --repo . --harness codex --event user-prompt",
             "type": "command"
           }

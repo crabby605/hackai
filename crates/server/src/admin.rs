@@ -8,7 +8,7 @@
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
-    response::Json,
+    response::{IntoResponse, Json},
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
@@ -164,6 +164,15 @@ pub fn routes() -> axum::Router<AppState> {
         .route("/api/v1/admin/stats-card-sources", get(stats_card_sources))
         .route("/api/v1/admin/sessions", get(list_sessions))
         .route("/api/v1/admin/users", get(list_users))
+        .route("/api/v1/admin/pre-init-reviews", get(pre_init_reviews))
+        .route(
+            "/api/v1/admin/pre-init-reviews/{id}/approve",
+            post(approve_pre_init_review),
+        )
+        .route(
+            "/api/v1/admin/pre-init-reviews/{id}/reject",
+            post(reject_pre_init_review),
+        )
         .route("/api/v1/admin/users/{id}", get(get_user_review))
         .route(
             "/api/v1/admin/users/{id}/understanding",
@@ -171,6 +180,9 @@ pub fn routes() -> axum::Router<AppState> {
         )
         .route("/api/v1/admin/users/{id}/admin", post(set_admin))
         .route("/api/v1/admin/users/{id}/projects", get(user_projects))
+        .route("/api/v1/admin/users/{id}/time-export", get(time_export))
+        .route("/api/v1/admin/review/{user_id}", get(review_export))
+        .route("/api/v1/admin/users/{id}/feedback", get(user_feedback))
         .route("/api/v1/admin/activity", get(list_activity))
         .route("/api/v1/admin/insights", get(insights))
         .route(
@@ -186,6 +198,309 @@ pub fn routes() -> axum::Router<AppState> {
             "/api/v1/admin/hardware-ban",
             post(ban_hardware).delete(unban_hardware),
         )
+}
+
+#[derive(Deserialize)]
+struct PreInitDecisionBody {
+    reason: String,
+}
+
+async fn pre_init_reviews(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<serde_json::Value>>, StatusCode> {
+    require_admin(&state, &headers).await?;
+    let rows = sqlx::query(
+        "SELECT e.id, e.user_id, u.username, u.display_name, p.id AS project_id, p.name AS project_name,
+                e.harness, e.session_titles, e.started_at::TEXT AS started_at,
+                e.human_edit_seconds, e.agent_edit_seconds, e.pre_init_candidate_credit_seconds
+         FROM productive_episodes e JOIN users u ON u.id = e.user_id
+         JOIN projects p ON p.id = e.project_id
+         WHERE e.pre_init_review_status = 'pending'
+         ORDER BY e.started_at ASC, e.id ASC LIMIT 500",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let items = rows.into_iter().map(|row| serde_json::json!({
+        "id": row.try_get::<i64, _>("id").unwrap_or_default(),
+        "user_id": row.try_get::<i64, _>("user_id").unwrap_or_default(),
+        "username": row.try_get::<String, _>("username").unwrap_or_default(),
+        "display_name": row.try_get::<Option<String>, _>("display_name").ok().flatten(),
+        "project_id": row.try_get::<i64, _>("project_id").unwrap_or_default(),
+        "project_name": row.try_get::<String, _>("project_name").unwrap_or_default(),
+        "harness": row.try_get::<Option<String>, _>("harness").ok().flatten(),
+        "session_titles": row.try_get::<Vec<String>, _>("session_titles").unwrap_or_default(),
+        "started_at": row.try_get::<String, _>("started_at").unwrap_or_default(),
+        "human_seconds": row.try_get::<i64, _>("human_edit_seconds").unwrap_or_default(),
+        "agent_seconds": row.try_get::<i64, _>("agent_edit_seconds").unwrap_or_default(),
+        "candidate_credit_seconds": row.try_get::<i64, _>("pre_init_candidate_credit_seconds").unwrap_or_default(),
+    })).collect();
+    Ok(Json(items))
+}
+
+async fn approve_pre_init_review(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(body): Json<PreInitDecisionBody>,
+) -> Result<StatusCode, StatusCode> {
+    let admin_id = require_admin(&state, &headers).await?;
+    let reason = body.reason.trim();
+    if reason.is_empty() || reason.len() > 500 {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let mut tx = state
+        .db
+        .begin()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let user_id: i64 = sqlx::query_scalar(
+        "UPDATE productive_episodes
+         SET pre_init_review_status = 'approved',
+             credited_seconds = LEAST(pre_init_candidate_credit_seconds, human_edit_seconds)
+         WHERE id = $1 AND pre_init_review_status = 'pending'
+         RETURNING user_id",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(StatusCode::NOT_FOUND)?;
+    sqlx::query("INSERT INTO admin_audit_log (admin_user_id, action, target_user_id, target_session_key) SELECT $1, 'approve_pre_init_time', $2, session_key FROM productive_episodes WHERE id = $3")
+        .bind(admin_id).bind(user_id).bind(id).execute(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if let Some(case_id) = sqlx::query_scalar::<_, i64>(
+        "UPDATE review_cases SET status = 'passed', updated_at = now() \
+         WHERE subject_user_id = $1 AND dedupe_key = $2 RETURNING id",
+    )
+    .bind(user_id)
+    .bind(format!("pre-init-episode:{id}"))
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    {
+        sqlx::query("INSERT INTO review_decisions (case_id, admin_user_id, decision, reason) VALUES ($1, $2, 'approve_with_note', $3)")
+            .bind(case_id).bind(admin_id).bind(reason).execute(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
+    tx.commit()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn reject_pre_init_review(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(body): Json<PreInitDecisionBody>,
+) -> Result<StatusCode, StatusCode> {
+    let admin_id = require_admin(&state, &headers).await?;
+    let reason = body.reason.trim();
+    if reason.is_empty() || reason.len() > 500 {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let mut tx = state
+        .db
+        .begin()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let user_id: i64 = sqlx::query_scalar(
+        "UPDATE productive_episodes SET pre_init_review_status = 'rejected', credited_seconds = 0 \
+         WHERE id = $1 AND pre_init_review_status = 'pending' RETURNING user_id",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(StatusCode::NOT_FOUND)?;
+    sqlx::query("INSERT INTO admin_audit_log (admin_user_id, action, target_user_id, target_session_key) SELECT $1, 'reject_pre_init_time', $2, session_key FROM productive_episodes WHERE id = $3")
+        .bind(admin_id).bind(user_id).bind(id).execute(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if let Some(case_id) = sqlx::query_scalar::<_, i64>(
+        "UPDATE review_cases SET status = 'closed', updated_at = now() \
+         WHERE subject_user_id = $1 AND dedupe_key = $2 RETURNING id",
+    )
+    .bind(user_id)
+    .bind(format!("pre-init-episode:{id}"))
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    {
+        sqlx::query("INSERT INTO review_decisions (case_id, admin_user_id, decision, reason) VALUES ($1, $2, 'exclude_time', $3)")
+            .bind(case_id).bind(admin_id).bind(reason).execute(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
+    tx.commit()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct TimeExportQuery {
+    project_id: Option<i64>,
+    after_id: Option<i64>,
+    limit: Option<u32>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct TimeExportRow {
+    id: i64,
+    project_id: Option<i64>,
+    harness: Option<String>,
+    started_at_ms: i64,
+    ended_at_ms: i64,
+    credited_seconds: i64,
+    human_seconds: i64,
+    agent_seconds: i64,
+    activity_seconds: Option<serde_json::Value>,
+}
+
+#[derive(Serialize)]
+struct TimeExport {
+    user_id: i64,
+    sessions: Vec<TimeExportRow>,
+    next_after_id: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct ReviewExport {
+    schema_version: u8,
+    user: ReviewUser,
+    totals: ReviewTotals,
+    sessions: Vec<TimeExportRow>,
+    next_after_id: Option<i64>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct ReviewUser {
+    id: i64,
+    username: String,
+    profile_public: bool,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct ReviewTotals {
+    session_count: i64,
+    credited_seconds: i64,
+    human_seconds: i64,
+    agent_seconds: i64,
+}
+
+/// Stable, paginated review API for external verification dashboards.
+/// Requires an authenticated admin session or an admin account API key.
+async fn review_export(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(user_id): Path<i64>,
+    Query(query): Query<TimeExportQuery>,
+) -> Result<impl IntoResponse, StatusCode> {
+    let admin_id = require_admin(&state, &headers).await?;
+    let user = sqlx::query_as::<_, ReviewUser>(
+        "SELECT id, username, profile_public FROM users WHERE id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(StatusCode::NOT_FOUND)?;
+    let totals = sqlx::query_as::<_, ReviewTotals>(
+        "SELECT COUNT(*)::BIGINT AS session_count,
+                COALESCE(SUM(LEAST(credited_seconds, human_edit_seconds)), 0)::BIGINT AS credited_seconds,
+                COALESCE(SUM(human_edit_seconds), 0)::BIGINT AS human_seconds,
+                COALESCE(SUM(agent_edit_seconds), 0)::BIGINT AS agent_seconds
+         FROM productive_episodes WHERE user_id = $1
+           AND ($2::BIGINT IS NULL OR project_id = $2)",
+    )
+    .bind(user_id)
+    .bind(query.project_id)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let limit = query.limit.unwrap_or(100).clamp(1, 500) as usize;
+    let mut sessions = sqlx::query_as::<_, TimeExportRow>(
+        "SELECT id, project_id, harness,
+                (EXTRACT(EPOCH FROM started_at) * 1000)::BIGINT AS started_at_ms,
+                (EXTRACT(EPOCH FROM ended_at) * 1000)::BIGINT AS ended_at_ms,
+                LEAST(credited_seconds, human_edit_seconds)::BIGINT AS credited_seconds,
+                COALESCE(human_edit_seconds, 0)::BIGINT AS human_seconds,
+                COALESCE(agent_edit_seconds, 0)::BIGINT AS agent_seconds,
+                activity_seconds
+         FROM productive_episodes
+         WHERE user_id = $1 AND id > $2
+           AND ($3::BIGINT IS NULL OR project_id = $3)
+         ORDER BY id LIMIT $4",
+    )
+    .bind(user_id)
+    .bind(query.after_id.unwrap_or(0))
+    .bind(query.project_id)
+    .bind((limit + 1) as i64)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let has_more = sessions.len() > limit;
+    sessions.truncate(limit);
+    let next_after_id = sessions.last().filter(|_| has_more).map(|row| row.id);
+    // Record that an external reviewer accessed this user's export.
+    sqlx::query(
+        "INSERT INTO admin_audit_log (admin_user_id, action, target_user_id) VALUES ($1, $2, $3)",
+    )
+    .bind(admin_id)
+    .bind("review_export")
+    .bind(user_id)
+    .execute(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+        Json(ReviewExport {
+            schema_version: 1,
+            user,
+            totals,
+            sessions,
+            next_after_id,
+        }),
+    ))
+}
+
+async fn time_export(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(user_id): Path<i64>,
+    Query(query): Query<TimeExportQuery>,
+) -> Result<impl IntoResponse, StatusCode> {
+    require_admin(&state, &headers).await?;
+    let limit = query.limit.unwrap_or(100).clamp(1, 500) as usize;
+    let mut sessions = sqlx::query_as::<_, TimeExportRow>(
+        "SELECT id, project_id, harness,
+                (EXTRACT(EPOCH FROM started_at) * 1000)::BIGINT AS started_at_ms,
+                (EXTRACT(EPOCH FROM ended_at) * 1000)::BIGINT AS ended_at_ms,
+                LEAST(credited_seconds, human_edit_seconds)::BIGINT AS credited_seconds,
+                COALESCE(human_edit_seconds, 0)::BIGINT AS human_seconds,
+                COALESCE(agent_edit_seconds, 0)::BIGINT AS agent_seconds,
+                activity_seconds
+         FROM productive_episodes
+         WHERE user_id = $1 AND id > $2
+           AND ($3::BIGINT IS NULL OR project_id = $3)
+         ORDER BY id
+         LIMIT $4",
+    )
+    .bind(user_id)
+    .bind(query.after_id.unwrap_or(0))
+    .bind(query.project_id)
+    .bind((limit + 1) as i64)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let has_more = sessions.len() > limit;
+    sessions.truncate(limit);
+    let next_after_id = sessions.last().filter(|_| has_more).map(|row| row.id);
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+        Json(TimeExport {
+            user_id,
+            sessions,
+            next_after_id,
+        }),
+    ))
 }
 
 /// Detailed derived-only collaboration profile for staff review. This is never
@@ -281,7 +596,7 @@ async fn insights(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let credited_seconds: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(credited_seconds), 0)::BIGINT FROM productive_episodes",
+        "SELECT COALESCE(SUM(LEAST(credited_seconds, human_edit_seconds)), 0)::BIGINT FROM productive_episodes",
     )
     .fetch_one(&state.db)
     .await
@@ -318,7 +633,7 @@ async fn insights(
             })
         })
         .collect();
-    let project_rows = sqlx::query("SELECT p.id, p.name, p.owner_id, u.username, u.display_name, ARRAY(SELECT DISTINCT replace(lower(trim(h.harness)), ' ', '-') FROM (SELECT harness FROM productive_episodes WHERE project_id = p.id UNION SELECT harness FROM harness_events WHERE project_id = p.id UNION SELECT harness FROM prompt_events WHERE project_id = p.id) h WHERE NULLIF(trim(h.harness), '') IS NOT NULL ORDER BY 1) AS harnesses, COUNT(e.id)::BIGINT AS episodes, COALESCE(SUM(e.credited_seconds), 0)::BIGINT AS credited_seconds, EXTRACT(EPOCH FROM MAX(e.ended_at))::BIGINT * 1000 AS last_active FROM projects p JOIN users u ON u.id = p.owner_id LEFT JOIN productive_episodes e ON e.project_id = p.id WHERE p.deleted_at IS NULL GROUP BY p.id, u.username, u.display_name ORDER BY MAX(e.ended_at) DESC NULLS LAST LIMIT 100")
+    let project_rows = sqlx::query("SELECT p.id, p.name, p.owner_id, u.username, u.display_name, ARRAY(SELECT DISTINCT replace(lower(trim(h.harness)), ' ', '-') FROM (SELECT harness FROM productive_episodes WHERE project_id = p.id UNION SELECT harness FROM harness_events WHERE project_id = p.id UNION SELECT harness FROM prompt_events WHERE project_id = p.id) h WHERE NULLIF(trim(h.harness), '') IS NOT NULL ORDER BY 1) AS harnesses, COUNT(e.id)::BIGINT AS episodes, COALESCE(SUM(LEAST(e.credited_seconds, e.human_edit_seconds)), 0)::BIGINT AS credited_seconds, EXTRACT(EPOCH FROM MAX(e.ended_at))::BIGINT * 1000 AS last_active FROM projects p JOIN users u ON u.id = p.owner_id LEFT JOIN productive_episodes e ON e.project_id = p.id WHERE p.deleted_at IS NULL GROUP BY p.id, u.username, u.display_name ORDER BY MAX(e.ended_at) DESC NULLS LAST LIMIT 100")
         .fetch_all(&state.db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let projects_list = project_rows.into_iter().map(|row| serde_json::json!({
         "id": row.try_get::<i64, _>("id").unwrap_or_default().to_string(),
@@ -331,7 +646,7 @@ async fn insights(
         "credited_seconds": row.try_get::<i64, _>("credited_seconds").unwrap_or(0),
         "last_active": row.try_get::<Option<i64>, _>("last_active").unwrap_or(None),
     })).collect();
-    let active_rows = sqlx::query("SELECT u.id, u.username, u.display_name, EXTRACT(EPOCH FROM MAX(e.ended_at))::BIGINT * 1000 AS last_active, COALESCE(SUM(e.credited_seconds), 0)::BIGINT AS credited_seconds FROM users u JOIN productive_episodes e ON e.user_id = u.id GROUP BY u.id, u.username, u.display_name ORDER BY MAX(e.ended_at) DESC LIMIT 10")
+    let active_rows = sqlx::query("SELECT u.id, u.username, u.display_name, EXTRACT(EPOCH FROM MAX(e.ended_at))::BIGINT * 1000 AS last_active, COALESCE(SUM(LEAST(e.credited_seconds, e.human_edit_seconds)), 0)::BIGINT AS credited_seconds FROM users u JOIN productive_episodes e ON e.user_id = u.id GROUP BY u.id, u.username, u.display_name ORDER BY MAX(e.ended_at) DESC LIMIT 10")
         .fetch_all(&state.db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let recently_active = active_rows
         .into_iter()
@@ -866,7 +1181,7 @@ async fn list_users(
          ep AS (
              SELECT user_id,
                     COUNT(*)::BIGINT AS episodes,
-                    COALESCE(SUM(credited_seconds), 0)::BIGINT AS credited_seconds
+                    COALESCE(SUM(LEAST(credited_seconds, human_edit_seconds)), 0)::BIGINT AS credited_seconds
              FROM productive_episodes GROUP BY user_id
          )
          SELECT u.id, u.username, u.is_admin, u.display_name, u.email, u.slack_id, u.avatar_url, \
@@ -942,7 +1257,7 @@ async fn get_user_review(
     let project_rows = sqlx::query(
         "SELECT p.id, p.name, r.remote_url, r.public, r.head_sha, \
                 COUNT(e.id)::BIGINT AS episodes, \
-                    COALESCE(SUM(e.credited_seconds), 0)::BIGINT AS credited_seconds \
+                    COALESCE(SUM(LEAST(e.credited_seconds, e.human_edit_seconds)), 0)::BIGINT AS credited_seconds \
          FROM projects p \
          LEFT JOIN repositories r ON r.project_id = p.id \
          LEFT JOIN productive_episodes e ON e.project_id = p.id \
@@ -975,7 +1290,7 @@ async fn get_user_review(
                 EXTRACT(EPOCH FROM started_at)::BIGINT * 1000 AS started_at, \
                 EXTRACT(EPOCH FROM ended_at)::BIGINT * 1000 AS ended_at, \
                 attempts, CASE WHEN resolved THEN 1 ELSE 0 END AS resolved, \
-                credited_seconds, outcome_factor_permille, human_edit_seconds, agent_edit_seconds, \
+                LEAST(credited_seconds, human_edit_seconds) AS credited_seconds, outcome_factor_permille, human_edit_seconds, agent_edit_seconds, \
                 signatures::TEXT AS signatures_json, \
                 jsonb_array_length(files_touched)::BIGINT AS files_touched_count, \
                 evidence_ids::TEXT AS evidence_ids_json, \
@@ -1142,7 +1457,7 @@ async fn user_projects(
 
     let rows = sqlx::query(
         "SELECT p.id, p.name, \
-                 COALESCE(SUM(r.credited_seconds), 0)::BIGINT AS total_seconds, \
+                 COALESCE(SUM(LEAST(r.credited_seconds, r.human_seconds)), 0)::BIGINT AS total_seconds, \
                  COALESCE(SUM(r.human_seconds), 0)::BIGINT AS human_seconds, \
                  COALESCE(SUM(r.agent_seconds), 0)::BIGINT AS agent_seconds, \
                  to_char(MAX(r.day), 'YYYY-MM-DD') AS last_active \
@@ -1255,4 +1570,17 @@ async fn list_activity(
         });
     }
     Ok(Json(out))
+}
+
+async fn user_feedback(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Result<impl IntoResponse, StatusCode> {
+    require_admin(&state, &headers).await?;
+    let feedback = crate::modules::dashboard::load_user_feedback(&state, id).await?;
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+        Json(feedback),
+    ))
 }

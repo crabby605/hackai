@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 
-const protectedPaths = ["/dashboard", "/projects", "/struggles", "/evidence", "/settings", "/admin", "/cli/pair"]
+const protectedPaths = ["/onboarding", "/dashboard", "/projects", "/struggles", "/evidence", "/settings", "/admin", "/cli/pair"]
 
 export function middleware(request: NextRequest) {
   const isLocalPreview = process.env.NODE_ENV === "development" && process.env.HACKAI_DEMO_MODE === "1"
@@ -25,5 +25,5 @@ export function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/dashboard/:path*", "/projects/:path*", "/struggles/:path*", "/evidence/:path*", "/settings/:path*", "/admin/:path*", "/cli/pair/:path*"],
+  matcher: ["/onboarding/:path*", "/dashboard/:path*", "/projects/:path*", "/struggles/:path*", "/evidence/:path*", "/settings/:path*", "/admin/:path*", "/cli/pair/:path*"],
 }

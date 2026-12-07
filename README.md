@@ -16,6 +16,8 @@ HackAI tracks how you work with AI coding agents. Review your sessions, see huma
 
 ## Install and track a project
 
+See the [installation guide](INSTALL.md) for step-by-step setup and instructions for coding agents.
+
 **macOS or Linux**
 
 ```bash
@@ -27,8 +29,7 @@ Follow any PATH instructions the installer prints.
 **Windows x64 (PowerShell)**
 
 ```powershell
-Invoke-WebRequest -Uri https://github.com/crabby605/hackai/releases/latest/download/install.ps1 -OutFile install.ps1
-.\install.ps1
+irm https://github.com/crabby605/hackai/releases/latest/download/install.ps1 | iex
 ```
 
 **From your Git project**
@@ -49,7 +50,11 @@ Sign in through your browser or use the [Downloads page](https://hackai.crabby60
 - Pause collection with `hackai pause --minutes 60` and restart with `hackai resume`. The installed shortcuts are `$hackai-pause` in Codex and `/hackai-pause` in Claude Code and OpenCode.
 - To record writing, reading, or waiting, use `hackai activity start writing` (or `reading` or `waiting`) followed by `hackai activity stop`. The dashboard shows these timers separately from credited time.
 
-Live hooks, MCP configuration, and transcript import vary by harness. See the [CLI and harness guide](docs/CLI.md) for Codex, Claude Code, OpenCode, Gemini CLI, Cursor, Windsurf, Antigravity, Aider, and the other supported transcript formats.
+Live hooks, MCP configuration, and transcript import vary by harness. See the [CLI and harness guide](docs/CLI.md) for setup and the [compatibility matrix](docs/COMPATIBILITY.md) for native integrations, import-only tools, operating systems, privacy, and unsupported workflows. Current adapters include Claude Code, Codex, Copilot CLI, Cline (macOS/Linux), Cursor, Windsurf, Antigravity, OpenCode, and Gemini CLI; Aider, Roo Code, and Amp use the wrapper, import, or MCP paths described there.
+
+## How time is calculated
+
+HackAI uses timestamps from prompts, human edits, commits, and agent events to estimate activity. It caps gaps and merges overlapping intervals within a project episode. Only human activity can increase credited time; estimated agent runtime is shown separately. The [time calculation guide](docs/CLI.md#how-hackai-calculates-time) gives the exact rules and an example.
 
 ## Share your stats
 

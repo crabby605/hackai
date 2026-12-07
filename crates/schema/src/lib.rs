@@ -60,6 +60,11 @@ pub enum EventSource {
     KimiCode,
     ZCode,
     Copilot,
+    Cursor,
+    Antigravity,
+    Cline,
+    Windsurf,
+    Acp,
     ManualCli,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
@@ -304,6 +309,7 @@ impl VerificationState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentState {
+    AwaitingResponse,
     Asked,
     Planned,
     Explained,

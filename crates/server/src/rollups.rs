@@ -110,6 +110,7 @@ async fn compute_rollups(
         "WITH ordered AS (
             SELECT
                 id,
+                project_id,
                 occurred_at,
                 payload,
                 (payload->>'kind') AS kind,
@@ -121,6 +122,7 @@ async fn compute_rollups(
         durations AS (
             SELECT
                 id,
+                project_id,
                 occurred_at,
                 kind,
                 payload,
@@ -135,6 +137,13 @@ async fn compute_rollups(
             SELECT
                 DATE(occurred_at) AS day,
                 SUM(CASE WHEN kind = 'PromptSubmitted' OR (kind = 'HumanEdit' AND payload->>'role' = 'Human') THEN duration_secs ELSE 0 END) AS human_seconds,
+                SUM(CASE WHEN (kind = 'PromptSubmitted' OR (kind = 'HumanEdit' AND payload->>'role' = 'Human'))
+                          AND NOT EXISTS (
+                              SELECT 1 FROM productive_episodes e
+                              WHERE e.user_id = $1 AND e.project_id IS NOT DISTINCT FROM durations.project_id
+                                AND e.pre_init_review_status IN ('pending', 'rejected')
+                                AND durations.occurred_at >= e.started_at AND durations.occurred_at <= e.ended_at
+                          ) THEN duration_secs ELSE 0 END) AS creditable_human_seconds,
                 SUM(CASE WHEN kind NOT IN ('PromptSubmitted','HumanEdit') THEN duration_secs ELSE 0 END) AS agent_seconds,
                 COUNT(CASE WHEN kind = 'ToolFinished' AND (payload->>'error_signature') IS NOT NULL THEN 1 END) AS struggle_episodes
             FROM durations
@@ -145,7 +154,7 @@ async fn compute_rollups(
             $1 AS user_id,
             NULL AS project_id,
             d.day,
-            d.human_seconds + d.agent_seconds AS credited_seconds,
+            LEAST(d.creditable_human_seconds, d.human_seconds) AS credited_seconds,
             d.human_seconds,
             d.agent_seconds,
             COALESCE(d.struggle_episodes, 0)
