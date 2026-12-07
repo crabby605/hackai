@@ -1,0 +1,20 @@
+pkgbase = hackai-bin
+	pkgdesc = Local-first AI coding activity tracker
+	pkgver = 0.4.3
+	pkgrel = 1
+	url = https://github.com/crabby605/hackai
+	arch = x86_64
+	arch = aarch64
+	license = AGPL-3.0-or-later
+	provides = hackai
+	conflicts = hackai
+	source_x86_64 = hackai::https://github.com/crabby605/hackai/releases/download/v0.4.3/hackai-linux-x86_64
+	source_x86_64 = LICENSE::https://raw.githubusercontent.com/crabby605/hackai/v0.4.3/LICENSE
+	sha256sums_x86_64 = b9dfbb59273d7e862fea995737570f62ed6c7956ada304ab9cb77fa94d9e1db0
+	sha256sums_x86_64 = 961d87bb8db72c23b94318d4e808fa56ca72d49e1c0c1fa54ac1810c3d33b2c8
+	source_aarch64 = hackai::https://github.com/crabby605/hackai/releases/download/v0.4.3/hackai-linux-aarch64
+	source_aarch64 = LICENSE::https://raw.githubusercontent.com/crabby605/hackai/v0.4.3/LICENSE
+	sha256sums_aarch64 = fb5100f24407659779aee97f224badfe87b9a4689fadab13cfd294e013a47898
+	sha256sums_aarch64 = 961d87bb8db72c23b94318d4e808fa56ca72d49e1c0c1fa54ac1810c3d33b2c8
+
+pkgname = hackai-bin

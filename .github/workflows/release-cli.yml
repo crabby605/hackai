@@ -12,7 +12,7 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -64,13 +64,54 @@ jobs:
       - name: Build
         run: cargo build --release --no-default-features --bin hackai --target ${{ matrix.target }}
 
+      - name: Install Linux package tools
+        run: sudo apt-get update && sudo apt-get install -y rpm
+
       - name: Package binaries
         shell: bash
+        env:
+          VERSION: ${{ inputs.version || github.ref_name }}
+          TARGET: ${{ matrix.target }}
+          ARTIFACT: ${{ matrix.artifact }}
         run: |
-          mkdir -p dist/archives/${{ matrix.artifact }}
-          cp target/${{ matrix.target }}/release/hackai dist/${{ matrix.artifact }}
-          cp target/${{ matrix.target }}/release/hackai dist/archives/${{ matrix.artifact }}/hackai
-          tar -czf dist/archives/${{ matrix.artifact }}.tar.gz -C dist/archives/${{ matrix.artifact }} hackai
+          set -euo pipefail
+          mkdir -p dist/archives/"$ARTIFACT" package-root/usr/bin package-root/usr/share/doc/hackai package-root/usr/share/licenses/hackai
+          cp "target/$TARGET/release/hackai" "dist/$ARTIFACT"
+          cp "target/$TARGET/release/hackai" "dist/archives/$ARTIFACT/hackai"
+          cp "target/$TARGET/release/hackai" package-root/usr/bin/hackai
+          install -m 0644 LICENSE package-root/usr/share/licenses/hackai/LICENSE
+          install -m 0644 README.md package-root/usr/share/doc/hackai/README.md
+          tar -czf "dist/archives/$ARTIFACT.tar.gz" -C "dist/archives/$ARTIFACT" hackai
+
+          case "$TARGET" in
+            x86_64-*) deb_arch=amd64; rpm_arch=x86_64 ;;
+            aarch64-*) deb_arch=arm64; rpm_arch=aarch64 ;;
+            *) echo "Unsupported Linux target: $TARGET" >&2; exit 1 ;;
+          esac
+          version=${VERSION#v}
+
+          mkdir -p package-root/DEBIAN
+          cat > package-root/DEBIAN/control <<EOF
+          Package: hackai
+          Version: $version
+          Section: devel
+          Priority: optional
+          Architecture: $deb_arch
+          Maintainer: HackAI Contributors <hackai@users.noreply.github.com>
+          Homepage: https://github.com/crabby605/hackai
+          Description: Local-first AI coding activity tracker
+           Tracks derived coding activity from supported AI harnesses.
+          EOF
+          dpkg-deb --root-owner-group --build package-root "dist/hackai-linux-${deb_arch}.deb"
+
+          mkdir -p rpmbuild/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
+          rpmbuild --target "$rpm_arch" --define "_topdir $PWD/rpmbuild" --define "_build_id_links none" \
+            --define "_version $version" --define "hackai_source $PWD/target/$TARGET/release/hackai" \
+            --define "hackai_license_file $PWD/LICENSE" --define "hackai_readme_file $PWD/README.md" \
+            -bb .github/packaging/hackai.spec
+          rpm_file=$(find rpmbuild/RPMS -type f -name '*.rpm' -print -quit)
+          test -n "$rpm_file"
+          cp "$rpm_file" "dist/hackai-linux-$rpm_arch.rpm"
 
       - name: Generate checksums
         shell: bash
@@ -242,12 +283,37 @@ jobs:
     needs: [build-linux, build-macos, build-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
     steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.version || github.ref }}
+
+      - name: Set up Node.js for ML-DSA verification
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.7.0
+
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+
+      - name: Prepare release installers
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.version || github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sed "s|REPO=\"hackclub/hackai\"|REPO=\"$REPOSITORY\"|g" scripts/install-cli.sh \
+            | sed "s|https://your-domain.com/install-cli.sh|https://github.com/$REPOSITORY/releases/download/$RELEASE_TAG/install-cli.sh|g" \
+            > dist/install-cli.sh
+          cp install.ps1 dist/install.ps1
 
       - name: Generate trusted CLI release SQL
         shell: bash
@@ -274,6 +340,51 @@ jobs:
             echo "ON CONFLICT (sha256) DO NOTHING;"
           } > dist/trusted-cli-releases.sql
 
+      - name: Create release manifest
+        env:
+          RELEASE_TAG: ${{ inputs.version || github.ref_name }}
+          RELEASE_COMMIT: ${{ github.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: node scripts/release-signing/create-manifest.mjs
+
+      - name: Sign release manifest
+        shell: bash
+        env:
+          SIGNER_URL: ${{ vars.HACKAI_RELEASE_SIGNER_URL }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$SIGNER_URL" =~ ^https://[A-Za-z0-9.-]+(/[^[:space:]]*)?$ ]]; then
+            echo "HACKAI_RELEASE_SIGNER_URL must be configured as an HTTPS Worker URL" >&2
+            exit 1
+          fi
+          if [[ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" || -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]]; then
+            echo "GitHub Actions OIDC is unavailable; refusing to publish an unsigned release" >&2
+            exit 1
+          fi
+          oidc_response=$(curl --fail --silent --show-error --max-time 10 \
+            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=hackai-release-signing")
+          oidc_token=$(jq -er '.value | strings | select(length > 0)' <<< "$oidc_response")
+          jq -n --slurpfile manifest dist/hackai-release-manifest.json '{manifest:$manifest[0]}' \
+            > "$RUNNER_TEMP/hackai-sign-request.json"
+          curl --fail --silent --show-error --max-time 20 \
+            -H 'content-type: application/json' \
+            -H "Authorization: Bearer $oidc_token" \
+            --data-binary "@$RUNNER_TEMP/hackai-sign-request.json" \
+            "$SIGNER_URL/v1/keys/release/sign" > dist/hackai-release-signature.json
+          curl --fail --silent --show-error --max-time 10 \
+            "$SIGNER_URL/v1/keys/release/public" > "$RUNNER_TEMP/hackai-public-key-response.json"
+          jq -e '.algorithm == "ML-DSA-65" and (.public_key | type == "object")' \
+            "$RUNNER_TEMP/hackai-public-key-response.json" >/dev/null
+          jq '.public_key' "$RUNNER_TEMP/hackai-public-key-response.json" \
+            > dist/hackai-release-public-key.json
+          node scripts/release-signing/verify-manifest.mjs \
+            dist/hackai-release-manifest.json \
+            dist/hackai-release-signature.json \
+            dist/hackai-release-public-key.json \
+            dist
+          rm -f "$RUNNER_TEMP/hackai-sign-request.json" "$RUNNER_TEMP/hackai-public-key-response.json"
+
       - name: List artifacts
         run: ls -laR dist/
 
@@ -289,30 +400,3 @@ jobs:
           generate_release_notes: true
           draft: false
           prerelease: ${{ contains(inputs.version || github.ref_name, '-') }}
-
-  publish-installer:
-    name: Publish Installer
-    needs: release
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.version || github.ref }}
-
-      - name: Prepare installer
-        env:
-          VERSION: ${{ inputs.version || github.ref_name }}
-          REPO: ${{ github.repository }}
-        run: |
-          sed -i "s|REPO=\"hackclub/hackai\"|REPO=\"${REPO}\"|g" scripts/install-cli.sh
-          sed -i "s|https://your-domain.com/install-cli.sh|https://github.com/${REPO}/releases/download/${VERSION}/install-cli.sh|g" scripts/install-cli.sh
-
-      - name: Upload installer to release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            scripts/install-cli.sh
-            install.ps1
-          tag_name: ${{ inputs.version || github.ref_name }}

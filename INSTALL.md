@@ -18,6 +18,46 @@ On macOS with Homebrew, install with the `hackai` formula from the `crabby605/ha
 brew install crabby605/hackai/hackai
 ```
 
+### Debian/Ubuntu or Fedora/RHEL
+
+The installer can use the release's native `.deb` or `.rpm` package. This mode installs system-wide and asks for `sudo` when needed; the default installer remains a user-local binary install.
+
+```bash
+curl -fsSL https://github.com/crabby605/hackai/releases/latest/download/install-cli.sh | bash -s -- --system-package
+```
+
+Debian/Ubuntu uses `apt-get`; Fedora/RHEL uses `dnf` (or `yum`). The installer verifies the package's SHA-256 sidecar before invoking the package manager. These assets are attached to releases by the updated release workflow; until the first release with those assets, download the package directly from a release or use the default installer.
+
+### Debian or Ubuntu
+
+Download the package for your CPU from the [latest release](https://github.com/crabby605/hackai/releases/latest): `hackai-linux-amd64.deb` for Intel/AMD, or `hackai-linux-arm64.deb` for ARM64. In the download folder, run:
+
+```bash
+sudo apt install ./hackai-linux-amd64.deb
+```
+
+Use `hackai-linux-arm64.deb` in the command on an ARM64 device. To upgrade, download the newer release package and run the same command again.
+
+### Fedora
+
+Download `hackai-linux-x86_64.rpm` for Intel/AMD or `hackai-linux-aarch64.rpm` for ARM64 from the [latest release](https://github.com/crabby605/hackai/releases/latest). In the download folder, run:
+
+```bash
+sudo dnf install ./hackai-linux-x86_64.rpm
+```
+
+Use `hackai-linux-aarch64.rpm` on an ARM64 device. To upgrade, download the newer release package and run the same command again.
+
+### Arch Linux
+
+The `hackai-bin` AUR recipe is prepared for x86_64 and ARM64. Once it is published, install with an AUR helper such as `yay`:
+
+```bash
+yay -S hackai-bin
+```
+
+Until then, use the macOS/Linux installer above; it works on Arch too.
+
 ## Windows x64
 
 Open PowerShell and run:
