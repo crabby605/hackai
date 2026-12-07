@@ -15,7 +15,7 @@ Then run `hackai --version`. If your shell says `command not found`, follow the 
 On macOS with Homebrew, install with the `hackai` formula from the `crabby605/hackai` tap:
 
 ```sh
-brew trust --formula crabby605/hackai/hackai && brew install crabby605/hackai/hackai
+brew install crabby605/hackai/hackai
 ```
 
 ## Windows x64

@@ -56,7 +56,7 @@ export function DownloadSetup({ release, signedIn, firstSync, initiallySynced }:
       ? "scoop bucket add hackai https://github.com/crabby605/scoop-hackai\nscoop install hackai"
       : `irm ${release.windowsInstaller} | iex`
     : system === "macOS" && installMethod === "homebrew"
-      ? "brew trust --formula crabby605/hackai/hackai && brew install crabby605/hackai/hackai"
+      ? "brew install crabby605/hackai/hackai"
       : `curl -fsSL ${release.unixInstaller} | bash${unixVersion}`
 
   const installOptions: { id: InstallMethod; label: string }[] = system === "macOS"

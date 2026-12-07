@@ -6,7 +6,7 @@ HackAI CLI `v0.4.3` is published with checksum-verified binaries for macOS, Linu
 
 | Priority | Platform | Channel | User command | Publication work |
 |---|---|---|---|---|
-| Live | macOS | Homebrew tap | `brew trust --formula crabby605/hackai/hackai && brew install crabby605/hackai/hackai` | Formula pins both Apple Silicon and Intel downloads to their official v0.4.3 SHA-256 checksums. |
+| Live | macOS | Homebrew tap | `brew install crabby605/hackai/hackai` | Formula pins both Apple Silicon and Intel downloads to their official v0.4.3 SHA-256 checksums. |
 | Live | Windows | Scoop | `scoop bucket add hackai https://github.com/crabby605/scoop-hackai` then `scoop install hackai` | Manifest pins the official Windows x64 v0.4.3 ZIP checksum. |
 | In review | Windows | WinGet | `winget install --id crabby605.hackai` after acceptance | [Microsoft community submission](https://github.com/microsoft/winget-pkgs/pull/499168) uses the official ZIP and checksum. |
 | Available | macOS/Linux | Current installer | `curl -fsSL https://github.com/crabby605/hackai/releases/latest/download/install-cli.sh | bash` | Verifies the checksum and installs to the user PATH. |
@@ -24,7 +24,7 @@ HackAI CLI `v0.4.3` is published with checksum-verified binaries for macOS, Linu
 
 ## Constraints
 
-- Homebrew names packages as `tap/formula`, so its install reference remains `crabby605/hackai/hackai`; the dotted `crabby605.hackai` ID is for WinGet. The tap is maintained in `crabby605/homebrew-hackai`. New Homebrew versions require the formula-specific trust step shown above on Homebrew versions that enforce tap trust.
+- Homebrew names packages as `tap/formula`, so its install reference remains `crabby605/hackai/hackai`; the dotted `crabby605.hackai` ID is for WinGet. The tap is maintained in `crabby605/homebrew-hackai`. On Homebrew versions that enforce tap trust, installing by the fully qualified formula name trusts only that formula.
 - WinGet requires an official downloadable asset, a stable package identifier, matching version and SHA-256, and acceptance of the manifest PR.
 - Scoop needs its own bucket repository. Keep the manifest's hash pinned to the published release asset.
 - Never guess or reuse a digest from another build.
