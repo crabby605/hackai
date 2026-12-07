@@ -22,6 +22,7 @@ const systems = {
 } as const
 
 type System = keyof typeof systems
+type InstallMethod = "installer" | "homebrew" | "scoop"
 
 function CopyCommand({ value }: { value: string }) {
   const [status, setStatus] = useState("")
@@ -41,7 +42,8 @@ function CopyCommand({ value }: { value: string }) {
 
 export function DownloadSetup({ release, signedIn, firstSync, initiallySynced }: { release: ReleaseInfo; signedIn: boolean; firstSync: boolean; initiallySynced: boolean }) {
   const [system, setSystem] = useState<System>("macOS")
-  const [method, setMethod] = useState<"browser" | "key">("browser")
+  const [installMethod, setInstallMethod] = useState<InstallMethod>("installer")
+  const [authMethod, setAuthMethod] = useState<"browser" | "key">("browser")
   const [key, setKey] = useState("")
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState("")
@@ -50,8 +52,18 @@ export function DownloadSetup({ release, signedIn, firstSync, initiallySynced }:
   const supportedAssets = release.assets.filter(asset => asset.startsWith(systems[system].assetPrefix) && !asset.endsWith(".sha256"))
   const unixVersion = tag ? ` -s -- --version ${tag}` : ""
   const command = system === "Windows"
-    ? `Invoke-WebRequest -UseBasicParsing "${release.windowsInstaller}" -OutFile "$env:TEMP\\hackai-install.ps1"\npowershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\\hackai-install.ps1"${tag ? ` -Version ${tag}` : ""}`
-    : `curl -fsSL ${release.unixInstaller} | bash${unixVersion}`
+    ? installMethod === "scoop"
+      ? "scoop bucket add hackai https://github.com/crabby605/scoop-hackai\nscoop install hackai"
+      : `irm ${release.windowsInstaller} | iex`
+    : system === "macOS" && installMethod === "homebrew"
+      ? "brew trust --formula crabby605/hackai/hackai && brew install crabby605/hackai/hackai"
+      : `curl -fsSL ${release.unixInstaller} | bash${unixVersion}`
+
+  const installOptions: { id: InstallMethod; label: string }[] = system === "macOS"
+    ? [{ id: "installer", label: "One-line installer" }, { id: "homebrew", label: "Homebrew" }]
+    : system === "Windows"
+      ? [{ id: "installer", label: "PowerShell" }, { id: "scoop", label: "Scoop" }]
+      : [{ id: "installer", label: "One-line installer" }]
 
   async function revealKey() {
     setBusy(true)
@@ -95,10 +107,15 @@ export function DownloadSetup({ release, signedIn, firstSync, initiallySynced }:
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="flex flex-wrap gap-2" role="group" aria-label="Operating system">
-          {(Object.keys(systems) as System[]).map(option => <Button key={option} size="sm" aria-pressed={system === option} variant={system === option ? "default" : "outline"} onClick={() => setSystem(option)}>{option}</Button>)}
+          {(Object.keys(systems) as System[]).map(option => <Button key={option} size="sm" aria-pressed={system === option} variant={system === option ? "default" : "outline"} onClick={() => { setSystem(option); setInstallMethod("installer") }}>{option}</Button>)}
         </div>
         <p className="text-sm text-muted-foreground">{systems[system].architectures}</p>
+        {installOptions.length > 1 && <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Install method">
+          <span className="text-sm text-muted-foreground">Install with</span>
+          {installOptions.map(option => <Button key={option.id} size="sm" aria-pressed={installMethod === option.id} variant={installMethod === option.id ? "default" : "outline"} onClick={() => setInstallMethod(option.id)}>{option.label}</Button>)}
+        </div>}
         {tag && supportedAssets.length === 0 ? <p>This release has no binary for {system}. <a className="underline" href={release.releaseUrl}>See release assets</a>.</p> : <CopyCommand value={command} />}
+        {system === "Windows" && <p className="text-sm text-muted-foreground">WinGet listing is awaiting Microsoft review. The PowerShell installer and Scoop package are ready now.</p>}
         <div className="flex flex-wrap gap-3 text-sm">
           {(system === "Windows" || !tag) && <a className="underline" href={system === "Windows" ? release.windowsInstaller : release.unixInstaller}>View installer script</a>}
           <a className="underline" href={release.releaseUrl}>Release notes and binaries</a>
@@ -111,10 +128,10 @@ export function DownloadSetup({ release, signedIn, firstSync, initiallySynced }:
       <CardHeader><CardTitle>2. Connect this project</CardTitle><CardDescription>Run the setup commands from the folder you want to track.</CardDescription></CardHeader>
       <CardContent className="space-y-4">
         <div className="flex flex-wrap gap-2" role="group" aria-label="Sign-in method">
-          <Button size="sm" aria-pressed={method === "browser"} variant={method === "browser" ? "default" : "outline"} onClick={() => setMethod("browser")}>Browser login</Button>
-          <Button size="sm" aria-pressed={method === "key"} variant={method === "key" ? "default" : "outline"} onClick={() => setMethod("key")}>API key</Button>
+          <Button size="sm" aria-pressed={authMethod === "browser"} variant={authMethod === "browser" ? "default" : "outline"} onClick={() => setAuthMethod("browser")}>Browser login</Button>
+          <Button size="sm" aria-pressed={authMethod === "key"} variant={authMethod === "key" ? "default" : "outline"} onClick={() => setAuthMethod("key")}>API key</Button>
         </div>
-        {method === "browser" ? <>
+        {authMethod === "browser" ? <>
           <CopyCommand value="hackai login" />
           <p className="text-sm text-muted-foreground">Approve the device in your browser, then return to your terminal.</p>
         </> : signedIn ? <>
