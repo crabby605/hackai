@@ -282,6 +282,7 @@ jobs:
         with:
           files: |
             dist/hackai-*
+            dist/archives/*
             dist/trusted-cli-releases.sql
           fail_on_unmatched_files: true
           tag_name: ${{ inputs.version || github.ref_name }}
