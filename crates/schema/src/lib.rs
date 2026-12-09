@@ -64,6 +64,7 @@ pub enum EventSource {
     Antigravity,
     Cline,
     Windsurf,
+    Amp,
     Acp,
     ManualCli,
 }

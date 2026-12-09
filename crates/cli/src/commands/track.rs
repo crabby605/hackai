@@ -49,6 +49,7 @@ pub fn cmd_track(
         eprintln!("Could not exclude .hackai.cfg from Git: {error}");
     }
     println!("Installed project-local harness hooks and MCP adapters.");
+    println!("T3 Code is ready; HackAI tools will appear in new agent sessions.");
     println!("Codex may ask you to trust this project before running its hooks.");
     fs::create_dir_all(&s)?;
     let feedback_marker = s.join("feedback-disabled");
@@ -77,7 +78,7 @@ pub fn cmd_track(
             eprintln!("Annotation setup deferred: {error}");
         }
     }
-    if parse_history && let Err(error) = crate::commands::collect::cmd_collect(&r) {
+    if parse_history && let Err(error) = crate::commands::collect::cmd_collect(&r, true) {
         eprintln!("Initial collection deferred: {error}");
     }
 

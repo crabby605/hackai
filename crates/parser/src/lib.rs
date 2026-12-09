@@ -1547,7 +1547,7 @@ pub fn parse_aider_markdown<P: Clone, I: Clone>(
 }
 
 fn find_timestamp(record: &Value) -> Option<i64> {
-    ["timestamp", "ts", "time_created", "created_at"]
+    ["timestamp", "createdAt", "ts", "time_created", "created_at"]
         .iter()
         .find_map(|key| {
             record
@@ -1556,6 +1556,93 @@ fn find_timestamp(record: &Value) -> Option<i64> {
                 .and_then(|value| parse_timestamp(Some(value)))
         })
         .or_else(|| record.get("payload").and_then(find_timestamp))
+}
+
+/// Parse a full JSON thread exported by Amp. Only per-message timestamps are
+/// used: the thread's creation time is not a safe estimate for message timing.
+/// The full text is held only while deriving the normalized event features.
+pub fn parse_amp_export<P: Clone, I: Clone>(
+    json: &str,
+    project: I,
+    rel_path: Option<P>,
+    fallback_session: String,
+) -> Result<Vec<NormalizedEvent<P, I>>, ParseError> {
+    if json.len() > MAX_JSONL_LINE_BYTES {
+        return Err(ParseError::LineTooLong { line: 1 });
+    }
+    let thread: Value =
+        serde_json::from_str(json).map_err(|source| ParseError::Json { line: 1, source })?;
+    let session = thread
+        .get("id")
+        .or_else(|| thread.get("threadId"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(&fallback_session)
+        .to_owned();
+    let Some(messages) = thread.get("messages").and_then(Value::as_array) else {
+        return Ok(Vec::new());
+    };
+    if messages.len() > MAX_JSONL_RECORDS {
+        return Err(ParseError::TooManyRecords);
+    }
+    let mut records = String::new();
+    for message in messages {
+        let Some(role) = message.get("role").and_then(Value::as_str) else {
+            continue;
+        };
+        if !matches!(role, "user" | "assistant" | "agent" | "human") {
+            continue;
+        }
+        let timestamp = ["timestamp", "createdAt", "created_at"]
+            .iter()
+            .find_map(|key| {
+                message
+                    .get(key)
+                    .and_then(|value| parse_timestamp(Some(value.clone())))
+            });
+        let Some(timestamp) = timestamp else {
+            continue;
+        };
+        let content = if matches!(role, "user" | "human") {
+            amp_user_text(message.get("content"))
+        } else {
+            String::new()
+        };
+        let record = serde_json::json!({
+            "role": role,
+            "timestamp": timestamp,
+            "content": content,
+        });
+        records.push_str(
+            &serde_json::to_string(&record)
+                .map_err(|source| ParseError::Json { line: 1, source })?,
+        );
+        records.push('\n');
+    }
+    parse_harness_jsonl(&records, project, rel_path, session, EventSource::Amp)
+}
+
+fn amp_user_text(content: Option<&Value>) -> String {
+    let mut text = Vec::new();
+    match content {
+        Some(Value::String(value)) => text.push(value.as_str()),
+        Some(Value::Array(blocks)) => {
+            for block in blocks {
+                if block.get("type").and_then(Value::as_str) == Some("text")
+                    && let Some(value) = block.get("text").and_then(Value::as_str)
+                {
+                    text.push(value);
+                }
+            }
+        }
+        Some(Value::Object(block)) if block.get("type").and_then(Value::as_str) == Some("text") => {
+            if let Some(value) = block.get("text").and_then(Value::as_str) {
+                text.push(value);
+            }
+        }
+        _ => {}
+    }
+    text.join("\n")
 }
 
 fn find_role(record: &Value) -> Option<&str> {

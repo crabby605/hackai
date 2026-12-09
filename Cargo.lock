@@ -983,7 +983,7 @@ dependencies = [
 
 [[package]]
 name = "hackai"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "clap",
  "crossterm",
@@ -1007,7 +1007,7 @@ dependencies = [
 
 [[package]]
 name = "hackai-gitx"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "hackai-schema",
  "hex",
@@ -1019,7 +1019,7 @@ dependencies = [
 
 [[package]]
 name = "hackai-parser"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "hackai-schema",
  "hackai-scorer",
@@ -1032,7 +1032,7 @@ dependencies = [
 
 [[package]]
 name = "hackai-schema"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -1040,7 +1040,7 @@ dependencies = [
 
 [[package]]
 name = "hackai-scorer"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "hackai-schema",
  "serde",
@@ -1048,7 +1048,7 @@ dependencies = [
 
 [[package]]
 name = "hackai-server"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "axum",
  "base64 0.22.1",

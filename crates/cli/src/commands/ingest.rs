@@ -1,8 +1,8 @@
 use crate::{TranscriptHarness, processor, state};
 use hackai_parser::{
     claude_token_usage, codex_token_usage, gemini_token_usage, opencode_sqlite_token_usage,
-    parse_aider_markdown, parse_claude_jsonl, parse_codex_jsonl, parse_copilot_jsonl,
-    parse_gemini_jsonl, parse_kimi_code_jsonl, parse_opencode_jsonl,
+    parse_aider_markdown, parse_amp_export, parse_claude_jsonl, parse_codex_jsonl,
+    parse_copilot_jsonl, parse_gemini_jsonl, parse_kimi_code_jsonl, parse_opencode_jsonl,
     parse_opencode_sqlite_for_directory, parse_qwen_code_jsonl, parse_z_code_jsonl,
 };
 use hackai_schema::UnixMillis;
@@ -123,6 +123,21 @@ pub fn cmd_ingest(
             None::<String>,
             session,
         ),
+        TranscriptHarness::Amp => {
+            let transcript = fs::read_to_string(source)?;
+            if state::feedback_enabled(&root)
+                && let Ok(thread) = serde_json::from_str::<serde_json::Value>(&transcript)
+                && let Some(title) = thread.get("title").and_then(serde_json::Value::as_str)
+            {
+                let id = thread
+                    .get("id")
+                    .or_else(|| thread.get("threadId"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(&session);
+                state::save_session_title(&root, id, title)?;
+            }
+            parse_amp_export(&transcript, project, None::<String>, session)
+        }
     }
     .map_err(io::Error::other)?;
     let values = events

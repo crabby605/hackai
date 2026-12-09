@@ -833,22 +833,27 @@ pub fn save_claude_session_title(root: &Path, session: &str, transcript: &str) -
     if let Some(record) = title
         && let Some(title) = record["customTitle"].as_str()
     {
-        let title = title.trim();
-        if !title.is_empty()
-            && title.len() <= 120
-            && !title.chars().any(|ch| {
-                ch.is_control() || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-            })
-        {
-            let path = session_title_path(root, session);
-            fs::create_dir_all(state_dir(root).join("session-titles"))?;
-            fs::write(path, title)?;
-        }
+        save_session_title(root, session, title)?;
     }
     Ok(())
 }
 
-pub fn claude_session_title(root: &Path, session: &str) -> Option<String> {
+pub fn save_session_title(root: &Path, session: &str, title: &str) -> io::Result<()> {
+    let title = title.trim();
+    if !title.is_empty()
+        && title.len() <= 120
+        && !title.chars().any(|ch| {
+            ch.is_control() || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+    {
+        let path = session_title_path(root, session);
+        fs::create_dir_all(state_dir(root).join("session-titles"))?;
+        fs::write(path, title)?;
+    }
+    Ok(())
+}
+
+pub fn session_title(root: &Path, session: &str) -> Option<String> {
     fs::read_to_string(session_title_path(root, session)).ok()
 }
 

@@ -73,10 +73,11 @@ transcript import can add history where supported.
 | Antigravity | Project hooks | No automatic history collector is advertised |
 | Cursor | Prompt, tool, subagent, and session hooks | No history importer is advertised |
 | Windsurf | Prompt and code-edit hooks | No history importer is advertised |
-| GitHub Copilot CLI | Prompt, tool, and session lifecycle hooks | `hackai ingest copilot <file>`; no automatic history collector |
-| Cline | Workspace hooks on macOS/Linux; enable Hooks in Cline settings | No automatic history collector |
+| GitHub Copilot CLI | `hackai track` installs project hooks | `hackai ingest copilot <file>`; no automatic history collector |
+| Cline | `hackai track` installs workspace hooks on macOS/Linux; enable Hooks in Cline settings if disabled | No automatic history collector |
 | Roo Code | MCP tools for annotations and stats | No live session capture or history importer |
-| Amp | MCP tools for annotations and stats | No live session capture or history importer |
+| Amp | `hackai track` installs a workspace plugin and adds the HackAI MCP server; reload Amp configuration | Live prompt, tool-result, and turn lifecycle signals. Answer yes to the previous-session prompt to backfill matching threads from your signed-in Amp CLI. Later, run `hackai collect --backfill`. For a single manual export, use `amp threads export T-… > thread.json` then `hackai ingest amp thread.json`. Parsing stays local and raw transcript text is not stored. |
+| T3 Code | `hackai track` adds HackAI MCP to `~/.t3/userdata/settings.json` | Supported underlying harnesses provide lifecycle capture; T3 itself does not expose session hooks to this adapter |
 | ACP-compatible clients | Stdio proxy: `hackai acp proxy --repo <project> -- <agent-command> [args...]` | Live prompt features and lifecycle/tool markers; no raw prompt or tool text retained |
 | Qwen Code, Kimi Code, Zed | No native hook adapter | `hackai ingest <harness> <file>` for supported transcript formats |
 
@@ -91,6 +92,10 @@ arguments. The proxy relays the ACP stdio stream unchanged. When the project is
 tracked and not paused, it stores prompt-derived features and event markers;
 prompt text, agent replies, tool arguments, and tool output are not retained.
 Configure the editor's own consent and command-approval controls as usual.
+ACP has no shared client configuration file, so HackAI cannot safely edit every
+ACP client's provider settings. For T3 Code, add the proxy command under
+Settings → Providers → Add provider → Show more → Local ACP command; project
+tracking still automatically installs T3's separate MCP adapter.
 
 To install adapters explicitly, use `hackai harness install`. `hackai install`
 installs MCP configuration, supported harness adapters, and the server

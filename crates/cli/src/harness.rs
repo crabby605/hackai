@@ -15,7 +15,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const HARNESSES: [&str; 9] = [
+const HARNESSES: [&str; 10] = [
     "codex",
     "claude-code",
     "opencode",
@@ -25,6 +25,7 @@ const HARNESSES: [&str; 9] = [
     "windsurf",
     "copilot",
     "cline",
+    "amp",
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -44,10 +45,10 @@ pub fn install(repo: &Path, scope: InstallScope, policy: &str) -> io::Result<()>
     install_adapters_for_scope(&root, matches!(scope, InstallScope::Project))?;
     install_skill(&root, scope, policy)?;
     println!(
-        "Installed local integrations for Codex, Claude Code, Gemini CLI, OpenCode, Antigravity, Cursor, Windsurf, GitHub Copilot CLI, and Cline where supported; available signals vary by harness."
+        "Installed local integrations for Codex, Claude Code, Gemini CLI, OpenCode, Antigravity, Cursor, Windsurf, GitHub Copilot CLI, Cline, Amp, and T3 Code where supported; available signals vary by harness."
     );
     println!(
-        "Aider: run `hackai harness aider -- --message \"…\"` (or pass normal Aider arguments).\nCline: enable Hooks in Cline settings; Cline hooks currently run on macOS/Linux. Existing hook scripts are preserved.\nHook adapters retain prompt text only in process memory and write stripped local events."
+        "Aider: run `hackai harness aider -- --message \"…\"` (or pass normal Aider arguments).\nCline: workspace hooks are installed on macOS/Linux; enable Hooks in Cline settings if they are disabled. Existing hook scripts are preserved.\nT3 Code receives HackAI MCP tools from its environment settings. For ACP agents, use `hackai acp proxy --repo . -- <agent-command> [args...]` as the ACP client's launch command.\nHook adapters retain prompt text only in process memory and write stripped local events."
     );
     Ok(())
 }
@@ -67,11 +68,36 @@ fn install_adapters_for_scope(repo: &Path, project_scope: bool) -> io::Result<()
     install_cursor(repo)?;
     install_windsurf(repo)?;
     install_copilot(repo)?;
+    install_amp_plugin(repo)?;
     if project_scope {
         install_cline(repo)?;
     }
     install_mcp_configs(repo)?;
+    install_t3_mcp_config()?;
     install_tracking_commands(repo)
+}
+
+/// T3 Code stores environment MCP servers outside the project. Install HackAI
+/// there so T3's supported providers receive the same local MCP tools.
+fn install_t3_mcp_config() -> io::Result<()> {
+    let home = dirs::home_dir()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "home directory not found"))?;
+    let settings = home.join(".t3/userdata/settings.json");
+    if let Ok(contents) = fs::read_to_string(&settings) {
+        let config: Value = serde_json::from_str(&contents).map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{} contains invalid JSON: {error}", settings.display()),
+            )
+        })?;
+        if config.pointer("/mcpServers/hackai").is_some() {
+            return Ok(());
+        }
+    }
+    merge_json(
+        settings,
+        json!({"mcpServers": {"hackai": {"command": "hackai", "args": ["mcp"]}}}),
+    )
 }
 
 fn install_tracking_commands(root: &Path) -> io::Result<()> {
@@ -548,6 +574,52 @@ export default Plugin.define({
     await ctx.session.hook("retry", (event) => send(repo, "retry", event))
   },
 })
+"#,
+    )
+}
+
+fn install_amp_plugin(root: &Path) -> io::Result<()> {
+    let path = root.join(".amp/plugins/hackai.ts");
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if path.exists() {
+        return Ok(());
+    }
+    fs::write(
+        path,
+        r#"import { spawn } from 'node:child_process'
+import type { PluginAPI } from '@ampcode/plugin'
+
+export const description = 'Collects privacy-preserving local HackAI activity from Amp.'
+
+export default function (amp: PluginAPI) {
+  const rootUri = amp.system.workspaceRoot
+  if (!rootUri) return
+  const repo = amp.helpers.filePathFromURI(rootUri)
+
+  const send = (eventName: string, payload: Record<string, unknown>) => {
+    const child = spawn('hackai', ['harness', 'hook', '--repo', repo, '--harness', 'amp', '--event', eventName], {
+      stdio: ['pipe', 'ignore', 'ignore'],
+    })
+    child.on('error', () => amp.logger.log('HackAI local hook could not start.'))
+    child.stdin.on('error', () => amp.logger.log('HackAI local hook could not receive the event.'))
+    child.stdin.end(JSON.stringify(payload))
+  }
+
+  amp.on('session.start', (event) => {
+    send('session-start', { session_id: event.thread.id })
+  })
+  amp.on('agent.start', (event) => {
+    send('user-prompt', { session_id: event.thread.id, prompt: event.message })
+  })
+  amp.on('tool.result', (event) => {
+    send('post-tool', { session_id: event.thread.id, tool: event.tool, status: event.status })
+  })
+  amp.on('agent.end', (event) => {
+    send('turn-end', { session_id: event.thread.id, status: event.status })
+  })
+}
 "#,
     )
 }

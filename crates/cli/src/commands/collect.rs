@@ -9,9 +9,12 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    fs, io,
+    fs,
+    io::{self, Read},
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 fn now_unix_millis() -> io::Result<i64> {
@@ -47,7 +50,7 @@ fn discovered_session_name(source: &Path) -> String {
         .to_owned()
 }
 
-pub fn cmd_collect(repo: &Path) -> io::Result<()> {
+pub fn cmd_collect(repo: &Path, backfill_amp: bool) -> io::Result<()> {
     let root = state::root(repo)?;
     if state::tracking_paused(&root)? {
         println!("Collection paused.");
@@ -274,6 +277,13 @@ pub fn cmd_collect(repo: &Path) -> io::Result<()> {
         imported_sources += 1 - skipped;
     }
 
+    if backfill_amp {
+        let (sources, events, failed) = collect_amp_history(&root)?;
+        imported_sources += sources;
+        imported_events += events;
+        failures += failed;
+    }
+
     // Git observation runs after transcript ingestion so agent commits already
     // recorded from the transcript can be correlated with observed commits.
     if root.join(".git").exists()
@@ -285,6 +295,244 @@ pub fn cmd_collect(repo: &Path) -> io::Result<()> {
         "Collected {imported_sources} source(s), stored {imported_events} new derived event(s), {failures} source(s) failed."
     );
     Ok(())
+}
+
+const AMP_LIST_LIMIT: usize = 16 * 1024 * 1024;
+const AMP_EXPORT_LIMIT: usize = hackai_parser::MAX_JSONL_LINE_BYTES;
+const AMP_BACKFILL_TOTAL_LIMIT: usize = 256 * 1024 * 1024;
+
+/// Backfill the signed-in user's Amp threads through Amp's own CLI, so HackAI
+/// never reads Amp credentials or bypasses Amp's access checks. Only exports
+/// with a recorded workspace path matching this checkout are imported.
+fn collect_amp_history(root: &Path) -> io::Result<(usize, usize, usize)> {
+    let listing = match run_bounded_amp(&["threads", "list", "--json"], AMP_LIST_LIMIT) {
+        Ok(output) => output,
+        Err(error) => {
+            eprintln!(
+                "Amp history backfill unavailable: {error}. Sign in to Amp CLI and rerun `hackai collect --backfill`."
+            );
+            return Ok((0, 0, 1));
+        }
+    };
+    let rows = parse_amp_listing(&listing)?;
+    let mut imported_sources = 0;
+    let mut imported_events = 0;
+    let mut failures = 0;
+    let mut exported_bytes = 0_usize;
+    if rows.len() > 2_000 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Amp returned more than 2,000 threads; narrow the thread list and retry",
+        ));
+    }
+    for (thread_id, listing_row) in rows {
+        if amp_thread_has_project_path(&listing_row) && !amp_thread_matches_root(&listing_row, root)
+        {
+            continue;
+        }
+        let export = match run_bounded_amp(&["threads", "export", &thread_id], AMP_EXPORT_LIMIT) {
+            Ok(export) => export,
+            Err(error) => {
+                eprintln!("Skipped Amp thread {thread_id}: {error}");
+                failures += 1;
+                continue;
+            }
+        };
+        exported_bytes = exported_bytes.saturating_add(export.len());
+        if exported_bytes > AMP_BACKFILL_TOTAL_LIMIT {
+            return Err(io::Error::other(
+                "Amp backfill exceeded the 256 MiB collection limit; narrow the thread list and retry",
+            ));
+        }
+        let Ok(thread): Result<Value, _> = serde_json::from_slice(&export) else {
+            failures += 1;
+            continue;
+        };
+        if !amp_thread_matches_root(&listing_row, root) && !amp_thread_matches_root(&thread, root) {
+            continue;
+        }
+        if state::feedback_enabled(root)
+            && let Some(title) = thread.get("title").and_then(Value::as_str)
+        {
+            state::save_session_title(root, &thread_id, title)?;
+        }
+        let project = root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("project")
+            .to_owned();
+        let events = match hackai_parser::parse_amp_export(
+            std::str::from_utf8(&export).map_err(io::Error::other)?,
+            project,
+            None::<String>,
+            thread_id.clone(),
+        ) {
+            Ok(events) => events,
+            Err(error) => {
+                eprintln!("Skipped Amp thread {thread_id}: {error}");
+                failures += 1;
+                continue;
+            }
+        };
+        if !events.is_empty() {
+            let records = events
+                .iter()
+                .map(serde_json::to_value)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(io::Error::other)?;
+            imported_events += state::append_normalized_events(root, &records)?;
+            imported_sources += 1;
+        }
+    }
+    Ok((imported_sources, imported_events, failures))
+}
+
+/// Run an Amp CLI command with closed stdin, a bounded stdout capture, and a
+/// timeout so an opt-in backfill cannot hang a tracking or sync invocation.
+fn run_bounded_amp(args: &[&str], output_limit: usize) -> io::Result<Vec<u8>> {
+    let mut child = Command::new("amp")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("Amp CLI stdout unavailable"))?;
+    let reader = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let mut bounded = stdout.take(output_limit.saturating_add(1) as u64);
+        bounded.read_to_end(&mut bytes).map(|_| bytes)
+    });
+    let deadline = Instant::now() + Duration::from_secs(45);
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = reader.join();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Amp CLI command timed out",
+            ));
+        }
+        thread::sleep(Duration::from_millis(25));
+    };
+    let bytes = reader
+        .join()
+        .map_err(|_| io::Error::other("Amp CLI output reader failed"))??;
+    if !status.success() {
+        return Err(io::Error::other("Amp CLI command failed"));
+    }
+    if bytes.len() > output_limit {
+        return Err(io::Error::other("Amp CLI output exceeded the size limit"));
+    }
+    Ok(bytes)
+}
+
+fn parse_amp_listing(output: &[u8]) -> io::Result<Vec<(String, Value)>> {
+    let mut roots = Vec::new();
+    if let Ok(value) = serde_json::from_slice::<Value>(output) {
+        roots.push(value);
+    } else {
+        for line in output.split(|byte| *byte == b'\n') {
+            if let Ok(value) = serde_json::from_slice::<Value>(line) {
+                roots.push(value);
+            }
+        }
+    }
+    if roots.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Amp thread list was not valid JSON",
+        ));
+    }
+    fn visit(value: &Value, output: &mut Vec<(String, Value)>) {
+        match value {
+            Value::Object(fields) => {
+                let id = fields
+                    .get("id")
+                    .or_else(|| fields.get("threadId"))
+                    .or_else(|| fields.get("thread_id"))
+                    .and_then(Value::as_str);
+                if let Some(id) = id.filter(|id| is_amp_thread_id(id)) {
+                    output.push((id.to_owned(), value.clone()));
+                } else {
+                    for child in fields.values() {
+                        visit(child, output);
+                    }
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| visit(item, output)),
+            _ => {}
+        }
+    }
+    let mut threads = Vec::new();
+    for root in &roots {
+        visit(root, &mut threads);
+    }
+    threads.sort_by(|left, right| left.0.cmp(&right.0));
+    threads.dedup_by(|left, right| left.0 == right.0);
+    Ok(threads)
+}
+
+fn is_amp_thread_id(value: &str) -> bool {
+    value.strip_prefix("T-").is_some_and(|suffix| {
+        !suffix.is_empty()
+            && suffix
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    })
+}
+
+fn amp_thread_matches_root(thread: &Value, root: &Path) -> bool {
+    fn has_project_path(value: &Value, root: &Path) -> bool {
+        match value {
+            Value::Object(fields) => fields.iter().any(|(key, child)| {
+                let is_path = matches!(
+                    key.as_str(),
+                    "cwd" | "workdir" | "working_directory" | "workspaceRoot" | "path" | "uri"
+                );
+                (is_path
+                    && child.as_str().is_some_and(|candidate| {
+                        let candidate = candidate.strip_prefix("file://").unwrap_or(candidate);
+                        same_or_nested_directory(candidate, root)
+                    }))
+                    || has_project_path(child, root)
+            }),
+            Value::Array(items) => items.iter().any(|child| has_project_path(child, root)),
+            Value::String(candidate) => same_or_nested_directory(candidate, root),
+            _ => false,
+        }
+    }
+    [
+        "env",
+        "environment",
+        "project",
+        "workspace",
+        "repository",
+        "repo",
+    ]
+    .iter()
+    .filter_map(|key| thread.get(key))
+    .any(|value| has_project_path(value, root))
+}
+
+fn amp_thread_has_project_path(thread: &Value) -> bool {
+    match thread {
+        Value::Object(fields) => fields.iter().any(|(key, value)| {
+            matches!(
+                key.as_str(),
+                "cwd" | "workdir" | "working_directory" | "workspaceRoot" | "path" | "uri"
+            ) && value.is_string()
+                || amp_thread_has_project_path(value)
+        }),
+        Value::Array(items) => items.iter().any(amp_thread_has_project_path),
+        _ => false,
+    }
 }
 
 /// Match Codex only on a structured working-directory field. Arbitrary

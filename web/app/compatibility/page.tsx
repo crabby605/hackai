@@ -7,7 +7,7 @@ const harnesses = [
   ["Cursor", "Prompt, tool, subagent, and session hooks", "No automatic history import"],
   ["GitHub Copilot CLI", "Prompt, tool, and session hooks", "Manual JSONL import"],
   ["OpenCode", "Plugin hooks and MCP", "Automatic local database import"],
-  ["Amp", "MCP annotation and stats tools; approve server in Amp", "No session capture or history import"],
+  ["Amp", "Workspace plugin for live prompt, tool-result, and turn capture; HackAI MCP tools", "Opt into automatic backfill during `hackai track`, or run `hackai collect --backfill`; local parsing only"],
   ["Gemini CLI", "MCP signals", "Automatic local history import"],
   ["Antigravity", "Hooks", "No automatic history import"],
   ["Cline", "Workspace hooks on macOS/Linux; enable in settings", "No automatic history import"],
@@ -16,9 +16,9 @@ const harnesses = [
   ["Windsurf", "Prompt and code-edit hooks", "No automatic history import"],
   ["Browser chat", "Not supported (out of scope)", "HackAI does not capture browser pages or browser chat."],
   ["Other tools", "Limited local event interfaces", "Aider wrapper; Qwen Code and Kimi Code transcript imports"],
-  ["T3 Code", "Hooks for supported underlying agents", "T3 Code is a control panel. Install HackAI where its repository and agents run; there is no T3-specific adapter."],
+  ["T3 Code", "T3 environment MCP adapter + supported underlying agents", "hackai track adds HackAI MCP to ~/.t3/userdata/settings.json. Lifecycle capture still depends on the selected underlying agent."],
   ["Remote / SSH", "Install HackAI, use `hackai login` or that host's `.hackai.cfg`, then track and sync normally", "The remote host collects and syncs to the same account; no local relay or port forward is needed"],
-  ["ACP", "Stdio agent proxy", "Configure an ACP client to launch `hackai acp proxy --repo <project> -- <agent-command> [args...]`. Frames pass through unchanged; HackAI stores derived prompt features and event markers locally, not prompt or tool text. No editor plugin or remote transport."],
+  ["ACP", "Stdio agent proxy", "ACP clients have no shared config format. Configure the ACP client's agent command to launch `hackai acp proxy --repo <project> -- <agent-command> [args...]`. Frames pass through unchanged; only derived features and event markers are stored."],
 ]
 
 const capabilities = [

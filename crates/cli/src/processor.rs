@@ -216,11 +216,10 @@ pub fn process(root: &Path) -> io::Result<ProcessorOutput> {
                     session_titles: if state::feedback_enabled(root) {
                         episode_events
                             .iter()
-                            .filter(|event| event.source == EventSource::ClaudeCode)
                             .map(|event| &event.session)
                             .collect::<std::collections::BTreeSet<_>>()
                             .into_iter()
-                            .filter_map(|session| state::claude_session_title(root, session))
+                            .filter_map(|session| state::session_title(root, session))
                             .collect::<std::collections::BTreeSet<_>>()
                             .into_iter()
                             .take(12)
@@ -406,6 +405,7 @@ fn agent_name(events: &[NormalizedEvent<String, String>]) -> &'static str {
         Some(EventSource::Antigravity) => "Antigravity",
         Some(EventSource::Cline) => "Cline",
         Some(EventSource::Windsurf) => "Windsurf",
+        Some(EventSource::Amp) => "Amp",
         Some(EventSource::Acp) => "ACP",
         Some(EventSource::ManualCli) | None => "Your coding agent",
     }
@@ -690,6 +690,7 @@ fn hook_source(harness: &str) -> Option<EventSource> {
         "antigravity" => EventSource::Antigravity,
         "cline" | "roo" => EventSource::Cline,
         "windsurf" => EventSource::Windsurf,
+        "amp" => EventSource::Amp,
         "acp" => EventSource::Acp,
         _ => return None,
     })

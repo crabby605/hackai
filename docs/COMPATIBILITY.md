@@ -9,20 +9,20 @@ HackAI works across multiple agent tools, but integration depth varies. “Nativ
 | Claude Code | Native hooks + local history import | Prompt and tool signals; local transcript collection. |
 | Codex | Native hooks + local history import | Prompt and tool signals; rollout history is matched to the current project. |
 | Cursor | Native hooks | Prompt, tool, subagent, and session events; no automatic history import. |
-| GitHub Copilot CLI | Native project hooks | Prompt, tool, and session lifecycle events; history still requires `hackai ingest copilot <file>`. |
+| GitHub Copilot CLI | Native project hooks | `hackai track` installs prompt, tool, and session lifecycle hooks; history still requires `hackai ingest copilot <file>`. |
 | OpenCode | Native plugin + MCP + local database import | Session events and local history. |
-| Amp | MCP tools for annotations and stats | MCP only; no live session capture or history importer. Amp asks you to approve workspace MCP servers. |
+| Amp | Workspace plugin plus MCP configuration | `hackai track` installs `.amp/plugins/hackai.ts` for live prompts, tool results, and turn boundaries, and adds the HackAI MCP server to `.amp/settings.json`. Reload Amp configuration after tracking. When you opt into previous-session parsing, HackAI lists and exports Amp threads through the signed-in Amp CLI and imports only those matching this repository. `hackai collect --backfill` repeats this on demand. Text is processed locally and only derived events are stored. |
 | Gemini CLI | MCP + local history import | Local session history is collected; available live signals depend on MCP calls. |
 | Antigravity | Native hooks | Prompt/tool lifecycle events; no automatic history import. |
-| Cline | Native workspace hooks on macOS/Linux | Prompt, tool, and task lifecycle signals; Hooks must be enabled in Cline settings. Cline's documented hook runner does not support Windows. |
+| Cline | Native workspace hooks on macOS/Linux | `hackai track` installs prompt, tool, and task lifecycle hooks; enable Hooks in Cline settings if disabled. Cline's documented hook runner does not support Windows. |
 | Roo Code | MCP tools for annotations and stats | MCP calls only; no session capture or history importer. |
 | Zed | Transcript import only | `hackai ingest z-code <file>` for supported JSONL records; no native Zed hook or automatic history collector. |
 | Windsurf | Native hooks | Prompt and code-edit events. |
 | Browser-based chat | Not supported (out of scope) | HackAI does not capture browser pages or browser chat. |
 | Other tools | Limited transcript adapters and local event interfaces | Aider wrapper/history import, Qwen Code and Kimi Code transcript import; formats must match the parser. |
-| T3 Code | Hooks for supported underlying agents | T3 Code is a control panel for coding agent harnesses. Install HackAI in the repository environment where those supported agents run; there is no T3-specific adapter. |
+| T3 Code | T3 environment MCP adapter + supported underlying agents | `hackai track` merges the HackAI MCP server into `~/.t3/userdata/settings.json`. T3 Code receives HackAI's MCP tools; prompt and tool lifecycle capture still depends on the underlying agent adapter. |
 | Remote / SSH agents | Supported on the remote computer | Install HackAI on that computer, authenticate there with `hackai login` or its own `.hackai.cfg` API key, then use `hackai track` and `hackai sync` as usual. Its hooks collect remote activity and sync it to the same account. No local relay or port forward is needed. |
-| ACP | Stdio agent proxy | Configure the ACP client to launch `hackai acp proxy --repo <project> -- <agent-command> [args...]`. HackAI relays ACP frames and records prompt features and lifecycle/tool markers locally; raw prompt blocks and tool payloads are not retained. This does not add a native editor plugin or remote ACP transport. |
+| ACP | Stdio agent proxy | Configure the ACP client to launch `hackai acp proxy --repo <project> -- <agent-command> [args...]`. HackAI relays ACP frames and records prompt features and lifecycle/tool markers locally; raw prompt blocks and tool payloads are not retained. ACP has no shared client configuration format, so this launch command must be set in the ACP client's own agent settings. No remote ACP transport. |
 
 ## Product capabilities
 

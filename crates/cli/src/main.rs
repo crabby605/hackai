@@ -133,7 +133,7 @@ enum Command {
         repo: PathBuf,
         #[arg(value_enum)]
         harness: TranscriptHarness,
-        /// JSONL/Markdown transcript, or OpenCode's opencode.db.
+        /// JSONL/Markdown transcript, Amp thread export JSON, or OpenCode's opencode.db.
         source: PathBuf,
         #[arg(long, default_value = "default")]
         session: String,
@@ -159,6 +159,9 @@ enum Command {
     Collect {
         #[arg(default_value = ".")]
         repo: PathBuf,
+        /// Include Amp threads from the signed-in Amp account that match this repository.
+        #[arg(long)]
+        backfill: bool,
     },
     /// Collect derived git evidence once, without reading or storing paths, code, or commit text.
     Observe {
@@ -290,6 +293,7 @@ enum TranscriptHarness {
     KimiCode,
     ZCode,
     Copilot,
+    Amp,
 }
 
 #[derive(Subcommand)]
@@ -440,8 +444,8 @@ fn cmd_watch(
     )
 }
 
-fn cmd_collect(repo: &Path) -> io::Result<()> {
-    crate::commands::collect::cmd_collect(repo)
+fn cmd_collect(repo: &Path, backfill_amp: bool) -> io::Result<()> {
+    crate::commands::collect::cmd_collect(repo, backfill_amp)
 }
 
 fn cmd_observe(
@@ -642,7 +646,7 @@ fn run() -> io::Result<std::process::ExitCode> {
             session_started_ms,
             interval_seconds,
         )?,
-        Command::Collect { repo } => cmd_collect(&repo)?,
+        Command::Collect { repo, backfill } => cmd_collect(&repo, backfill)?,
         Command::Observe {
             repo,
             since_ms,

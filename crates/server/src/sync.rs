@@ -200,6 +200,7 @@ fn valid_harness_event(event: &LocalHarnessEvent) -> bool {
                 | "windsurf"
                 | "copilot"
                 | "cline"
+                | "amp"
                 | "acp"
         ) && matches!(
             event.event.as_str(),
@@ -441,6 +442,7 @@ fn valid_harness(value: &str) -> bool {
             | "Cursor"
             | "Antigravity"
             | "Windsurf"
+            | "Amp"
             | "ACP"
             | "Your coding agent"
     )
