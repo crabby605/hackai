@@ -409,11 +409,21 @@ jobs:
             "$RUNNER_TEMP/hackai-public-key-response.json" >/dev/null
           jq '.public_key' "$RUNNER_TEMP/hackai-public-key-response.json" \
             > dist/hackai-release-public-key.json
+          verify_dir="$RUNNER_TEMP/hackai-release-artifacts"
+          mkdir -p "$verify_dir"
+          while IFS= read -r artifact_name; do
+            mapfile -t matches < <(find dist -type f -name "$artifact_name" -print)
+            if [[ "${#matches[@]}" -ne 1 ]]; then
+              echo "Expected one downloaded file for manifest artifact $artifact_name" >&2
+              exit 1
+            fi
+            cp "${matches[0]}" "$verify_dir/$artifact_name"
+          done < <(jq -r '.artifacts[].name' dist/hackai-release-manifest.json)
           node scripts/release-signing/verify-manifest.mjs \
             dist/hackai-release-manifest.json \
             dist/hackai-release-signature.json \
             dist/hackai-release-public-key.json \
-            dist
+            "$verify_dir"
           rm -f "$RUNNER_TEMP/hackai-sign-request.json" "$RUNNER_TEMP/hackai-public-key-response.json"
 
       - name: List artifacts
