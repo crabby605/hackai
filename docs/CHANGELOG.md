@@ -17,9 +17,11 @@ ships it; do not rely on commit history as release notes.
 
 ### Changed
 
-- Dashboard-tracked macOS projects install a persistent local background worker
-  which collects, processes, and uploads every five minutes. Failed uploads
-  stay in the existing local queue for retry.
+- Dashboard-tracked projects register with one per-user background worker on
+  macOS, Linux, and Windows. It collects, processes, and uploads each opted-in
+  project every five minutes. Failed uploads stay in the existing local queue
+  for retry. Existing per-project workers are migrated when the new worker is
+  installed.
 - The checkpoint nudge advances on each detected harness user prompt and
   defaults to every ten turns. It asks the agent for a constructive coaching
   note capped at 50 words; an explicit MCP call stores that note for upload.

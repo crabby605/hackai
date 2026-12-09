@@ -153,6 +153,53 @@ pub fn server_upload_consented(root: &Path) -> bool {
         .unwrap_or(false)
 }
 
+fn background_projects_file() -> io::Result<PathBuf> {
+    let base = dirs::data_local_dir()
+        .or_else(dirs::config_dir)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "user data directory not found"))?;
+    Ok(base.join("hackai").join("background-projects.json"))
+}
+
+pub fn background_projects() -> io::Result<Vec<PathBuf>> {
+    let file = background_projects_file()?;
+    match fs::read(&file) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn register_background_project(root: &Path) -> io::Result<()> {
+    let root = root.canonicalize()?;
+    let mut projects = background_projects()?;
+    if !projects.contains(&root) {
+        projects.push(root);
+    }
+    write_background_projects(projects)
+}
+
+pub fn unregister_background_project(root: &Path) -> io::Result<Vec<PathBuf>> {
+    let root = root.canonicalize()?;
+    let projects: Vec<PathBuf> = background_projects()?
+        .into_iter()
+        .filter(|project| project != &root)
+        .collect();
+    write_background_projects(projects.clone())?;
+    Ok(projects)
+}
+
+fn write_background_projects(projects: Vec<PathBuf>) -> io::Result<()> {
+    let file = background_projects_file()?;
+    let parent = file
+        .parent()
+        .ok_or_else(|| io::Error::other("background registry has no parent"))?;
+    fs::create_dir_all(parent)?;
+    let bytes = serde_json::to_vec(&projects).map_err(io::Error::other)?;
+    let temporary = file.with_extension(format!("{}.tmp", Uuid::new_v4()));
+    fs::write(&temporary, bytes)?;
+    replace_file(&temporary, &file)
+}
+
 pub fn write_server_upload_consent(root: &Path, consented: bool) -> io::Result<()> {
     let directory = state_dir(root);
     fs::create_dir_all(&directory)?;

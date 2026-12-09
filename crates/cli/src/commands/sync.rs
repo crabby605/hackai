@@ -10,7 +10,25 @@ pub fn cmd_sync(
     force: bool,
     background: bool,
     install_background: bool,
+    device_worker: bool,
 ) -> io::Result<()> {
+    if device_worker {
+        loop {
+            let projects = state::background_projects()?;
+            for project in projects {
+                if !state::is_tracked(&project) || !state::server_upload_consented(&project) {
+                    let _ = state::unregister_background_project(&project);
+                    continue;
+                }
+                if let Err(error) = sync_once(&project, false)
+                    && error.kind() != io::ErrorKind::WouldBlock
+                {
+                    eprintln!("Background sync failed for {}: {error}", project.display());
+                }
+            }
+            std::thread::sleep(Duration::from_secs(BACKGROUND_INTERVAL_SECONDS));
+        }
+    }
     let r = state::root(repo)?;
     if !state::is_tracked(&r) {
         return Err(io::Error::new(
@@ -212,12 +230,12 @@ fn sync_evidence(repo: &Path, server: &str, token: &str, account: Option<i64>) -
 }
 
 pub fn install_background_worker(repo: &Path) -> io::Result<()> {
+    state::register_background_project(repo)?;
     let executable = env::current_exe()?;
-    let project_hash = &background_project_hash(repo);
     match env::consts::OS {
-        "macos" => install_launch_agent(repo, &executable, project_hash)?,
-        "linux" => install_systemd_user_service(repo, &executable, project_hash)?,
-        "windows" => install_windows_task(repo, &executable, project_hash)?,
+        "macos" => install_launch_agent(&executable)?,
+        "linux" => install_systemd_user_service(&executable)?,
+        "windows" => install_windows_task(&executable)?,
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -229,20 +247,14 @@ pub fn install_background_worker(repo: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn background_project_hash(repo: &Path) -> String {
-    format!(
-        "{:x}",
-        sha2::Sha256::digest(repo.as_os_str().as_encoded_bytes())
-    )[..16]
-        .to_owned()
-}
+const DEVICE_WORKER_ID: &str = "app.hackclub.hackai.background";
 
-fn launch_agent_path(project_hash: &str) -> io::Result<std::path::PathBuf> {
+fn launch_agent_path() -> io::Result<std::path::PathBuf> {
     let home = dirs::home_dir()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "home directory not found"))?;
     Ok(home
         .join("Library/LaunchAgents")
-        .join(format!("app.hackclub.hackai.{project_hash}.plist")))
+        .join("app.hackclub.hackai.background.plist"))
 }
 
 fn systemd_directory() -> io::Result<std::path::PathBuf> {
@@ -257,10 +269,12 @@ fn systemd_directory() -> io::Result<std::path::PathBuf> {
 }
 
 pub fn remove_background_worker(repo: &Path) -> io::Result<()> {
-    let project_hash = background_project_hash(repo);
+    if !state::unregister_background_project(repo)?.is_empty() {
+        return Ok(());
+    }
     match env::consts::OS {
         "macos" => {
-            let file = launch_agent_path(&project_hash)?;
+            let file = launch_agent_path()?;
             if !file.try_exists()? {
                 return Ok(());
             }
@@ -270,7 +284,7 @@ pub fn remove_background_worker(repo: &Path) -> io::Result<()> {
                 .arg(&file)
                 .output()?;
             if !stopped.status.success() {
-                let service = format!("{target}/app.hackclub.hackai.{project_hash}");
+                let service = format!("{target}/{DEVICE_WORKER_ID}");
                 let active = Command::new("launchctl")
                     .args(["print", &service])
                     .output()?;
@@ -283,7 +297,7 @@ pub fn remove_background_worker(repo: &Path) -> io::Result<()> {
             fs::remove_file(file)?;
         }
         "linux" => {
-            let service = format!("hackai-{project_hash}.service");
+            let service = "hackai-background.service";
             let file = systemd_directory()?.join(&service);
             if !file.try_exists()? {
                 return Ok(());
@@ -292,24 +306,26 @@ pub fn remove_background_worker(repo: &Path) -> io::Result<()> {
             fs::remove_file(file)?;
             systemctl_user(&["daemon-reload"])?;
         }
-        "windows" => run_windows_task(&project_hash, WINDOWS_REMOVE_TASK, None)?,
+        "windows" => run_windows_task(WINDOWS_REMOVE_TASK, None)?,
         _ => {}
     }
     Ok(())
 }
 
-fn install_launch_agent(repo: &Path, executable: &Path, project_hash: &str) -> io::Result<()> {
-    let label = format!("app.hackclub.hackai.{project_hash}");
-    let plist = launch_agent_path(project_hash)?;
+fn install_launch_agent(executable: &Path) -> io::Result<()> {
+    let label = DEVICE_WORKER_ID;
+    let plist = launch_agent_path()?;
     if let Some(directory) = plist.parent() {
         fs::create_dir_all(directory)?;
     }
-    let logs = state::state_dir(repo);
+    remove_legacy_launch_agents(&plist)?;
+    let logs = dirs::data_local_dir()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "user data directory not found"))?
+        .join("hackai");
     fs::create_dir_all(&logs)?;
     let xml = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>{label}</string><key>ProgramArguments</key><array><string>{}</string><string>sync</string><string>{}</string><string>--background</string></array><key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>StandardOutPath</key><string>{}</string><key>StandardErrorPath</key><string>{}</string></dict></plist>\n",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>{label}</string><key>ProgramArguments</key><array><string>{}</string><string>sync</string><string>--device-worker</string></array><key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>StandardOutPath</key><string>{}</string><key>StandardErrorPath</key><string>{}</string></dict></plist>\n",
         xml_escape(&executable.to_string_lossy()),
-        xml_escape(&repo.to_string_lossy()),
         xml_escape(&logs.join("background-sync.log").to_string_lossy()),
         xml_escape(&logs.join("background-sync-error.log").to_string_lossy()),
     );
@@ -328,6 +344,60 @@ fn install_launch_agent(repo: &Path, executable: &Path, project_hash: &str) -> i
         ));
     }
     Ok(())
+}
+
+fn remove_legacy_launch_agents(current: &Path) -> io::Result<()> {
+    let directory = current
+        .parent()
+        .ok_or_else(|| io::Error::other("LaunchAgents directory is missing"))?;
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let target = format!("gui/{}", current_uid()?);
+    for entry in entries {
+        let file = entry?.path();
+        let Some(name) = file.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if file == current || !name.starts_with("app.hackclub.hackai.") || !name.ends_with(".plist")
+        {
+            continue;
+        }
+        if let Ok(xml) = fs::read_to_string(&file)
+            && let Some(project) = plist_project_path(&xml)
+        {
+            let project = Path::new(&project);
+            if state::is_tracked(project) && state::server_upload_consented(project) {
+                state::register_background_project(project)?;
+            }
+        }
+        let _ = Command::new("launchctl")
+            .args(["bootout", &target])
+            .arg(&file)
+            .status();
+        fs::remove_file(file)?;
+    }
+    Ok(())
+}
+
+fn plist_project_path(xml: &str) -> Option<String> {
+    let args = xml.split("<key>ProgramArguments</key><array>").nth(1)?;
+    let mut values = args.split("</array>").next()?.split("<string>").skip(1);
+    let _executable = values.next()?;
+    let command = values.next()?.split("</string>").next()?;
+    if command != "sync" {
+        return None;
+    }
+    let path = values.next()?.split("</string>").next()?;
+    Some(
+        path.replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'"),
+    )
 }
 
 fn systemd_argument(path: &Path) -> io::Result<String> {
@@ -350,27 +420,61 @@ fn systemd_argument(path: &Path) -> io::Result<String> {
     Ok(format!("\"{escaped}\""))
 }
 
-fn systemd_unit(repo: &Path, executable: &Path) -> io::Result<String> {
+fn systemd_unit(executable: &Path) -> io::Result<String> {
     let executable = systemd_argument(executable)?;
-    let project = systemd_argument(repo)?;
     Ok(format!(
-        "[Unit]\nDescription=HackAI background sync\n\n[Service]\nExecStart=:{executable} sync {project} --background\nRestart=on-failure\nRestartSec=30s\n\n[Install]\nWantedBy=default.target\n"
+        "[Unit]\nDescription=HackAI background sync\n\n[Service]\nExecStart=:{executable} sync --device-worker\nRestart=on-failure\nRestartSec=30s\n\n[Install]\nWantedBy=default.target\n"
     ))
 }
 
-fn install_systemd_user_service(
-    repo: &Path,
-    executable: &Path,
-    project_hash: &str,
-) -> io::Result<()> {
+fn install_systemd_user_service(executable: &Path) -> io::Result<()> {
     let directory = systemd_directory()?;
-    let service = format!("hackai-{project_hash}.service");
-    let unit = systemd_unit(repo, executable)?;
+    let service = "hackai-background.service";
+    let unit = systemd_unit(executable)?;
     fs::create_dir_all(&directory)?;
+    remove_legacy_systemd_services(&directory, service)?;
     fs::write(directory.join(&service), unit)?;
     systemctl_user(&["daemon-reload"])?;
     systemctl_user(&["enable", &service])?;
     systemctl_user(&["restart", &service])
+}
+
+fn remove_legacy_systemd_services(directory: &Path, current: &str) -> io::Result<()> {
+    let entries = fs::read_dir(directory)?;
+    for entry in entries {
+        let file = entry?.path();
+        let Some(name) = file.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if name == current || !name.starts_with("hackai-") || !name.ends_with(".service") {
+            continue;
+        }
+        if let Ok(contents) = fs::read_to_string(&file)
+            && let Some(project) = systemd_project_path(&contents)
+        {
+            let project = Path::new(&project);
+            if state::is_tracked(project) && state::server_upload_consented(project) {
+                state::register_background_project(project)?;
+            }
+        }
+        let _ = systemctl_user(&["disable", "--now", name]);
+        fs::remove_file(file)?;
+    }
+    systemctl_user(&["daemon-reload"])
+}
+
+fn systemd_project_path(unit: &str) -> Option<String> {
+    let command = unit
+        .lines()
+        .find_map(|line| line.strip_prefix("ExecStart="))?;
+    let args = command.split_once(" sync ")?.1;
+    let path = args.strip_suffix(" --background")?;
+    Some(
+        path.trim_matches('"')
+            .replace("\\\\", "\\")
+            .replace(r#"\\\""#, "\"")
+            .replace("%%", "%"),
+    )
 }
 
 fn systemctl_user(arguments: &[&str]) -> io::Result<()> {
@@ -392,6 +496,11 @@ const WINDOWS_INSTALL_TASK: &str = r#"
 $ErrorActionPreference = 'Stop'
 $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
 $name = $env:HACKAI_TASK_NAME + '-' + $identity.User.Value
+$legacy = Get-ScheduledTask -TaskPath '\' -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'HackAI-*' -and $_.TaskName -ne $name }
+foreach ($task in $legacy) {
+  if ($task.State -eq 'Running') { Stop-ScheduledTask -InputObject $task }
+  Unregister-ScheduledTask -InputObject $task -Confirm:$false
+}
 $user = $identity.Name
 $existing = Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction SilentlyContinue
 if ($existing -and $existing.State -eq 'Running') { Stop-ScheduledTask -InputObject $existing }
@@ -406,46 +515,61 @@ Start-ScheduledTask -TaskName $name -TaskPath '\'
 const WINDOWS_REMOVE_TASK: &str = r#"
 $ErrorActionPreference = 'Stop'
 $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$name = $env:HACKAI_TASK_NAME + '-' + $sid
-$existing = Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction SilentlyContinue
-if ($existing) {
-  if ($existing.State -eq 'Running') { Stop-ScheduledTask -InputObject $existing }
-  Unregister-ScheduledTask -InputObject $existing -Confirm:$false
+foreach ($task in (Get-ScheduledTask -TaskPath '\' -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'HackAI-*' })) {
+  if ($task.State -eq 'Running') { Stop-ScheduledTask -InputObject $task }
+  Unregister-ScheduledTask -InputObject $task -Confirm:$false
 }
 "#;
 
-fn windows_worker_arguments(repo: &Path) -> io::Result<String> {
-    let path = repo
-        .to_str()
-        .filter(|path| !path.contains('"') && !path.chars().any(char::is_control))
-        .ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "invalid Windows project path")
-        })?;
-    let trailing = path.len() - path.trim_end_matches('\\').len();
-    Ok(format!(
-        "sync \"{path}{}\" --background",
-        "\\".repeat(trailing)
-    ))
-}
-
-fn install_windows_task(repo: &Path, executable: &Path, project_hash: &str) -> io::Result<()> {
-    let arguments = windows_worker_arguments(repo)?;
+fn install_windows_task(executable: &Path) -> io::Result<()> {
+    migrate_windows_projects()?;
     run_windows_task(
-        project_hash,
         WINDOWS_INSTALL_TASK,
-        Some((executable, &arguments)),
+        Some((executable, "sync --device-worker")),
     )
 }
 
-fn run_windows_task(
-    project_hash: &str,
-    script: &str,
-    action: Option<(&Path, &str)>,
-) -> io::Result<()> {
+fn migrate_windows_projects() -> io::Result<()> {
+    let script = r#"
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$current = 'HackAI-Background-' + $sid
+$paths = @()
+foreach ($task in (Get-ScheduledTask -TaskPath '\' -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'HackAI-*' -and $_.TaskName -ne $current })) {
+  foreach ($action in $task.Actions) {
+    if ($action.Arguments -match 'sync\s+"([^"]+)"\s+--background') { $paths += $Matches[1] }
+    elseif ($action.Arguments -match 'sync\s+(\S+)\s+--background') { $paths += $Matches[1] }
+  }
+}
+ConvertTo-Json -Compress -InputObject ([pscustomobject]@{ paths = @($paths) })
+"#;
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!(
+            "could not inspect existing background sync tasks: {}",
+            state::safe_terminal(String::from_utf8_lossy(&output.stderr).trim()),
+        )));
+    }
+    let response: serde_json::Value =
+        serde_json::from_slice(&output.stdout).map_err(io::Error::other)?;
+    let paths = response["paths"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("task migration returned an invalid path list"))?;
+    for path in paths.iter().filter_map(serde_json::Value::as_str) {
+        let project = Path::new(&path);
+        if state::is_tracked(project) && state::server_upload_consented(project) {
+            state::register_background_project(project)?;
+        }
+    }
+    Ok(())
+}
+
+fn run_windows_task(script: &str, action: Option<(&Path, &str)>) -> io::Result<()> {
     let mut command = Command::new("powershell.exe");
     command
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .env("HACKAI_TASK_NAME", format!("HackAI-{project_hash}"));
+        .env("HACKAI_TASK_NAME", "HackAI-Background");
     if let Some((executable, arguments)) = action {
         command
             .env("HACKAI_TASK_EXECUTABLE", executable)

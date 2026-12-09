@@ -204,6 +204,9 @@ enum Command {
         /// Install the five-minute background worker for this project.
         #[arg(long)]
         install_background: bool,
+        /// Run the single per-user worker that syncs all opted-in projects.
+        #[arg(long, hide = true)]
+        device_worker: bool,
     },
     /// Call an authenticated server endpoint when a harness has no native tool.
     Api {
@@ -408,8 +411,9 @@ fn cmd_sync(
     force: bool,
     background: bool,
     install_background: bool,
+    device_worker: bool,
 ) -> io::Result<()> {
-    crate::commands::sync::cmd_sync(repo, force, background, install_background)
+    crate::commands::sync::cmd_sync(repo, force, background, install_background, device_worker)
 }
 
 fn cmd_api(repo: &Path, method: String, path: String, body: Option<String>) -> io::Result<()> {
@@ -564,6 +568,10 @@ fn should_check_for_updates(command: &Command) -> bool {
                 background: true,
                 ..
             }
+            | Command::Sync {
+                device_worker: true,
+                ..
+            }
             | Command::Harness {
                 command: HarnessCommand::Hook { .. } | HarnessCommand::FocusEvent { .. }
             }
@@ -667,7 +675,8 @@ fn run() -> io::Result<std::process::ExitCode> {
             force,
             background,
             install_background,
-        } => cmd_sync(&repo, force, background, install_background)?,
+            device_worker,
+        } => cmd_sync(&repo, force, background, install_background, device_worker)?,
         Command::Api {
             repo,
             method,
@@ -738,6 +747,7 @@ mod tests {
             force: false,
             background: true,
             install_background: false,
+            device_worker: false,
         };
 
         assert!(!should_check_for_updates(&command));

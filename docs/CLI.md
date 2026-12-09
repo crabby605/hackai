@@ -20,7 +20,8 @@ hackai dash                  # open the terminal dashboard
 Tracking installs project-local adapters. Interactive first-time tracking asks
 before enabling dashboard upload; noninteractive tracking enables it by
 default. Use `--local-only` to keep data on the device. Run `hackai login` to
-authorize the background worker. To stop collection temporarily, use
+authorize the single per-user background worker, which syncs every opted-in
+project on this device. To stop collection temporarily, use
 `hackai pause --minutes 30` (1–1440 minutes) and
 `hackai resume`. To stop tracking, use `hackai untrack`; `--local-only` skips
 the dashboard deletion prompt. `hackai purge` and `hackai uninstall` are local
