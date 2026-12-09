@@ -10,6 +10,10 @@ on:
         description: 'Existing version tag to release (e.g., v0.1.0)'
         required: true
         type: string
+      source_run_id:
+        description: 'Reuse successful build artifacts from a failed release run (sign and publish only)'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -20,6 +24,7 @@ env:
 jobs:
   build-linux:
     name: Build Linux
+    if: ${{ !inputs.source_run_id }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -134,6 +139,7 @@ jobs:
 
   build-macos:
     name: Build macOS (Intel + Apple Silicon)
+    if: ${{ !inputs.source_run_id }}
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -214,6 +220,7 @@ jobs:
 
   build-windows:
     name: Build Windows
+    if: ${{ !inputs.source_run_id }}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -281,6 +288,7 @@ jobs:
   release:
     name: Create Release
     needs: [build-linux, build-macos, build-windows]
+    if: ${{ always() && !cancelled() && (inputs.source_run_id || (needs.build-linux.result == 'success' && needs.build-macos.result == 'success' && needs.build-windows.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -302,6 +310,27 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+          run-id: ${{ inputs.source_run_id || github.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Validate source build run
+        if: ${{ inputs.source_run_id }}
+        env:
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          RELEASE_TAG: ${{ inputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          source_run=$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID")
+          source_ref=$(jq -r '.head_branch' <<< "$source_run")
+          source_event=$(jq -r '.event' <<< "$source_run")
+          source_sha=$(jq -r '.head_sha' <<< "$source_run")
+          source_workflow=$(jq -r '.name' <<< "$source_run")
+          tag_sha=$(git rev-parse HEAD)
+          [[ "$source_ref" == "$RELEASE_TAG" && "$source_event" == push && "$source_sha" == "$tag_sha" && "$source_workflow" == "Release CLI" ]]
+          source_jobs=$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID/jobs?per_page=100")
+          jq -e '[.jobs[] | select(.name | startswith("Build "))] as $builds | ($builds | length) == 4 and all($builds[]; .conclusion == "success")' <<< "$source_jobs" >/dev/null
+          jq -e 'any(.jobs[]; .name == "Create Release" and .conclusion == "failure")' <<< "$source_jobs" >/dev/null
 
       - name: Prepare release installers
         shell: bash
@@ -343,14 +372,14 @@ jobs:
       - name: Create release manifest
         env:
           RELEASE_TAG: ${{ inputs.version || github.ref_name }}
-          RELEASE_COMMIT: ${{ github.sha }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-        run: node scripts/release-signing/create-manifest.mjs
+        run: RELEASE_COMMIT="$(git rev-parse HEAD)" node scripts/release-signing/create-manifest.mjs
 
       - name: Sign release manifest
         shell: bash
         env:
           SIGNER_URL: ${{ vars.HACKAI_RELEASE_SIGNER_URL }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
         run: |
           set -euo pipefail
           if [[ ! "$SIGNER_URL" =~ ^https://[A-Za-z0-9.-]+(/[^[:space:]]*)?$ ]]; then
@@ -365,7 +394,9 @@ jobs:
             -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
             "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=hackai-release-signing")
           oidc_token=$(jq -er '.value | strings | select(length > 0)' <<< "$oidc_response")
-          jq -n --slurpfile manifest dist/hackai-release-manifest.json '{manifest:$manifest[0]}' \
+          jq -n --slurpfile manifest dist/hackai-release-manifest.json \
+            --arg source_run_id "$SOURCE_RUN_ID" \
+            '{manifest:$manifest[0],source_run_id:(if $source_run_id == "" then null else $source_run_id end)}' \
             > "$RUNNER_TEMP/hackai-sign-request.json"
           curl --fail --silent --show-error --max-time 20 \
             -H 'content-type: application/json' \
