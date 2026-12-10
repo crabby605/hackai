@@ -35,6 +35,7 @@ pub struct ProcessorOutput {
 
 #[derive(Debug, Serialize, serde::Deserialize)]
 pub struct EpisodeSummary {
+    pub session_group: String,
     pub episode_id: String,
     pub started_at_unix_ms: i64,
     pub ended_at_unix_ms: i64,
@@ -206,6 +207,7 @@ pub fn process(root: &Path) -> io::Result<ProcessorOutput> {
                     &config,
                 );
                 episodes.push(EpisodeSummary {
+                    session_group: episode_id_for_group(&session_identity),
                     episode_id,
                     started_at_unix_ms,
                     ended_at_unix_ms,
@@ -361,6 +363,7 @@ pub fn process_and_write(root: &Path) -> io::Result<ProcessorOutput> {
                 "started_at": episode.started_at_unix_ms,
                 "ended_at": episode.ended_at_unix_ms,
                 "session": episode.episode_id,
+                "session_group": episode.session_group,
                 "attempts": episode.attempts,
                 "harness": episode.agent_name,
                 "session_titles": episode.session_titles,
@@ -1310,6 +1313,10 @@ fn outcome(events: &[NormalizedEvent<String, String>]) -> Outcome {
     } else {
         Outcome::Unverified
     }
+}
+
+fn episode_id_for_group(session: &str) -> String {
+    episode_id(session, 0)
 }
 
 fn episode_id(session: &str, started_at: i64) -> String {

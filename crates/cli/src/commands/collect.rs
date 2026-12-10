@@ -575,7 +575,11 @@ fn contains_matching_working_directory(value: &Value, root: &Path) -> bool {
 
 fn same_or_nested_directory(candidate: &str, root: &Path) -> bool {
     let candidate = Path::new(candidate);
-    candidate == root || candidate.starts_with(root)
+    candidate.strip_prefix(root).is_ok()
+        && candidate
+            .ancestors()
+            .take_while(|path| *path != root)
+            .all(|path| !path.join(".git").exists() && !state::is_tracked(path))
 }
 
 fn file_modified_millis(path: &Path) -> io::Result<i64> {

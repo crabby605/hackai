@@ -101,6 +101,8 @@ pub struct LocalAnnotation {
 
 #[derive(Deserialize, Clone)]
 pub struct LocalEpisode {
+    #[serde(default)]
+    pub session_group: Option<String>,
     pub formula_version: u16,
     pub started_at: LocalTime,
     pub ended_at: LocalTime,
@@ -996,11 +998,11 @@ async fn sync(
         let episode_id: Option<i64> = sqlx::query_scalar(
             "INSERT INTO productive_episodes \
              (user_id, project_id, session_key, harness, started_at, ended_at, attempts, signatures, files_touched, \
-              human_edit_seconds, agent_edit_seconds, resolved, credited_seconds, evidence_ids, formula_version, batch_id, outcome_factor_permille, pesdo_score_permille, activity_seconds, snapshot_at_ms, session_titles, pre_init_review_status, pre_init_candidate_credit_seconds) \
+              human_edit_seconds, agent_edit_seconds, resolved, credited_seconds, evidence_ids, formula_version, batch_id, outcome_factor_permille, pesdo_score_permille, activity_seconds, snapshot_at_ms, session_titles, pre_init_review_status, pre_init_candidate_credit_seconds, session_group) \
              VALUES ($1, $2, $3, $4, to_timestamp($5), to_timestamp($6), $7, $8, $9, $10, $11, $12, \
                CASE WHEN to_timestamp($5) < (SELECT tracking_initialized_at FROM projects WHERE id = $2) AND $13 > 0 THEN 0 ELSE $13 END, \
                $14, $15, $16, $17, $18, $19, $20, $21, \
-               CASE WHEN to_timestamp($5) < (SELECT tracking_initialized_at FROM projects WHERE id = $2) AND $13 > 0 THEN 'pending' ELSE 'not_applicable' END, $13) \
+               CASE WHEN to_timestamp($5) < (SELECT tracking_initialized_at FROM projects WHERE id = $2) AND $13 > 0 THEN 'pending' ELSE 'not_applicable' END, $13, $22) \
              ON CONFLICT (user_id, project_id, session_key, started_at) DO UPDATE SET \
                harness = EXCLUDED.harness, ended_at = EXCLUDED.ended_at, attempts = EXCLUDED.attempts, signatures = EXCLUDED.signatures, \
                files_touched = EXCLUDED.files_touched, human_edit_seconds = EXCLUDED.human_edit_seconds, \
@@ -1010,9 +1012,10 @@ async fn sync(
                pre_init_candidate_credit_seconds = EXCLUDED.pre_init_candidate_credit_seconds, evidence_ids = EXCLUDED.evidence_ids, \
                formula_version = EXCLUDED.formula_version, outcome_factor_permille = EXCLUDED.outcome_factor_permille, \
                pesdo_score_permille = EXCLUDED.pesdo_score_permille, activity_seconds = COALESCE(EXCLUDED.activity_seconds, productive_episodes.activity_seconds), \
-               snapshot_at_ms = EXCLUDED.snapshot_at_ms, batch_id = EXCLUDED.batch_id, session_titles = EXCLUDED.session_titles \
+               snapshot_at_ms = EXCLUDED.snapshot_at_ms, batch_id = EXCLUDED.batch_id, session_titles = EXCLUDED.session_titles, session_group = COALESCE(EXCLUDED.session_group, productive_episodes.session_group) \
              WHERE (EXCLUDED.snapshot_at_ms IS NOT NULL AND \
                  (productive_episodes.snapshot_at_ms IS NULL OR EXCLUDED.snapshot_at_ms > productive_episodes.snapshot_at_ms)) \
+               OR (productive_episodes.session_group IS NULL AND EXCLUDED.session_group IS NOT NULL AND EXCLUDED.snapshot_at_ms = productive_episodes.snapshot_at_ms) \
                OR (EXCLUDED.snapshot_at_ms IS NULL AND productive_episodes.snapshot_at_ms IS NULL \
                    AND EXCLUDED.ended_at > productive_episodes.ended_at) \
              RETURNING id",
@@ -1038,6 +1041,7 @@ async fn sync(
         .bind((!episode.activity_seconds.is_empty()).then(|| serde_json::json!(episode.activity_seconds)))
         .bind(snapshot_at_ms)
         .bind(&episode.session_titles)
+        .bind(episode.session_group.as_deref().filter(|value| safe_metadata(value, 128)))
         .fetch_optional(&mut *tx)
         .await
         .map_err(|error| {
@@ -1671,6 +1675,7 @@ mod tests {
         let ep =
             |human: u64, agent: u64, credited: u64, started_ms: i64, ended_ms: i64| LocalEpisode {
                 session_titles: Vec::new(),
+                session_group: None,
                 formula_version: 1,
                 started_at: LocalTime(started_ms),
                 ended_at: LocalTime(ended_ms),

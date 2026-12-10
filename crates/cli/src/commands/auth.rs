@@ -1,9 +1,18 @@
 use crate::{api, clear_stored_token, state, tokio_rt};
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::{io, path::Path, thread, time::Duration};
 
 pub fn cmd_login(token: Option<String>, api_key: Option<String>, _device: bool) -> io::Result<()> {
-    let r = state::root(Path::new("."))?;
+    cmd_login_for(Path::new("."), token, api_key, _device)
+}
+
+pub fn cmd_login_for(
+    repo: &Path,
+    token: Option<String>,
+    api_key: Option<String>,
+    device: bool,
+) -> io::Result<()> {
+    let r = state::root(repo)?;
     let server_url = api::resolve_server_url(&api::read_local_config(&r)?)?;
     let rt = tokio_rt()?;
 
@@ -50,10 +59,20 @@ pub fn cmd_login(token: Option<String>, api_key: Option<String>, _device: bool) 
     println!("  URL:  {}", verification_uri);
     println!("  Expires in: {} seconds", expires_in);
 
-    if io::stdin().is_terminal() {
-        open_pairing_page(verification_uri);
-    }
     let start = std::time::Instant::now();
+    if !device && io::stdin().is_terminal() && io::stderr().is_terminal() {
+        eprint!(
+            "Press Enter to open your browser, or type anything and press Enter to continue manually: "
+        );
+        io::stderr().flush()?;
+        let mut input = String::new();
+        if io::stdin().read_line(&mut input)? != 0
+            && input.trim_end_matches(['\r', '\n']).is_empty()
+            && start.elapsed() < Duration::from_secs(expires_in)
+        {
+            open_pairing_page(verification_uri);
+        }
+    }
     let timeout = Duration::from_secs(expires_in);
     let mut poll_error = None;
     println!("Waiting for authorization...");

@@ -21,15 +21,17 @@ function duration(seconds: number) {
   return minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes}m`
 }
 
-export default async function AdminPage() {
+export default async function AdminPage({ searchParams }: { searchParams: Promise<{ view?: string }> }) {
   const me = await getJson<Me>("/api/v1/me")
   if (!me?.is_admin) notFound()
+  const { view } = await searchParams
+  const active = view === "accounts" || view === "analytics" ? view : "review"
   const [accounts, insights, activity, sources, preInitReviews] = await Promise.all([
-    getJson<Account[]>("/api/v1/admin/users"),
+    active === "accounts" ? getJson<Account[]>("/api/v1/admin/users") : null,
     getJson<AdminInsights>("/api/v1/admin/insights"),
-    getJson<Activity[]>("/api/v1/admin/activity?limit=10"),
-    getJson<{ source: string; visits: number }[]>("/api/v1/admin/stats-card-sources"),
-    getJson<PreInitEpisode[]>("/api/v1/admin/pre-init-reviews"),
+    active === "analytics" ? getJson<Activity[]>("/api/v1/admin/activity?limit=10") : null,
+    active === "analytics" ? getJson<{ source: string; visits: number }[]>("/api/v1/admin/stats-card-sources") : null,
+    active === "review" ? getJson<PreInitEpisode[]>("/api/v1/admin/pre-init-reviews") : null,
   ])
   const metrics = [
     ["Accounts", insights?.users ?? 0, `${insights?.public_profiles ?? 0} public profiles`],
@@ -41,10 +43,24 @@ export default async function AdminPage() {
     ["Failed batches", insights?.failed_batches ?? 0, "Needs review if non-zero"],
   ]
   return <section className="dashboard">
-    <div className="dashboard-heading"><div><h1>Workspace health</h1></div></div>
-    <div className="metrics-strip">{metrics.map(([label, value, note]) => <div key={String(label)}><span>{label}</span><strong>{value}</strong><small>{note}</small></div>)}</div>
-
+    <div className="dashboard-heading"><div><h1>Admin</h1></div></div>
+    <nav aria-label="Admin sections" className="mb-6 flex flex-wrap gap-2">
+      {(["review", "accounts", "analytics"] as const).map(section => <a
+        key={section}
+        href={section === "review" ? "/admin" : `/admin?view=${section}`}
+        aria-current={active === section ? "page" : undefined}
+        className={`rounded-lg border px-4 py-2 text-sm capitalize ${active === section ? "bg-muted font-medium" : "text-muted-foreground hover:bg-muted"}`}
+      >{section}</a>)}
+    </nav>
+    {active === "review" && <>
     <PreInitReview initialItems={preInitReviews ?? []} />
+
+    <section className="mt-10"><div className="section-heading"><div><h2>Review queue</h2><p>The 10 highest-priority evidence cases. Findings require human review.</p></div></div><div className="review-table-wrap mt-3"><Table className="review-table"><TableHeader><TableRow><TableHead>Account</TableHead><TableHead>Evidence</TableHead><TableHead>Band</TableHead><TableHead>Priority</TableHead></TableRow></TableHeader><TableBody>{insights?.risky_cases.length ? insights.risky_cases.map((item) => <TableRow key={item.id}><TableCell><a className="underline underline-offset-4" href={`/admin/users/${encodeURIComponent(item.user_id)}`}>{item.display_name ?? item.username}</a></TableCell><TableCell>{item.summary}</TableCell><TableCell><Badge variant="secondary">{item.status}</Badge></TableCell><TableCell>{item.priority}</TableCell></TableRow>) : <TableRow><TableCell colSpan={4} className="admin-empty">No cases require review.</TableCell></TableRow>}</TableBody></Table></div></section>
+    </>}
+    {active === "accounts" && <section className="mt-10"><div className="section-heading"><div><h2>Accounts</h2><p>Search an account to inspect its projects and sessions.</p></div></div><div className="mt-3"><AccountsTable accounts={accounts ?? []} /></div></section>}
+
+    {active === "analytics" && <>
+    <div className="metrics-strip">{metrics.map(([label, value, note]) => <div key={String(label)}><span>{label}</span><strong>{value}</strong><small>{note}</small></div>)}</div>
 
     <section className="mt-10">
       <h2>Stats card referrals</h2>
@@ -61,7 +77,6 @@ export default async function AdminPage() {
 
     <section className="mt-10"><div className="section-heading"><div><h2>Last active</h2><p>The 10 most recently active accounts</p></div></div><div className="review-table-wrap mt-3"><Table className="review-table"><TableHeader><TableRow><TableHead>Account</TableHead><TableHead>Credited</TableHead><TableHead>Last active</TableHead></TableRow></TableHeader><TableBody>{insights?.recently_active.length ? insights.recently_active.map((account) => <TableRow key={account.id}><TableCell><a className="underline underline-offset-4" href={`/admin/users/${encodeURIComponent(account.id)}`}>{account.display_name ?? account.username}</a></TableCell><TableCell>{duration(account.credited_seconds)}</TableCell><TableCell>{account.last_active ? new Date(account.last_active).toLocaleString() : "—"}</TableCell></TableRow>) : <TableRow><TableCell colSpan={3} className="admin-empty">No activity recorded.</TableCell></TableRow>}</TableBody></Table></div></section>
 
-    <section className="mt-10"><div className="section-heading"><div><h2>Review queue</h2><p>The 10 highest-priority evidence cases. Findings require human review.</p></div></div><div className="review-table-wrap mt-3"><Table className="review-table"><TableHeader><TableRow><TableHead>Account</TableHead><TableHead>Evidence</TableHead><TableHead>Band</TableHead><TableHead>Priority</TableHead></TableRow></TableHeader><TableBody>{insights?.risky_cases.length ? insights.risky_cases.map((item) => <TableRow key={item.id}><TableCell><a className="underline underline-offset-4" href={`/admin/users/${encodeURIComponent(item.user_id)}`}>{item.display_name ?? item.username}</a></TableCell><TableCell>{item.summary}</TableCell><TableCell><Badge variant="secondary">{item.status}</Badge></TableCell><TableCell>{item.priority}</TableCell></TableRow>) : <TableRow><TableCell colSpan={4} className="admin-empty">No cases require review.</TableCell></TableRow>}</TableBody></Table></div></section>
 
     <section className="mt-10"><div className="section-heading"><div><h2>Logs</h2><p>Most recent recorded activity</p></div></div><div className="review-table-wrap mt-3"><Table className="review-table"><TableHeader><TableRow><TableHead>When</TableHead><TableHead>Account</TableHead><TableHead>Event</TableHead></TableRow></TableHeader><TableBody>{activity?.length ? activity.map((item) => <TableRow key={item.id}><TableCell>{item.occurred_at}</TableCell><TableCell>{item.username}</TableCell><TableCell>{item.kind}</TableCell></TableRow>) : <TableRow><TableCell colSpan={3} className="admin-empty">No logs recorded.</TableCell></TableRow>}</TableBody></Table></div></section>
 
@@ -75,6 +90,6 @@ export default async function AdminPage() {
       <div className="review-table-wrap mt-3"><Table className="review-table"><TableHeader><TableRow><TableHead>Project</TableHead><TableHead>Owner</TableHead><TableHead>Sessions</TableHead><TableHead>Credited</TableHead><TableHead>Last active</TableHead></TableRow></TableHeader><TableBody>{insights?.projects_list.length ? insights.projects_list.map((project) => <TableRow key={project.id}><TableCell className="font-medium">{project.name}{!!project.harnesses?.length && <div className="mt-1 flex flex-wrap gap-1">{project.harnesses.map((harness) => <Badge key={harness} variant="outline">{harness}</Badge>)}</div>}</TableCell><TableCell><a className="underline underline-offset-4" href={`/admin/users/${encodeURIComponent(project.owner_id)}`}>{project.display_name ?? project.username}</a></TableCell><TableCell>{project.episodes}</TableCell><TableCell>{duration(project.credited_seconds)}</TableCell><TableCell>{project.last_active ? new Date(project.last_active).toLocaleString() : "—"}</TableCell></TableRow>) : <TableRow><TableCell colSpan={5} className="admin-empty">No projects recorded.</TableCell></TableRow>}</TableBody></Table></div>
     </section>
 
-    <section className="mt-10"><div className="section-heading"><div><h2>Accounts</h2><p>Search an account to inspect its projects and sessions.</p></div></div><div className="mt-3"><AccountsTable accounts={accounts ?? []} /></div></section>
+    </>}
   </section>
 }

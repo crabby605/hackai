@@ -53,16 +53,18 @@ function Cell({ label, children }: { label: string; children: React.ReactNode })
   return <div><div className="item-meta">{label}</div><div style={{ overflowWrap: "anywhere" }}>{children}</div></div>
 }
 
-export default async function AccountReview({ params }: { params: Promise<{ id: string }> }) {
+export default async function AccountReview({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ view?: string }> }) {
   const me = await getJson<Me>("/api/v1/me")
   if (!me?.is_admin) notFound()
   const { id } = await params
+  const { view } = await searchParams
+  const active = view === "sessions" || view === "evidence" ? view : "overview"
   const [account, bundles, understanding, risk, feedback] = await Promise.all([
     getJson<Account>(`/api/v1/admin/users/${encodeURIComponent(id)}`),
-    getJson<EvidenceBundle[]>(`/api/v1/admin/users/${encodeURIComponent(id)}/evidence-bundles`),
-    getJson<AdminUnderstanding>(`/api/v1/admin/users/${encodeURIComponent(id)}/understanding`),
-    getJson<RiskReview>(`/api/v1/admin/users/${encodeURIComponent(id)}/risk-findings`),
-    getJson<ProjectFeedbackItem[]>(`/api/v1/admin/users/${encodeURIComponent(id)}/feedback`),
+    active === "evidence" ? getJson<EvidenceBundle[]>(`/api/v1/admin/users/${encodeURIComponent(id)}/evidence-bundles`) : null,
+    active === "sessions" ? getJson<AdminUnderstanding>(`/api/v1/admin/users/${encodeURIComponent(id)}/understanding`) : null,
+    active === "overview" ? getJson<RiskReview>(`/api/v1/admin/users/${encodeURIComponent(id)}/risk-findings`) : null,
+    active === "sessions" ? getJson<ProjectFeedbackItem[]>(`/api/v1/admin/users/${encodeURIComponent(id)}/feedback`) : null,
   ])
   if (!account) notFound()
 
@@ -70,14 +72,27 @@ export default async function AccountReview({ params }: { params: Promise<{ id: 
     <a className={cn(buttonVariants({ variant: "outline" }))} href="/admin">← All accounts</a>
     <div className="dashboard-heading" style={{ marginTop: "1.5rem" }}><div><p className="eyebrow">Account review</p><h1>{account.display_name ?? account.username}<br /><em>@{account.username}</em></h1><p className="heading-copy">{account.profile_public ? "Public" : "Private"} · {account.country_code ?? "—"} · {account.installations.length} installation(s)</p></div><Avatar className="profile-avatar" aria-label={`${account.username}'s profile image`}><AvatarFallback>{(account.display_name ?? account.username).slice(0, 2).toUpperCase()}</AvatarFallback>{account.avatar_url && <AvatarImage src={account.avatar_url} alt="" referrerPolicy="no-referrer" />}</Avatar></div>
 
+    <nav aria-label="Account review sections" className="my-6 flex flex-wrap gap-2">
+      {(["overview", "sessions", "evidence"] as const).map(section => <a
+        key={section}
+        href={section === "overview" ? `/admin/users/${encodeURIComponent(id)}` : `?view=${section}`}
+        aria-current={active === section ? "page" : undefined}
+        className={`rounded-lg border px-4 py-2 text-sm capitalize ${active === section ? "bg-muted font-medium" : "text-muted-foreground hover:bg-muted"}`}
+      >{section}</a>)}
+    </nav>
     <ReviewTimes accountId={id}>
-    {feedback?.length ? <ProjectFeedback items={feedback} renderTime={value => <ReviewTime value={value} />} /> : <p className="item-meta mt-4">{feedback ? "No synced agent feedback." : "Agent feedback is unavailable."}</p>}
+    {active === "overview" && <>
     <h2 className="mt-6">Integrity review</h2>
     <Card size="sm"><CardContent>
       {risk?.review_score == null ? <p>Review score unavailable.</p> : <>
-        <p><strong>{risk.review_score}/3</strong> · {risk.tier === "none" ? "No review signals" : `${risk.tier} signals`}</p>
+        <p><strong>{risk.findings.length === 0 ? "No automated findings" : `${risk.findings.length} automated finding${risk.findings.length === 1 ? "" : "s"}`}</strong></p>
         <p className="text-sm text-muted-foreground">Automated signals are review prompts, not a fraud verdict. Not reviewing sessions is not a fraud signal. Only an explicit admin decision below records a fraud determination.</p>
-        {risk.findings.map((finding) => <p key={finding.code} className="text-sm text-muted-foreground">{finding.reviewer_guidance}</p>)}
+        {risk.findings.length > 0 && <details className="my-3">
+          <summary className="cursor-pointer text-sm font-medium">View findings</summary>
+          <ul className="mt-2 list-disc space-y-2 pl-5 text-sm text-muted-foreground">
+            {risk.findings.map((finding) => <li key={finding.code}>{finding.reviewer_guidance}</li>)}
+          </ul>
+        </details>}
         <FraudReviewControl userId={id} initialDecision={risk.admin_decision ?? null} initialAdminId={risk.admin_decision_by ?? null} initialDecidedAt={risk.admin_decided_at ?? null} />
       </>}
     </CardContent></Card>
@@ -85,6 +100,9 @@ export default async function AccountReview({ params }: { params: Promise<{ id: 
     <h2>Projects</h2>
     <div className="space-y-2">{account.projects.length ? account.projects.map((project) => <Card key={project.id} size="sm"><CardContent className="flex items-center justify-between gap-4"><div><div className="font-semibold">{project.name}</div><div className="text-xs text-muted-foreground">Derived activity summary</div></div><div className="text-sm font-medium">{project.episodes} episodes · {Math.round(project.credited_seconds / 60)} min</div></CardContent></Card>) : <p className="text-sm text-muted-foreground">No projects recorded.</p>}</div>
 
+    </>}
+    {active === "sessions" && <>
+    {feedback?.length ? <ProjectFeedback items={feedback} renderTime={value => <ReviewTime value={value} />} /> : <p className="item-meta mt-4">{feedback ? "No synced agent feedback." : "Agent feedback is unavailable."}</p>}
     <h2 style={{ marginTop: "2rem" }}>Internal collaboration understanding</h2>
 
     {understanding ? <>
@@ -106,21 +124,6 @@ export default async function AccountReview({ params }: { params: Promise<{ id: 
         </div>
       </details>
     </> : <p className="text-sm text-muted-foreground">No derived turn classifications have been synced yet.</p>}
-
-    <h2 style={{ marginTop: "2rem" }}>Claimed commits / GitHub observation</h2>
-    <p className="heading-copy">Commit times and diff counts are client claims. O=1000 only when the server observes a public repository and the submitted HEAD on GitHub; other historical commits remain claims.</p>
-    {account.commits.length ? <div className="space-y-2">{account.commits.map((commit) => <Card key={`${commit.repository}:${commit.sha}`} size="sm"><CardContent className="flex flex-wrap items-center justify-between gap-3"><div><a className="font-mono text-sm font-semibold underline" href={commit.github_url} target="_blank" rel="noreferrer">{commit.sha.slice(0, 12)}</a><div className="text-xs text-muted-foreground">{commit.repository} · {commit.files_changed} files · +{commit.lines_added} / −{commit.lines_deleted}{commit.claimed_committed_at ? ` · claimed $<ReviewTime value={commit.claimed_committed_at} />` : ""}</div></div><div className="text-right text-sm"><div>{commit.outcome_factor_permille === null ? "Not a submitted HEAD" : `O=${commit.outcome_factor_permille} · ${commit.github_gate_reason ?? "unverified"}`}</div><div className="text-xs text-muted-foreground">{commit.github_observed_at ? `GitHub observed $<ReviewTime value={commit.github_observed_at} />` : "No successful GitHub HEAD observation"}</div></div></CardContent></Card>)}</div> : <p className="text-sm text-muted-foreground">No commit claims recorded.</p>}
-
-    <h2 style={{ marginTop: "2rem" }}>Opt-in evidence exports</h2>
-
-    {bundles?.length ? <div className="space-y-2">{bundles.map((bundle) => <Card key={bundle.bundle_id} size="sm"><CardContent className="flex flex-wrap items-center justify-between gap-3"><div><div className="font-semibold">{bundle.event_count} derived event{bundle.event_count === 1 ? "" : "s"}</div><div className="text-xs text-muted-foreground">Received <ReviewTime value={bundle.received_at} /> · processor {bundle.processor_version} · formula {bundle.formula_version}</div></div><a className="text-sm font-medium underline" href={`/admin/users/${encodeURIComponent(id)}/evidence/${encodeURIComponent(bundle.bundle_id)}`}>Verify evidence</a></CardContent></Card>)}</div> : <p className="text-sm text-muted-foreground">No opt-in evidence exports recorded.</p>}
-
-    <h2 style={{ marginTop: "2rem" }}>Observed device identifiers</h2>
-    <p className="heading-copy">Each row is one hashed identifier type reported by a CLI installation. Fingerprint and serial number rows are not separate device counts.</p>
-    <div className="space-y-2">{account.hardware_hashes?.length ? account.hardware_hashes.map(device => <Card key={`${device.kind}:${device.sha256_hash}`} size="sm"><CardContent className="flex flex-wrap items-center justify-between gap-3">
-      <div><div>{device.kind.replaceAll("_", " ")} · {device.banned ? "Flagged for review" : "No review flag"}</div><code title={device.sha256_hash}>{device.sha256_hash.slice(0, 16)}…</code>{device.last_seen_at && <div className="item-meta">Last seen <ReviewTime value={device.last_seen_at} /></div>}</div>
-      <HardwareBan hash={device.sha256_hash} banned={device.banned} />
-    </CardContent></Card>) : <p className="text-sm text-muted-foreground">No device fingerprints have synced.</p>}</div>
 
     <h2 style={{ marginTop: "2rem" }}>Recorded episode review</h2>
 
@@ -152,6 +155,24 @@ export default async function AccountReview({ params }: { params: Promise<{ id: 
         </AccordionContent>
       </AccordionItem>
     })}</Accordion> : <Card><CardContent><p className="text-sm text-muted-foreground">No episodes recorded.</p></CardContent></Card>}
+    </>}
+    {active === "evidence" && <>
+    <h2 style={{ marginTop: "2rem" }}>Claimed commits / GitHub observation</h2>
+    <p className="heading-copy">Commit times and diff counts are client claims. O=1000 only when the server observes a public repository and the submitted HEAD on GitHub; other historical commits remain claims.</p>
+    {account.commits.length ? <div className="space-y-2">{account.commits.map((commit) => <Card key={`${commit.repository}:${commit.sha}`} size="sm"><CardContent className="flex flex-wrap items-center justify-between gap-3"><div><a className="font-mono text-sm font-semibold underline" href={commit.github_url} target="_blank" rel="noreferrer">{commit.sha.slice(0, 12)}</a><div className="text-xs text-muted-foreground">{commit.repository} · {commit.files_changed} files · +{commit.lines_added} / −{commit.lines_deleted}{commit.claimed_committed_at ? ` · claimed $<ReviewTime value={commit.claimed_committed_at} />` : ""}</div></div><div className="text-right text-sm"><div>{commit.outcome_factor_permille === null ? "Not a submitted HEAD" : `O=${commit.outcome_factor_permille} · ${commit.github_gate_reason ?? "unverified"}`}</div><div className="text-xs text-muted-foreground">{commit.github_observed_at ? `GitHub observed $<ReviewTime value={commit.github_observed_at} />` : "No successful GitHub HEAD observation"}</div></div></CardContent></Card>)}</div> : <p className="text-sm text-muted-foreground">No commit claims recorded.</p>}
+
+    <h2 style={{ marginTop: "2rem" }}>Opt-in evidence exports</h2>
+
+    {bundles?.length ? <div className="space-y-2">{bundles.map((bundle) => <Card key={bundle.bundle_id} size="sm"><CardContent className="flex flex-wrap items-center justify-between gap-3"><div><div className="font-semibold">{bundle.event_count} derived event{bundle.event_count === 1 ? "" : "s"}</div><div className="text-xs text-muted-foreground">Received <ReviewTime value={bundle.received_at} /> · processor {bundle.processor_version} · formula {bundle.formula_version}</div></div><a className="text-sm font-medium underline" href={`/admin/users/${encodeURIComponent(id)}/evidence/${encodeURIComponent(bundle.bundle_id)}`}>Verify evidence</a></CardContent></Card>)}</div> : <p className="text-sm text-muted-foreground">No opt-in evidence exports recorded.</p>}
+
+    <h2 style={{ marginTop: "2rem" }}>Observed device identifiers</h2>
+    <p className="heading-copy">Each row is one hashed identifier type reported by a CLI installation. Fingerprint and serial number rows are not separate device counts.</p>
+    <div className="space-y-2">{account.hardware_hashes?.length ? account.hardware_hashes.map(device => <Card key={`${device.kind}:${device.sha256_hash}`} size="sm"><CardContent className="flex flex-wrap items-center justify-between gap-3">
+      <div><div>{device.kind.replaceAll("_", " ")} · {device.banned ? "Flagged for review" : "No review flag"}</div><code title={device.sha256_hash}>{device.sha256_hash.slice(0, 16)}…</code>{device.last_seen_at && <div className="item-meta">Last seen <ReviewTime value={device.last_seen_at} /></div>}</div>
+      <HardwareBan hash={device.sha256_hash} banned={device.banned} />
+    </CardContent></Card>) : <p className="text-sm text-muted-foreground">No device fingerprints have synced.</p>}</div>
+
+    </>}
     </ReviewTimes>
   </section>
 }

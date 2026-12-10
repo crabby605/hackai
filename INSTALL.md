@@ -93,12 +93,11 @@ On a Mac, **Apple menu → About This Mac** shows which chip or processor you ha
 
 ## Connect your first project
 
-1. Open a terminal in your Git project folder.
-2. Run `hackai login`. Follow the browser prompts to sign in.
-3. Run `hackai track` and answer the setup prompts. Enable dashboard sync if you want this project's activity on the website.
-4. Run `hackai sync`, then open your [dashboard](https://hackai.crabby605.hackclub.app/dashboard).
+1. Open a terminal in the folder you want to track. It does not need to be a Git repository.
+2. Run `hackai track` and answer the setup prompts. If you choose dashboard sync and haven't connected an account, HackAI shows a sign-in link. Press Enter to open it. The first sync runs after authorization.
+3. Open your [dashboard](https://hackai.crabby605.hackclub.app/dashboard). Run `hackai sync` whenever you want to sync again; a background sync worker is installed for opted-in projects.
 
-If you prefer an API key, choose **API key** on the [Downloads page](https://hackai.crabby605.hackclub.app/downloads). Download `.hackai.cfg` into the project folder and start at step 3. Keep that file out of Git.
+If you prefer an API key, choose **API key** on the [Downloads page](https://hackai.crabby605.hackclub.app/downloads). Download `.hackai.cfg` into the project folder before running `hackai track`. Keep that file out of Git.
 
 For tracking on your device only, skip sign-in and run `hackai track --local-only`. Open `hackai dash` to review it in the terminal.
 
@@ -107,7 +106,7 @@ For tracking on your device only, skip sign-in and run `hackai track --local-onl
 - If the request is to install HackAI, run only the installer for the current operating system and verify the result. Report the installed version and path.
 - Download from the official GitHub release URLs above. The installers verify the binary checksum. Reuse an existing installation if it already meets the requested version.
 - To install a specific release, replace `releases/latest/download` with `releases/download/<tag>` in the download URL. Also pass `--version <tag>` to the Unix installer (for the piped command, use `bash -s -- --version <tag>`) or `-Version <tag>` to the PowerShell script.
-- When project setup is requested, confirm the target folder is a Git repository. Use `hackai track --local-only` for local setup or `hackai track --dashboard` when the user has chosen dashboard sync. Let the user complete browser pairing or supply their own local config. Keep API keys out of logs, chat, and Git.
+- When folder setup is requested, use `hackai track --local-only` for local setup or `hackai track --dashboard` when the user has chosen dashboard sync. The folder does not need to be a Git repository. Interactive dashboard tracking starts browser pairing when needed; let the user complete it. Keep API keys out of logs, chat, and Git.
 - If dashboard setup was requested and credentials are available, run `hackai whoami` and `hackai sync` from the project. Report whether sync succeeded. If pairing or a setup prompt needs the user's input, tell them which step is waiting.
 
 See the [CLI guide](docs/CLI.md) for commands and harness coverage.

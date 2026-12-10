@@ -208,7 +208,7 @@ async fn findings_for_user(state: &AppState, user_id: i64) -> Result<RiskFinding
         count,
         samples,
         "unresolved_attempts",
-        "review",
+        "observe",
         &["UNRESOLVED_ATTEMPTS"],
         "Review whether repeated unresolved episodes reflect a genuine recovery loop or abandoned work.",
     );
@@ -232,7 +232,7 @@ async fn findings_for_user(state: &AppState, user_id: i64) -> Result<RiskFinding
         count,
         samples,
         "overlapping_sessions",
-        "review",
+        "observe",
         &["OVERLAPPING_SESSIONS"],
         "Confirm overlapping intervals were unioned rather than summed; overlapping sessions can inflate credited time.",
     );

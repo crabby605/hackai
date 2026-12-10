@@ -32,16 +32,16 @@ Follow any PATH instructions the installer prints.
 irm https://github.com/crabby605/hackai/releases/latest/download/install.ps1 | iex
 ```
 
-**From your Git project**
+**From any project folder**
 
 ```bash
 cd your-project
-hackai login
 hackai track
-hackai sync
 ```
 
-Sign in through your browser or use the [Downloads page](https://hackai.crabby605.hackclub.app/downloads) to create an API key and download a `.hackai.cfg` for the project root. During interactive tracking, choose whether to sync to the dashboard, receive collaboration feedback, and import available session history. Use `hackai track --local-only` to keep tracking on your device.
+Git is optional. In a Git project, HackAI groups activity at the repository root; in a standalone folder, it tracks that folder directly. Run `hackai track` in each project folder you want to include.
+
+During interactive tracking, choose whether to sync to the dashboard, receive collaboration feedback, and import available session history. If you choose dashboard sync without an existing API key, `hackai track` shows a sign-in link and waits for Enter before opening it. The first sync runs after authorization. You can also use the [Downloads page](https://hackai.crabby605.hackclub.app/downloads) to create an API key and download `.hackai.cfg` into the project root. Use `hackai track --local-only` to keep tracking on your device.
 
 ## Review and manage activity
 

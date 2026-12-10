@@ -208,7 +208,7 @@ pub async fn dashboard_stats(
              COALESCE(SUM(LEAST(credited_seconds, human_edit_seconds)), 0)::BIGINT AS credited_seconds, \
              COUNT(*) FILTER (WHERE attempts > 1)::BIGINT AS struggle_episodes, \
              COUNT(*)::BIGINT AS total_episodes, \
-             AVG(pesdo_score_permille)::FLOAT8 AS mean_pesdo \
+             (SUM(pesdo_score_permille::numeric * GREATEST(attempts, 1)) FILTER (WHERE (pesdo_score_permille <> 0 OR attempts > 0 OR human_edit_seconds > 0)) / NULLIF(SUM(GREATEST(attempts, 1)) FILTER (WHERE pesdo_score_permille IS NOT NULL AND (pesdo_score_permille <> 0 OR attempts > 0 OR human_edit_seconds > 0)), 0))::FLOAT8 AS mean_pesdo \
          FROM productive_episodes \
          WHERE user_id = $1 AND started_at > to_timestamp($2)",
     )
@@ -467,7 +467,7 @@ pub async fn dashboard_usage(
                 COALESCE(SUM(LEAST(credited_seconds, human_edit_seconds)), 0)::BIGINT AS credited_seconds,
                 COALESCE(SUM(CASE WHEN pre_init_review_status = 'pending' THEN LEAST(pre_init_candidate_credit_seconds, human_edit_seconds) ELSE 0 END), 0)::BIGINT AS pending_review_seconds,
                 COUNT(*)::BIGINT AS session_count,
-                ROUND(AVG(pesdo_score_permille))::BIGINT AS hacker_score_permille
+                ROUND((SUM(pesdo_score_permille::numeric * GREATEST(attempts, 1)) FILTER (WHERE (pesdo_score_permille <> 0 OR attempts > 0 OR human_edit_seconds > 0)) / NULLIF(SUM(GREATEST(attempts, 1)) FILTER (WHERE pesdo_score_permille IS NOT NULL AND (pesdo_score_permille <> 0 OR attempts > 0 OR human_edit_seconds > 0)), 0)))::BIGINT AS hacker_score_permille
          FROM productive_episodes
          WHERE user_id = $1
            AND ($2::double precision IS NULL OR started_at >= to_timestamp($2::double precision / 1000.0))
@@ -742,7 +742,7 @@ pub async fn dashboard_usage(
 
     let project_rows = sqlx::query(
         "SELECT p.id, p.name, COALESCE(SUM(LEAST(e.credited_seconds, e.human_edit_seconds)), 0)::BIGINT AS credited_seconds,
-                ROUND(AVG(e.pesdo_score_permille))::BIGINT AS hacker_score_permille,
+                ROUND((SUM(e.pesdo_score_permille::numeric * GREATEST(e.attempts, 1)) FILTER (WHERE (e.pesdo_score_permille <> 0 OR e.attempts > 0 OR e.human_edit_seconds > 0)) / NULLIF(SUM(GREATEST(e.attempts, 1)) FILTER (WHERE e.pesdo_score_permille IS NOT NULL AND (e.pesdo_score_permille <> 0 OR e.attempts > 0 OR e.human_edit_seconds > 0)), 0)))::BIGINT AS hacker_score_permille,
                 COUNT(e.id)::BIGINT AS episode_count
          FROM projects p LEFT JOIN productive_episodes e
            ON e.project_id = p.id AND e.user_id = $1

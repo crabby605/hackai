@@ -12,7 +12,7 @@ pub fn cmd_track(
     dashboard: bool,
     import_history: bool,
 ) -> io::Result<()> {
-    let r = state::root(repo)?;
+    let r = state::tracking_root(repo)?;
     let s = state::state_dir(&r);
     let first_setup = !state::is_tracked(&r);
     let interactive = io::stdin().is_terminal() && io::stderr().is_terminal();
@@ -24,10 +24,16 @@ pub fn cmd_track(
             .map_err(io::Error::other)
     };
     let include_dashboard = dashboard || !local_only;
+    let project_name = r
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("project");
+    println!("Tracking {} ({})", project_name, state::tracking_scope(&r));
     let track_prompt = if include_dashboard {
-        "Track this repository and sync to the dashboard?"
+        "Track this folder and sync to the dashboard?"
     } else {
-        "Track this repository locally?"
+        "Track this folder locally?"
     };
     if interactive && !confirm(track_prompt)? {
         return Ok(());
@@ -38,7 +44,7 @@ pub fn cmd_track(
         !s.join("feedback-disabled").exists()
     };
     let parse_history = if interactive {
-        confirm("Parse previous harness sessions in this repository?")?
+        confirm("Parse previous harness sessions in this folder?")?
     } else {
         import_history
     };
@@ -48,7 +54,7 @@ pub fn cmd_track(
     if let Err(error) = state::exclude_local_config(&r) {
         eprintln!("Could not exclude .hackai.cfg from Git: {error}");
     }
-    println!("Installed project-local harness hooks and MCP adapters.");
+    println!("Installed harness hooks and MCP adapters for this folder.");
     println!("T3 Code is ready; HackAI tools will appear in new agent sessions.");
     println!("Codex may ask you to trust this project before running its hooks.");
     fs::create_dir_all(&s)?;
@@ -89,15 +95,30 @@ pub fn cmd_track(
             target_os = "windows"
         )) {
             match crate::commands::sync::install_background_worker(&r) {
-                Ok(()) => println!("Background sync is ready once you connect your account."),
+                Ok(()) => println!("Background sync is ready."),
                 Err(error) => eprintln!(
                     "Tracking is enabled. Background sync could not start: {error}. Use `hackai sync` to upload manually."
                 ),
             }
         } else {
-            println!(
-                "Dashboard tracking is ready. Run `hackai sync` after connecting your account."
-            );
+            println!("Dashboard tracking is ready.");
+        }
+        if !api::has_configured_api_key(&r)? {
+            if interactive {
+                println!("Connect your account to finish dashboard setup.");
+                if let Err(error) = crate::commands::auth::cmd_login_for(&r, None, None, false) {
+                    eprintln!("Tracking is set up; sign-in can be completed later: {error}");
+                    eprintln!("Run `hackai login`, then `hackai sync` to upload activity.");
+                    return Ok(());
+                }
+            } else {
+                println!("Next: run `hackai login`, then `hackai sync` to upload activity.");
+                return Ok(());
+            }
+        }
+        if let Err(error) = crate::commands::sync::cmd_sync(&r, false, false, false, false) {
+            eprintln!("Tracking is set up, but the first sync did not finish: {error}");
+            eprintln!("Run `hackai sync` to retry.");
         }
     } else {
         if let Err(error) = crate::commands::sync::remove_background_worker(&r) {
@@ -115,7 +136,7 @@ pub fn cmd_untrack(repo: &Path, local_only: bool, dashboard: bool) -> io::Result
     let s = state::state_dir(&r);
 
     if !s.exists() {
-        println!("Not tracking this repository.");
+        println!("Not tracking this folder.");
         return Ok(());
     }
 

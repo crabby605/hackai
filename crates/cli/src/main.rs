@@ -48,7 +48,7 @@ fn clear_stored_token(root: &Path) -> io::Result<()> {
     name = "hackai",
     version,
     about = "Track your AI-assisted coding sessions",
-    after_help = "GET STARTED\n  hackai track   Set up the current project\n  hackai login   Connect your Hack Club account\n  hackai status  Check tracking and sync\n  hackai dash    Open the terminal dashboard"
+    after_help = "GET STARTED\n  hackai track   Track this folder (Git optional)\n  hackai login   Connect your Hack Club account\n  hackai status  Check tracking and sync\n  hackai dash    Open the terminal dashboard"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -57,7 +57,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Track a repository and sync to the dashboard
+    /// Track this folder; Git is optional
     Track {
         #[arg(default_value = ".")]
         repo: PathBuf,
@@ -71,7 +71,7 @@ enum Command {
         #[arg(long)]
         import_history: bool,
     },
-    /// Stop tracking a repository (interactive: asks about dashboard deletion)
+    /// Stop tracking this folder (interactive: asks about dashboard deletion)
     Untrack {
         #[arg(default_value = ".")]
         repo: PathBuf,
@@ -99,10 +99,12 @@ enum Command {
         #[arg(default_value = ".")]
         repo: PathBuf,
     },
+    /// Show tracking, account connection, local collectors, and queued uploads
     Status {
         #[arg(default_value = ".")]
         repo: PathBuf,
     },
+    /// Show the location and state of the local audit log
     Audit {
         #[arg(default_value = ".")]
         repo: PathBuf,
@@ -117,6 +119,7 @@ enum Command {
         #[arg(default_value = ".")]
         repo: PathBuf,
     },
+    /// Preview or upload a redacted evidence bundle
     Export {
         #[arg(default_value = ".")]
         repo: PathBuf,
@@ -192,6 +195,7 @@ enum Command {
         #[arg(long)]
         online: bool,
     },
+    /// Collect local activity and sync it to the dashboard
     Sync {
         #[arg(default_value = ".")]
         repo: PathBuf,
@@ -223,12 +227,12 @@ enum Command {
     },
     /// Authenticate with the server (API token or browser pairing)
     Login {
-        #[arg(help = "API token to store locally; omitted opens browser pairing")]
+        #[arg(help = "API token to store locally; omitted starts browser pairing")]
         token: Option<String>,
         /// Explicit API-key form (also accepts HACKAI_API_KEY).
         #[arg(long, conflicts_with = "token")]
         api_key: Option<String>,
-        /// Kept for backwards compatibility; browser pairing is now the default
+        /// Show the pairing URL and code for manual authorization
         #[arg(long)]
         device: bool,
     },
@@ -785,6 +789,7 @@ mod tests {
                 reason_codes: vec!["VERIFICATION_RED".into()],
             }],
             episodes: vec![EpisodeSummary {
+                session_group: "test-session".to_owned(),
                 episode_id: "episode".into(),
                 started_at_unix_ms: 0,
                 ended_at_unix_ms: 0,

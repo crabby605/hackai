@@ -7,10 +7,10 @@ positional project path is shown.
 ## Start tracking
 
 ```sh
-hackai track                 # installs adapters and enables background sync
+hackai track                 # track this folder, install adapters, sign in if needed, and sync
 hackai track --local-only    # collect locally; do not upload
 hackai track --dashboard     # enable upload and background sync
-hackai login                 # connect through browser pairing
+hackai login                 # connect through browser pairing (also started by hackai track)
 HACKAI_API_KEY=... hackai login  # store an API key from the environment
 hackai sync                  # collect and upload
 hackai status                # show tracking, consent, and queue status
@@ -19,9 +19,10 @@ hackai dash                  # open the terminal dashboard
 
 Tracking installs project-local adapters. Interactive first-time tracking asks
 before enabling dashboard upload; noninteractive tracking enables it by
-default. Use `--local-only` to keep data on the device. Run `hackai login` to
-authorize the single per-user background worker, which syncs every opted-in
-project on this device. To stop collection temporarily, use
+default. If interactive tracking enables dashboard upload without existing
+credentials, HackAI shows a pairing URL and waits for Enter before opening it.
+Use `hackai login --device` for manual pairing. The first sync runs after authorization. Use `--local-only` to keep data on the device. The single
+per-user background worker syncs every opted-in project on this device. To stop collection temporarily, use
 `hackai pause --minutes 30` (1–1440 minutes) and
 `hackai resume`. To stop tracking, use `hackai untrack`; `--local-only` skips
 the dashboard deletion prompt. `hackai purge` and `hackai uninstall` are local
@@ -101,8 +102,11 @@ tracking still automatically installs T3's separate MCP adapter.
 To install adapters explicitly, use `hackai harness install`. `hackai install`
 installs MCP configuration, supported harness adapters, and the server
 annotation policy. Add `--global` to target your user profile. Running
-`hackai track` installs project-local adapters without requiring a network
-connection; it fetches the policy when available.
+`hackai track` works in any project folder. Git is optional: Git folders are
+grouped at their repository root, while standalone folders are tracked directly.
+Run it once in each project folder you want to track. It installs adapters for
+that folder without requiring a network connection and fetches the policy when
+available.
 
 ## Session review and sync
 

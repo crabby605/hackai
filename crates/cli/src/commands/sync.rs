@@ -4,6 +4,7 @@ use sha2::Digest;
 use std::{env, fs, io, path::Path, process::Command, time::Duration};
 
 const BACKGROUND_INTERVAL_SECONDS: u64 = 300;
+const DEVICE_WORKER_ARGUMENTS: &str = "sync --device-worker";
 
 pub fn cmd_sync(
     repo: &Path,
@@ -298,11 +299,11 @@ pub fn remove_background_worker(repo: &Path) -> io::Result<()> {
         }
         "linux" => {
             let service = "hackai-background.service";
-            let file = systemd_directory()?.join(&service);
+            let file = systemd_directory()?.join(service);
             if !file.try_exists()? {
                 return Ok(());
             }
-            systemctl_user(&["disable", "--now", &service])?;
+            systemctl_user(&["disable", "--now", service])?;
             fs::remove_file(file)?;
             systemctl_user(&["daemon-reload"])?;
         }
@@ -422,8 +423,9 @@ fn systemd_argument(path: &Path) -> io::Result<String> {
 
 fn systemd_unit(executable: &Path) -> io::Result<String> {
     let executable = systemd_argument(executable)?;
+    let worker_arguments = DEVICE_WORKER_ARGUMENTS;
     Ok(format!(
-        "[Unit]\nDescription=HackAI background sync\n\n[Service]\nExecStart=:{executable} sync --device-worker\nRestart=on-failure\nRestartSec=30s\n\n[Install]\nWantedBy=default.target\n"
+        "[Unit]\nDescription=HackAI background sync\n\n[Service]\nExecStart=:{executable} {worker_arguments}\nRestart=on-failure\nRestartSec=30s\n\n[Install]\nWantedBy=default.target\n"
     ))
 }
 
@@ -433,10 +435,10 @@ fn install_systemd_user_service(executable: &Path) -> io::Result<()> {
     let unit = systemd_unit(executable)?;
     fs::create_dir_all(&directory)?;
     remove_legacy_systemd_services(&directory, service)?;
-    fs::write(directory.join(&service), unit)?;
+    fs::write(directory.join(service), unit)?;
     systemctl_user(&["daemon-reload"])?;
-    systemctl_user(&["enable", &service])?;
-    systemctl_user(&["restart", &service])
+    systemctl_user(&["enable", service])?;
+    systemctl_user(&["restart", service])
 }
 
 fn remove_legacy_systemd_services(directory: &Path, current: &str) -> io::Result<()> {
@@ -525,7 +527,7 @@ fn install_windows_task(executable: &Path) -> io::Result<()> {
     migrate_windows_projects()?;
     run_windows_task(
         WINDOWS_INSTALL_TASK,
-        Some((executable, "sync --device-worker")),
+        Some((executable, DEVICE_WORKER_ARGUMENTS)),
     )
 }
 
@@ -642,24 +644,15 @@ mod tests {
     }
 
     #[test]
-    fn windows_worker_preserves_spaces_and_trailing_separator() -> io::Result<()> {
-        assert_eq!(
-            windows_worker_arguments(Path::new(r"C:\Workspace with spaces\"))?,
-            r#"sync "C:\Workspace with spaces\\" --background"#
-        );
-        assert!(windows_worker_arguments(Path::new("invalid\"path")).is_err());
-        Ok(())
+    fn windows_worker_uses_shared_device_worker_arguments() {
+        assert_eq!(DEVICE_WORKER_ARGUMENTS, "sync --device-worker");
+        assert!(WINDOWS_INSTALL_TASK.contains("$env:HACKAI_TASK_ARGUMENTS"));
     }
 
     #[test]
-    fn systemd_worker_keeps_paths_literal() -> io::Result<()> {
-        let unit = systemd_unit(
-            Path::new("/tmp/Project %n $HOME"),
-            Path::new("/opt/HackAI bin/hackai"),
-        )?;
-        assert!(unit.contains(
-            "ExecStart=:\"/opt/HackAI bin/hackai\" sync \"/tmp/Project %%n $HOME\" --background"
-        ));
+    fn systemd_worker_keeps_executable_path_literal() -> io::Result<()> {
+        let unit = systemd_unit(Path::new("/opt/HackAI bin/hackai"))?;
+        assert!(unit.contains("ExecStart=:\"/opt/HackAI bin/hackai\" sync --device-worker"));
         assert!(systemd_argument(Path::new("/tmp/one\ntwo")).is_err());
         assert!(unit.contains("Restart=on-failure"));
         Ok(())

@@ -30,6 +30,36 @@ pub fn root(input: &Path) -> io::Result<PathBuf> {
         .unwrap_or(start))
 }
 
+/// Resolve a folder being explicitly enrolled. Git checkouts stay grouped at
+/// their repository root; standalone folders are independent projects even
+/// when they are nested inside another tracked standalone folder.
+pub fn tracking_root(input: &Path) -> io::Result<PathBuf> {
+    let start = input.canonicalize()?;
+    let start = if start.is_file() {
+        start.parent().map(Path::to_path_buf).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "input has no parent directory")
+        })?
+    } else {
+        start
+    };
+    let home = dirs::home_dir().and_then(|path| path.canonicalize().ok());
+    Ok(start
+        .ancestors()
+        .take_while(|path| *path == start || home.as_deref() != Some(*path))
+        .find(|path| path.join(".git").exists())
+        .map(Path::to_path_buf)
+        .unwrap_or(start))
+}
+
+/// Describe how a folder will be grouped for tracking in CLI onboarding.
+pub fn tracking_scope(root: &Path) -> &'static str {
+    if root.join(".git").exists() {
+        "Git project"
+    } else {
+        "standalone folder"
+    }
+}
+
 /// Keep the project-local credential file out of Git without editing a
 /// project's shared `.gitignore`.
 pub fn exclude_local_config(root: &Path) -> io::Result<()> {

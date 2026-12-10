@@ -14,6 +14,7 @@ use crate::{AppState, get_user_id};
 
 #[derive(Serialize)]
 pub struct EpisodeSummary {
+    pub session_group: Option<String>,
     pub id: String,
     pub harness: Option<String>,
     pub project_name: Option<String>,
@@ -93,7 +94,8 @@ pub async fn episodes_list(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let rows = sqlx::query(
-        "SELECT e.id, e.harness, p.name AS project_name, e.session_titles, \
+        "SELECT e.id, e.harness, p.name AS project_name, e.session_titles,
+                CASE WHEN e.session_group IS NOT NULL THEN e.project_id::text || ':' || e.session_group END AS session_group, \
                 to_char(e.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS started_at, \
                 to_char(e.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS ended_at, \
                 EXTRACT(EPOCH FROM (e.ended_at - e.started_at))::BIGINT AS duration, \
@@ -113,6 +115,9 @@ pub async fn episodes_list(
     let mut episodes = Vec::with_capacity(rows.len());
     for row in rows {
         episodes.push(EpisodeSummary {
+            session_group: row
+                .try_get("session_group")
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
             session_titles: row
                 .try_get("session_titles")
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,

@@ -98,6 +98,28 @@ pub fn read_local_config(root: &Path) -> io::Result<LocalConfig> {
     Ok(config)
 }
 
+/// Whether a non-empty API key is already configured locally or in the user's
+/// shared config. An explicit empty project key records logout and blocks the
+/// shared-config fallback, matching `resolve_credentials`.
+pub fn has_configured_api_key(root: &Path) -> io::Result<bool> {
+    if std::env::var("HACKAI_API_KEY")
+        .ok()
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        return Ok(true);
+    }
+    let local = read_local_config(root)?;
+    if let Some(key) = local.api_key {
+        return Ok(!key.trim().is_empty());
+    }
+    let Some(home) = dirs::home_dir().filter(|home| home != root) else {
+        return Ok(false);
+    };
+    Ok(read_local_config(&home)?
+        .api_key
+        .is_some_and(|key| !key.trim().is_empty()))
+}
+
 pub fn write_local_api_key(root: &Path, api_key: &str, server_url: &str) -> io::Result<()> {
     let temporary = root.join(format!(".hackai.cfg.{}.tmp", uuid::Uuid::new_v4()));
     let mut options = fs::OpenOptions::new();
