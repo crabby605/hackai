@@ -1,10 +1,10 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useEffect, useState } from "react"
 import { TechnologyMark } from "@/components/technology-mark"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Search, X } from "lucide-react"
+import { TablePagination } from "@/components/table-pagination"
 
 export interface Episode {
   id: string
@@ -24,7 +24,7 @@ export interface Episode {
   agent_seconds: number
 }
 
-const PAGE_SIZE = 20
+const PAGE_SIZE = 10
 
 function duration(seconds: number) {
   if (seconds < 60) return `${seconds}s`
@@ -99,69 +99,45 @@ function SessionTimeline({ segments }: { segments: Episode[] }) {
   </ol>
 }
 
-export function EpisodeFeed({ initialEpisodes }: { initialEpisodes: Episode[] }) {
+export function EpisodeFeed({ initialEpisodes, demo = false }: { initialEpisodes: Episode[]; demo?: boolean }) {
   const [episodes, setEpisodes] = useState(initialEpisodes)
-  const [hasMore, setHasMore] = useState(initialEpisodes.length === PAGE_SIZE)
+  const [page, setPage] = useState(0)
+  const [size, setSize] = useState(PAGE_SIZE)
+  const [query, setQuery] = useState("")
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(false)
-  const [searchOpen, setSearchOpen] = useState(false)
-  const [query, setQuery] = useState("")
-  const sentinel = useRef<HTMLDivElement>(null)
-  const inFlight = useRef(false)
-
-  const normalizedQuery = query.trim().toLocaleLowerCase()
-  const filteredEpisodes = normalizedQuery
-    ? episodes.filter(episode => [episode.project_name, episode.harness, ...(episode.session_titles ?? []), episode.resolved ? "resolved" : "needs review"]
-      .some(value => value?.toLocaleLowerCase().includes(normalizedQuery)))
-    : episodes
-
-  const loadMore = useCallback(async () => {
-    if (inFlight.current || !hasMore) return
-    inFlight.current = true
-    setLoading(true)
-    setError(false)
-    try {
-      const response = await fetch(`/api/v1/episodes?limit=${PAGE_SIZE}&offset=${episodes.length}`, { credentials: "include" })
-      if (!response.ok) throw new Error("Could not load older sessions")
-      const next = await response.json() as Episode[]
-      setEpisodes((current) => [...current, ...next])
-      setHasMore(next.length === PAGE_SIZE)
-    } catch {
-      setError(true)
-    } finally {
-      inFlight.current = false
-      setLoading(false)
-    }
-  }, [episodes.length, hasMore, loading])
-
-  const searchOlder = async () => {
-    if (inFlight.current || !hasMore) return
-    inFlight.current = true
-    setLoading(true)
-    setError(false)
-    try {
-      const response = await fetch(`/api/v1/episodes?limit=${PAGE_SIZE}&offset=${episodes.length}`, { credentials: "include" })
-      if (!response.ok) throw new Error("Could not search older sessions")
-      const next = await response.json() as Episode[]
-      setEpisodes(current => [...current, ...next])
-      setHasMore(next.length === PAGE_SIZE)
-    } catch {
-      setError(true)
-    } finally {
-      inFlight.current = false
-      setLoading(false)
-    }
-  }
+  const [retry, setRetry] = useState(0)
 
   useEffect(() => {
-    const node = sentinel.current
-    if (!node || !hasMore || error || loading) return
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) void loadMore()
-    }, { rootMargin: "320px" })
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [error, hasMore, loadMore, loading])
+    if (demo || (!query.trim() && page === 0 && size === PAGE_SIZE && !retry)) {
+      setEpisodes(initialEpisodes)
+      setLoading(false)
+      setError(false)
+      return
+    }
+    const controller = new AbortController()
+    const params = new URLSearchParams({
+      grouped: "true", limit: String(size + 1), offset: String(page * size), q: query.trim(),
+    })
+    setLoading(true)
+    setError(false)
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await fetch(`/api/v1/episodes?${params}`, { credentials: "include", signal: controller.signal })
+        if (!response.ok) throw new Error("Could not load sessions")
+        const next: Episode[] = await response.json()
+        if (!controller.signal.aborted) setEpisodes(next)
+      } catch {
+        if (!controller.signal.aborted) setError(true)
+      } finally {
+        if (!controller.signal.aborted) setLoading(false)
+      }
+    }, 200)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [demo, initialEpisodes, page, query, retry, size])
 
   const groups = new Map<string, Episode[]>()
   for (const episode of episodes) {
@@ -170,18 +146,19 @@ export function EpisodeFeed({ initialEpisodes }: { initialEpisodes: Episode[] })
     segments.push(episode)
     groups.set(key, segments)
   }
-  const matches = new Set(filteredEpisodes.map(episode => episode.session_group ?? episode.id))
-  const sessions = [...groups.entries()].filter(([key]) => matches.has(key))
+  const needle = query.trim().toLocaleLowerCase()
+  const sessions = [...groups.entries()].filter(([, segments]) => !demo || !needle
+    || segments.some(episode => [episode.project_name, episode.harness, ...(episode.session_titles ?? [])]
+      .some(value => value?.toLocaleLowerCase().includes(needle))))
+  const visible = demo ? sessions.slice(page * size, (page + 1) * size) : sessions.slice(0, size)
 
   return <>
-    <div className="mb-3 flex items-center justify-end gap-2">
-      {searchOpen && <Input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search project, harness, session" aria-label="Search sessions" className="max-w-sm" />}
-      <Button variant="outline" size="icon-sm" aria-label={searchOpen ? "Close session search" : "Search sessions"} aria-expanded={searchOpen} onClick={() => { setSearchOpen(open => !open); if (searchOpen) setQuery("") }}>
-        {searchOpen ? <X /> : <Search />}
-      </Button>
+    <div className="mb-3 flex items-center justify-end">
+      <Input type="search" maxLength={120} value={query} onChange={event => { setPage(0); setQuery(event.target.value) }}
+        placeholder="Search project, harness, or session" aria-label="Search sessions" className="max-w-sm" />
     </div>
-    <div className="data-list">
-      {episodes.length === 0 ? <p className="empty">Recorded episodes will appear here after your next sync.</p> : filteredEpisodes.length ? sessions.map(([key, segments]) => {
+    <div className="data-list" aria-busy={loading}>
+      {loading ? <p className="empty" role="status">Loading sessions…</p> : error ? <p className="empty">Couldn’t load sessions. <Button variant="link" onClick={() => setRetry(value => value + 1)}>Try again</Button></p> : visible.length ? visible.map(([key, segments]) => {
         const episode = segments[0]
         const attempts = segments.reduce((sum, part) => sum + part.attempts, 0)
         const scored = segments.filter(part => part.pesdo_score_permille != null
@@ -204,13 +181,9 @@ export function EpisodeFeed({ initialEpisodes }: { initialEpisodes: Episode[] })
             <SessionTimeline segments={segments} />
           </div>
         </details>
-      )}) : <p className="empty">No loaded sessions match “{query}”.</p>}
+      )}) : <p className="empty">{needle ? "No sessions match your search." : "No sessions on this page."}</p>}
     </div>
-    {normalizedQuery && filteredEpisodes.length === 0 && hasMore && <div className="py-3 text-center text-sm text-muted-foreground">
-      <button className="underline" onClick={() => void searchOlder()} disabled={loading}>{loading ? "Searching older sessions…" : "Search older sessions"}</button>
-    </div>}
-    {hasMore && <div ref={sentinel} className="py-4 text-center text-sm text-muted-foreground" aria-live="polite">
-      {loading ? "Loading older sessions…" : error ? <button className="underline" onClick={() => void loadMore()}>Could not load sessions. Try again</button> : "Scroll for older sessions"}
-    </div>}
+    <TablePagination page={page} size={size} total={demo ? sessions.length : undefined} hasNext={sessions.length > size}
+      disabled={loading || error} onPage={setPage} onSize={value => { setPage(0); setSize(value) }} />
   </>
 }

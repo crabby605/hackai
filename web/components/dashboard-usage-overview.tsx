@@ -1,11 +1,15 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useId, useState } from "react"
+import { LoadingIndicator, Progress } from "material/react"
+import "material/styles/progress"
+import "material/styles/loading-indicator"
 import { getDemoUsage } from "@/app/lib/demo-sessions"
 import type { DashboardUsage } from "@/app/lib/dashboard-usage"
+import { DASHBOARD_SYNC_EVENT } from "@/components/dashboard-live-updates"
 import { TechnologyMark } from "@/components/technology-mark"
 import { ChartContainer, type ChartConfig } from "@/components/ui/chart"
-import { Bar, CartesianGrid, Cell, ComposedChart, Tooltip, XAxis, YAxis } from "recharts"
+import { Bar, BarChart, CartesianGrid, Tooltip, XAxis, YAxis } from "recharts"
 
 type Range = "7d" | "30d" | "today" | "all" | "custom"
 const harnessColors: Record<string, string> = { "claude code": "#d97757", codex: "#8b75e5", "gemini cli": "#4285f4", opencode: "#9ca3af", cursor: "#22c55e", windsurf: "#38bdf8", aider: "#f59e0b" }
@@ -25,81 +29,85 @@ function bounds(range: Range, customDays: number) {
   const now = new Date()
   const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime()
   const days = range === "today" ? 1 : range === "30d" ? 30 : range === "custom" ? customDays : 7
-  return { from: end - days * 86_400_000, to: end }
+  return { from: new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1 - days).getTime(), to: end }
 }
 
-export function DashboardUsageOverview({ initial, demo = false, syncLabel }: { initial: DashboardUsage; demo?: boolean; syncLabel: string }) {
-  const [range, setRange] = useState<Range>("7d")
+export function DashboardUsageOverview({ initial, initialPartial = false, demo = false, syncLabel }: { initial: DashboardUsage; initialPartial?: boolean; demo?: boolean; syncLabel: string }) {
+  const chartId = useId()
+  const [selectedRange, setSelectedRange] = useState<Range>("7d")
   const [customDays, setCustomDays] = useState(21)
-  const [usage, setUsage] = useState(initial)
+  const [snapshot, setSnapshot] = useState(() => ({
+    usage: initial,
+    partial: initialPartial,
+    range: "7d" as Range,
+    rangeBounds: bounds("7d", 7),
+  }))
+  const { usage, range, rangeBounds } = snapshot
   const [loading, setLoading] = useState(false)
-  const rangeBounds = useMemo(() => bounds(range, customDays), [range, customDays])
-  const primaryHarnessColor = colorFor(usage.harnesses?.[0]?.harness ?? "")
+  const [error, setError] = useState(false)
   useEffect(() => {
-    if (demo) return
-    const refreshUsage = () => {
-      const selected = bounds(range, customDays)
-      const params = new URLSearchParams()
-      params.set("timezone_offset_minutes", String(new Date().getTimezoneOffset()))
+    if (demo) {
+      const selected = bounds(selectedRange, customDays)
+      setSnapshot({ usage: getDemoUsage(selected.from, selected.to), range: selectedRange, rangeBounds: selected, partial: false })
+      return
+    }
+
+    let request: AbortController | undefined
+    const refreshUsage = async () => {
+      request?.abort()
+      const controller = new AbortController()
+      request = controller
+      const selected = bounds(selectedRange, customDays)
+      const params = new URLSearchParams({ timezone_offset_minutes: String(new Date().getTimezoneOffset()) })
       if (selected.from != null && selected.to != null) {
         params.set("from_ms", String(selected.from))
         params.set("to_ms", String(selected.to))
       }
-      void fetch(`/api/v1/dashboard/usage?${params}`, { credentials: "include", cache: "no-store" })
-        .then(response => response.ok ? response.json() as Promise<DashboardUsage> : null)
-        .then(next => { if (next) setUsage(next) })
-        .catch(() => {})
+      setLoading(true)
+      setError(false)
+      try {
+        const response = await fetch(`/api/v1/dashboard/usage?${params}`, {
+          credentials: "include",
+          cache: "no-store",
+          signal: controller.signal,
+        })
+        if (!response.ok) throw new Error("Unable to load dashboard activity")
+        const next: DashboardUsage = await response.json()
+        if (!controller.signal.aborted) setSnapshot({ usage: next, range: selectedRange, rangeBounds: selected, partial: false })
+      } catch {
+        if (!controller.signal.aborted) setError(true)
+      } finally {
+        if (!controller.signal.aborted) setLoading(false)
+      }
     }
-    // The server cannot know the browser's timezone during SSR. Refresh once
-    // after hydration so the first chart uses the viewer's local calendar day.
-    refreshUsage()
-    if (typeof EventSource === "undefined") return
-    const stream = new EventSource("/api/v1/sse")
-    stream.addEventListener("sync", refreshUsage)
-    stream.addEventListener("lag", refreshUsage)
-    return () => stream.close()
-  }, [customDays, demo, range])
-  const updateRange = async (next: Range, days = customDays) => {
-    setRange(next)
-    if (next === "custom") setCustomDays(days)
-    const selected = bounds(next, days)
-    if (demo) {
-      setUsage(getDemoUsage(selected.from, selected.to))
-      return
+
+    void refreshUsage()
+    window.addEventListener(DASHBOARD_SYNC_EVENT, refreshUsage)
+    return () => {
+      request?.abort()
+      window.removeEventListener(DASHBOARD_SYNC_EVENT, refreshUsage)
     }
-    const params = new URLSearchParams()
-    params.set("timezone_offset_minutes", String(new Date().getTimezoneOffset()))
-    if (selected.from != null && selected.to != null) {
-      params.set("from_ms", String(selected.from))
-      params.set("to_ms", String(selected.to))
-    }
-    setLoading(true)
-    try {
-      const response = await fetch(`/api/v1/dashboard/usage${params.size ? `?${params}` : ""}`, { credentials: "include", cache: "no-store" })
-      if (response.ok) setUsage(await response.json() as DashboardUsage)
-    } finally { setLoading(false) }
-  }
+  }, [customDays, demo, selectedRange])
   const latest = usage.comparison.latest
   const previous = usage.comparison.previous
-  const primaryHarness = usage.harnesses[0]?.harness ?? "Other"
   const chartData = (() => {
     if (range === "today") {
-      return (usage.hours ?? Array.from({ length: 24 }, (_, hour) => ({ hour: `${String(hour).padStart(2, "0")}:00`, active_minutes: 0 }))).map((hour, index) => ({
+      return (usage.hours ?? []).map(hour => ({
         id: hour.hour,
         label: hour.hour,
         human: hour.active_minutes,
         agent: 0,
         credited: hour.active_minutes,
         pendingReview: 0,
-        harness: primaryHarness,
-        harnessColor: primaryHarnessColor,
+        harness: "All harnesses",
+        harnessColor: "#e7e2d8",
         today: true,
-        index,
       }))
     }
     const sessions = usage.sessions ?? []
-    const byDay = new Map((sessions.length ? [] : usage.days ?? []).map(day => [day.day, day]))
-    for (const session of sessions) {
+    const hasDailyRollups = (usage.days?.length ?? 0) > 0
+    const byDay = new Map((usage.days ?? []).map(day => [day.day, day]))
+    if (!hasDailyRollups) for (const session of sessions) {
       const date = new Date(session.started_at)
       if (Number.isNaN(date.getTime())) continue
       const key = localDay(date)
@@ -113,12 +121,19 @@ export function DashboardUsageOverview({ initial, demo = false, syncLabel }: { i
         pending_review_seconds: (existing?.pending_review_seconds ?? 0) + Math.min(session.pending_review_seconds ?? 0, session.human_seconds),
       })
     }
-    const firstDay = rangeBounds.from == null
-      ? (usage.days ?? []).at(0)?.day ?? sessions.map(session => localDay(new Date(session.started_at))).sort()[0]
-      : localDay(new Date(rangeBounds.from))
-    const lastDay = rangeBounds.to == null
-      ? (usage.days ?? []).at(-1)?.day ?? sessions.map(session => localDay(new Date(session.started_at))).sort().at(-1)
-      : localDay(new Date(rangeBounds.to - 1))
+    const latestLocalDay = localDay(new Date())
+    const recentStart = new Date(`${latestLocalDay}T12:00:00`)
+    recentStart.setDate(recentStart.getDate() - 29)
+    const firstDay = range === "all"
+      ? localDay(recentStart)
+      : rangeBounds.from == null
+        ? (usage.days ?? []).at(0)?.day ?? sessions.map(session => localDay(new Date(session.started_at))).sort()[0]
+        : localDay(new Date(rangeBounds.from))
+    const lastDay = range === "all"
+      ? latestLocalDay
+      : rangeBounds.to == null
+        ? (usage.days ?? []).at(-1)?.day ?? sessions.map(session => localDay(new Date(session.started_at))).sort().at(-1)
+        : localDay(new Date(rangeBounds.to - 1))
     if (!firstDay || !lastDay) return []
     const start = new Date(`${firstDay}T12:00:00`)
     const end = new Date(`${lastDay}T12:00:00`)
@@ -133,8 +148,8 @@ export function DashboardUsageOverview({ initial, demo = false, syncLabel }: { i
         agent: (totals?.agent_seconds ?? 0) / 60,
         credited: Math.min(totals?.credited_seconds ?? 0, totals?.human_seconds ?? 0) / 60,
         pendingReview: (totals?.pending_review_seconds ?? 0) / 60,
-        harness: primaryHarness,
-        harnessColor: primaryHarnessColor,
+        harness: "All harnesses",
+        harnessColor: "#e7e2d8",
         today: false,
       })
     }
@@ -155,6 +170,7 @@ export function DashboardUsageOverview({ initial, demo = false, syncLabel }: { i
     return [...weeks.values()]
   })()
   const peakActivity = chartData.reduce<(typeof chartData)[number] | null>((peak, point) => point.human > 0 && (!peak || point.human > peak.human) ? point : peak, null)
+  const hasChartActivity = chartData.some(point => point.human > 0 || point.agent > 0 || point.pendingReview > 0)
   const dateLabel = (value: number) => {
     const date = new Date(value)
     const options: Intl.DateTimeFormatOptions = { month: "short", day: "numeric" }
@@ -171,65 +187,71 @@ export function DashboardUsageOverview({ initial, demo = false, syncLabel }: { i
       if (delta > 0) better.push(`Hacker Score increased ${delta / 10} percentage points.`)
       if (delta < 0) worse.push(`Hacker Score decreased ${Math.abs(delta) / 10} percentage points.`)
     }
-    if (latest.attempts > previous.attempts) better.push(`${latest.attempts - previous.attempts} more prompt turns were captured.`)
-    if (latest.attempts < previous.attempts) worse.push(`${previous.attempts - latest.attempts} fewer prompt turns were captured.`)
   }
   const tabs: [Range, string][] = [["7d", "7 days"], ["30d", "30 days"], ["today", "Today"], ["all", "All time"]]
 
-  return <div className="dashboard-usage" aria-busy={loading}>
+  return <div className="dashboard-usage" data-range={range} aria-busy={loading}>
     <section className="usage-hero" aria-labelledby="usage-title">
       <header className="usage-heading">
-        <div><div className="usage-heading-kicker"><p className="usage-eyebrow">WORKSPACE / OVERVIEW</p><div className="usage-heading-status">{demo && <span>Demo data</span>}<span>{loading ? "Updating" : syncLabel}</span></div></div><h2 id="usage-title">Activity</h2><p>{rangeBounds.from == null ? "All recorded time" : `${dateLabel(rangeBounds.from)} – ${dateLabel((rangeBounds.to ?? Date.now()) - 1)}`} · {usage.session_count} sessions</p>
+        <div><div className="usage-heading-kicker"><p className="usage-eyebrow">WORKSPACE / OVERVIEW</p><div className="usage-heading-status">{demo && <span>Demo data</span>}<span>{loading ? "Updating" : error ? "Couldn’t refresh. Showing the last update." : syncLabel}</span></div></div><h2 id="usage-title">Activity</h2><p>{snapshot.partial ? "Recent sessions · partial data" : rangeBounds.from == null ? "All recorded time" : `${dateLabel(rangeBounds.from)} – ${dateLabel((rangeBounds.to ?? Date.now()) - 1)}`} · {usage.session_count} {usage.session_count === 1 ? "session" : "sessions"}</p>
           {(usage.main_language || usage.auxiliary_languages.length > 0) && <div className="usage-language-identity" aria-label="Languages used in this range">
             {usage.main_language && <span><TechnologyMark kind="language" value={usage.main_language} className="size-4"/>{usage.main_language}</span>}
             {usage.auxiliary_languages.map(language => <span key={language}><TechnologyMark kind="language" value={language} className="size-4"/>{language}</span>)}
           </div>}
         </div>
         <div className="usage-ranges" role="group" aria-label="Activity date range">
-          {tabs.map(([value, label]) => <button key={value} type="button" aria-pressed={range === value} onClick={() => void updateRange(value)}>{label}</button>)}
-          <button type="button" aria-pressed={range === "custom"} onClick={() => void updateRange("custom")}>Custom</button>
+          {tabs.map(([value, label]) => <button key={value} type="button" aria-pressed={selectedRange === value} onClick={() => setSelectedRange(value)}>{label}</button>)}
+          <button type="button" aria-pressed={selectedRange === "custom"} onClick={() => setSelectedRange("custom")}>Custom</button>
         </div>
       </header>
-      {range === "custom" && <label className="usage-slider">Range · {customDays} days<input type="range" min="1" max="366" value={customDays} onChange={event => setCustomDays(Number(event.target.value))} onPointerUp={() => void updateRange("custom", customDays)} onKeyUp={() => void updateRange("custom", customDays)} /></label>}
+      {selectedRange === "custom" && <label className="usage-slider">Range · {customDays} days<input type="range" min="1" max="366" value={customDays} onChange={event => setCustomDays(Number(event.target.value))} /></label>}
       <div className="usage-summary">
-        <div className="usage-chart-copy"><span>{range === "today" ? "Human activity today" : "Human time credited"}</span><strong>{duration(usage.credited_seconds)}</strong><p>{duration(usage.human_seconds)} human activity · {duration(usage.agent_seconds)} agent runtime estimate (not credited)</p></div>
-        <div className="usage-chart" style={{ "--primary-harness": primaryHarnessColor } as React.CSSProperties} aria-label="Human activity over time; solid bars show human time and striped bars show uncredited estimated agent runtime">
-          {chartData.length ? <>
-            <div className="usage-chart-heading"><span>{range === "today" ? "Activity by hour" : "Activity history"}</span>{peakActivity && <span>{range === "today" ? `Peak · ${peakActivity.label}` : `Peak · ${peakActivity.label}`}</span>}</div>
-            <ChartContainer config={usageTrendConfig} className="h-full w-full min-h-0" initialDimension={{ width: 640, height: 180 }}><ComposedChart data={chartData} margin={{ top: 10, right: 12, bottom: 0, left: 4 }}>
-            <defs>{chartData.map(point => <pattern key={point.id} id={`agent-stripe-${point.id}`} width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="8" height="8" fill="#171717" /><path d="M0 0V8" stroke={point.harnessColor} strokeOpacity="0.72" strokeWidth="3" /></pattern>)}</defs>
+        <div className="usage-chart-copy"><span>{range === "today" ? "Human time credited today" : "Human time credited"}</span><strong>{duration(usage.credited_seconds)}</strong><p>{duration(usage.human_seconds)} human activity · {duration(usage.agent_seconds)} agent runtime estimate (not credited)</p></div>
+        <div className="usage-chart" data-updating={loading} aria-label={range === "today" ? "Active heartbeat minutes by hour" : "Credited human time, imported time pending review, and estimated agent runtime over time"}>
+          {loading && <div className="usage-chart-progress">
+            <LoadingIndicator ariaLabel="Updating activity chart" />
+          </div>}
+          {hasChartActivity ? <>
+            <div className="usage-chart-heading"><span>{range === "today" ? "Active minutes by hour" : range === "all" ? "You vs. agent · last 30 days" : "You vs. agent"}</span>{range === "today" && peakActivity && <span>Peak · {peakActivity.label}</span>}</div>
+            <ChartContainer config={usageTrendConfig} className="h-full w-full min-h-0" initialDimension={{ width: 640, height: 180 }}><BarChart key={`${range}-${rangeBounds.from}-${rangeBounds.to}`} accessibilityLayer data={chartData} barGap={4} margin={{ top: 10, right: 12, bottom: 0, left: 4 }}>
+              <defs>
+                <pattern id={`${chartId}-pending-review`} width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                  <rect width="8" height="8" fill="#473119" />
+                  <path d="M0 0V8" stroke="var(--usage-review-amber)" strokeWidth="3" />
+                </pattern>
+              </defs>
               <CartesianGrid vertical={false} stroke="#303030" />
-              <XAxis dataKey="label" tickLine={false} axisLine={false} interval="preserveStartEnd" minTickGap={18} height={28} tick={{ fontSize: 10 }} />
+              <XAxis dataKey="label" tickMargin={8} tickLine={false} axisLine={false} interval="preserveStartEnd" minTickGap={18} height={28} tick={{ fontSize: 10 }} />
               <YAxis yAxisId="time" tickLine={false} axisLine={false} width={44} tickFormatter={v => `${v}m`} />
-              <Tooltip content={({ active, payload }) => {
-        const point = payload?.[0]?.payload
+              <Tooltip cursor={false} content={({ active, payload }) => {
+                const point = payload?.[0]?.payload
                 if (!active || !point) return null
-                return <div className="usage-session-tooltip"><b>{point.label}</b><span>{point.today ? "Human activity" : `${point.harness} · ${Math.round(point.credited)}m human time credited`}</span>{point.pendingReview > 0 && <span className="pending-review-label">{Math.round(point.pendingReview)}m imported time awaiting authenticity review</span>}{point.agent > 0 && <span>Agent runtime · {Math.round(point.agent)}m estimated, not credited</span>}</div>
+                return <div className="usage-session-tooltip"><b>{point.label}</b><span>{point.today ? `${point.human} active heartbeat ${point.human === 1 ? "minute" : "minutes"}` : `All harnesses · ${Math.round(point.credited)}m human time credited`}</span>{point.pendingReview > 0 && <span className="pending-review-label">{Math.round(point.pendingReview)}m imported time awaiting authenticity review</span>}{point.agent > 0 && <span>Agent runtime · {Math.round(point.agent)}m estimated, not credited</span>}</div>
               }} />
-              <Bar yAxisId="time" dataKey="human" name={range === "today" ? "Human activity" : "Human time · credited"} stackId="time" maxBarSize={range === "today" ? 16 : 28} radius={[4, 4, 0, 0]} fillOpacity={0.82}>{chartData.map(point => <Cell key={point.id} fill={point.harnessColor} fillOpacity={0.82} />)}</Bar>
-              {range !== "today" && <Bar yAxisId="time" dataKey="pendingReview" name="Imported human time · pending review" stackId="time" maxBarSize={28} radius={[4, 4, 0, 0]} fill="#f59e0b" fillOpacity={0.92} />}
-              {range !== "today" && <Bar yAxisId="time" dataKey="agent" name="Agent runtime · estimate" stackId="time" maxBarSize={28} radius={[4, 4, 0, 0]}>{chartData.map(point => <Cell key={point.id} fill={`url(#agent-stripe-${point.id})`} />)}</Bar>}
-            </ComposedChart></ChartContainer>
-            <div className="usage-chart-legend"><span><i className="usage-legend-human" />{range === "today" ? "Human activity" : "Human time · credited"}</span>{range !== "today" && <><span><i className="usage-legend-pending" />Imported time · awaiting review</span><span><i className="usage-legend-agent" />Agent runtime · estimate</span></>}</div>
-          </> : <p className="usage-empty">No recorded activity in this range.</p>}
+              <Bar yAxisId="time" dataKey="human" name={range === "today" ? "Active heartbeat minutes" : "Human time · credited"} stackId="human" maxBarSize={28} radius={[4, 4, 0, 0]} fill="var(--usage-human-blue)" isAnimationActive={false} />
+              {range !== "today" && <Bar yAxisId="time" dataKey="pendingReview" name="Imported human time · pending review" stackId="human" maxBarSize={28} radius={[4, 4, 0, 0]} fill={`url(#${chartId}-pending-review)`} isAnimationActive={false} />}
+              {range !== "today" && <Bar yAxisId="time" dataKey="agent" name="Agent runtime · estimate" maxBarSize={28} radius={[4, 4, 0, 0]} fill="var(--usage-agent-blue)" isAnimationActive={false} />}
+            </BarChart></ChartContainer>
+            <div className="usage-chart-legend"><span><i className="usage-legend-human" />{range === "today" ? "Active heartbeat minutes" : "Human time · credited"}</span>{range !== "today" && <><span><i className="usage-legend-pending" />Imported time · awaiting review</span><span><i className="usage-legend-agent" />Agent runtime · estimate</span></>}</div>
+          </> : <p className="usage-empty">{range === "today" ? "No hourly activity recorded today." : "No chart data for these dates."}</p>}
         </div>
       </div>
-      <div className="usage-totals"><div><span>Credited time</span><b>{duration(usage.credited_seconds)}</b></div><div><span>Prompts</span><b>{usage.prompt_count.toLocaleString()}</b></div><div><span>Hacker Score</span><b>{usage.hacker_score_permille == null ? "—" : `${(usage.hacker_score_permille / 10).toFixed(1)}%`}</b></div><div><span>Projects</span><b>{usage.projects.length}</b></div></div>
+      <div className="usage-totals"><div><span>Credited time</span><b>{duration(usage.credited_seconds)}</b></div><div><span>Session prompt turns</span><b>{usage.prompt_count.toLocaleString()}</b></div><div><span>Hacker Score</span><b>{usage.hacker_score_permille == null ? "—" : `${(usage.hacker_score_permille / 10).toFixed(1)}%`}</b></div><div><span>Projects</span><b>{usage.projects.length}</b></div></div>
       {(usage.pending_review_seconds ?? 0) > 0 && <p className="pending-review-summary"><b>{duration(usage.pending_review_seconds ?? 0)}</b> of imported human time is awaiting admin authenticity review. It is not included in credited time.</p>}
-      <p className="usage-hourly-note">{range === "today" ? "Activity is grouped by hour." : "Activity is grouped by day; longer ranges are grouped by week."} Only human time is credited. Hacker Score is reported separately.</p>
-      <details className="usage-score-explainer"><summary>What Hacker Score measures</summary><p>Hacker Score is the average session score in this range. Each session combines four derived factors:</p><ul><li><b>Presence:</b> human activity observed during the session.</li><li><b>Evidence:</b> recorded human edits or commits supporting the work.</li><li><b>Specification:</b> how much useful direction and information prompts add.</li><li><b>Diligence:</b> observed iteration and follow-through patterns.</li></ul><p>Those factors multiply on a 0–100% scale. Outcome verification is a separate gate for submitted credit. Hacker Score is not a fraud probability and does not add time.</p></details>
+      <p className="usage-hourly-note">{range === "today" ? "The chart shows active minutes from tracking signals. See credited time above." : range === "all" ? "The chart shows the last 30 days. Totals cover all recorded time." : "The chart uses your local dates and groups longer ranges by week."}</p>
+      <details className="usage-score-explainer"><summary>What Hacker Score measures</summary><p>Hacker Score is a session average weighted by prompt turns in this range. Each session combines four derived factors:</p><ul><li><b>Presence:</b> human activity observed during the session.</li><li><b>Evidence:</b> recorded human edits or commits supporting the work.</li><li><b>Specification:</b> how much useful direction and information prompts add.</li><li><b>Diligence:</b> observed iteration and follow-through patterns.</li></ul><p>Those factors multiply on a 0–100% scale. Outcome verification is a separate gate for submitted credit. Hacker Score is not a fraud probability and does not add time.</p></details>
     </section>
 
     <div className="usage-sections">
-      <section className="usage-section" aria-labelledby="harness-title"><header><div><h3 id="harness-title">Your harnesses</h3><p>Credited time by harness</p></div><span>Selected range</span></header>
-        {usage.harnesses.length ? usage.harnesses.map(harness => <div className="usage-harness" key={harness.harness} style={{ "--harness-color": colorFor(harness.harness) } as React.CSSProperties}><TechnologyMark kind="harness" value={harness.harness} className="size-7"/><div className="usage-harness-label"><b>{harness.harness}</b><div className="usage-track"><i style={{ width: `${usage.credited_seconds ? Math.max(2, harness.credited_seconds / usage.credited_seconds * 100) : 0}%` }} /></div></div><div className="usage-harness-value"><b>{duration(harness.credited_seconds)}</b><small>{usage.session_count ? Math.round(harness.session_count / usage.session_count * 100) : 0}% · {harness.session_count} sessions</small></div></div>) : <p className="usage-empty">Harness totals appear after a session syncs.</p>}
+      <section className="usage-section" aria-labelledby="harness-title"><header><div><h3 id="harness-title">Your harnesses</h3><p>Credited time by harness</p></div></header>
+        {usage.harnesses.length ? usage.harnesses.map(harness => { const isManual = harness.harness.toLowerCase() === "your coding agent"; const label = isManual ? "Manual / other agent" : harness.harness; return <div className="usage-harness" key={harness.harness} style={{ "--harness-color": colorFor(harness.harness) } as React.CSSProperties}><TechnologyMark kind="harness" value={isManual ? "Other" : harness.harness} className="size-7"/><div className="usage-harness-label"><b>{label}</b><div className="usage-track" aria-hidden="true"><Progress shape="wavy" value={usage.credited_seconds ? Math.min(100, harness.credited_seconds / usage.credited_seconds * 100) : 0} /></div></div><div className="usage-harness-value"><b>{duration(harness.credited_seconds)}</b><small>{usage.credited_seconds ? Math.min(100, Math.round(harness.credited_seconds / usage.credited_seconds * 100)) : 0}% of credit · {harness.session_count} {harness.session_count === 1 ? "session" : "sessions"}</small></div></div> }) : <p className="usage-empty">No harness activity for these dates.</p>}
       </section>
 
-      <section className="usage-section" aria-labelledby="projects-title"><header><div><h3 id="projects-title">Your projects</h3><p>Main language{usage.main_language ? ` · ${usage.main_language}` : ""}{usage.auxiliary_languages.length ? ` · also ${usage.auxiliary_languages.join(", ")}` : ""}</p></div><span>Recent activity</span></header>
-        {usage.projects.length ? usage.projects.map(project => <a className="usage-project" href={project.id ? `/projects/${project.id}` : "/projects"} key={`${project.id ?? "project"}-${project.name}`}><TechnologyMark kind="language" value={project.main_language ?? "Other"} className="size-8"/><div className="usage-project-name"><b>{project.name}</b><div className="usage-project-languages">{[project.main_language, ...project.auxiliary_languages].filter((language): language is string => Boolean(language)).map(language => <span key={language}><TechnologyMark kind="language" value={language} className="size-4"/>{language}</span>)}{!project.main_language && project.auxiliary_languages.length === 0 && <span>Language not detected</span>}</div></div><div className="usage-project-value"><b>{duration(project.credited_seconds)}</b><small>{project.hacker_score_permille == null ? "No score yet" : `${(project.hacker_score_permille / 10).toFixed(1)}% score`}</small></div></a>) : <p className="usage-empty">Your tracked projects appear here after syncing activity.</p>}
+      <section className="usage-section" aria-labelledby="projects-title"><header><div><h3 id="projects-title">Your projects</h3>{usage.main_language && <p>Main language · {usage.main_language}{usage.auxiliary_languages.length ? ` · also ${usage.auxiliary_languages.join(", ")}` : ""}</p>}</div></header>
+        {usage.projects.length ? usage.projects.map(project => <a className="usage-project" href={project.id ? `/projects/${project.id}` : "/projects"} key={`${project.id ?? "project"}-${project.name}`}><span className="usage-project-mark" aria-hidden="true">⌘</span><div className="usage-project-name"><b>{project.name}</b><div className="usage-project-languages">{[project.main_language, ...project.auxiliary_languages].filter((language): language is string => Boolean(language)).map(language => <span key={language}><TechnologyMark kind="language" value={language} className="size-4"/>{language}</span>)}{!project.main_language && project.auxiliary_languages.length === 0 && <span>Language unavailable</span>}</div></div><div className="usage-project-value"><b>{duration(project.credited_seconds)}</b>{project.session_count != null && <small>{project.session_count} {project.session_count === 1 ? "session" : "sessions"}</small>}<small>{project.hacker_score_permille == null ? "No score yet" : `${(project.hacker_score_permille / 10).toFixed(1)}% score`}</small></div></a>) : <p className="usage-empty">No project activity for these dates.</p>}
       </section>
     </div>
 
-    {latest && previous && <section className="usage-comparison" aria-labelledby="comparison-title"><header><div><h3 id="comparison-title">Compared with your previous session</h3><p>{latest.title} · {latest.harness} compared with {previous.title} · {previous.harness}</p></div></header><div className="usage-comparison-columns"><div><h4>What went better</h4>{better.length ? <ul>{better.map(item => <li key={item}>{item}</li>)}</ul> : <p>No clear improvement signal in the captured data.</p>}</div><div><h4>What changed negatively</h4>{worse.length ? <ul>{worse.map(item => <li key={item}>{item}</li>)}</ul> : <p>No negative change signal in the captured data.</p>}</div></div></section>}
+    {latest && previous && <section className="usage-comparison" aria-labelledby="comparison-title"><header><div><h3 id="comparison-title">Compared with your previous session</h3><p>{latest.title} · {latest.harness} compared with {previous.title} · {previous.harness}</p></div></header><div className="usage-comparison-columns"><div><h4>What improved</h4>{better.length ? <ul>{better.map(item => <li key={item}>{item}</li>)}</ul> : <p>No improvement detected.</p>}</div><div><h4>What got worse</h4>{worse.length ? <ul>{worse.map(item => <li key={item}>{item}</li>)}</ul> : <p>No decline detected.</p>}</div></div></section>}
   </div>
 }

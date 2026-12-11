@@ -14,7 +14,7 @@ export function WorkspaceNavLink({ href, label, children }: {
   const active = pathname === href || pathname.startsWith(`${href}/`) || (href === "/dashboard" && pathname === "/")
 
   return <SidebarMenuButton
-    render={<Link href={href} aria-current={active ? "page" : undefined} />}
+    render={<Link href={href} aria-label={label} aria-current={active ? "page" : undefined} />}
     isActive={active}
     tooltip={label}
     onClick={() => setOpenMobile(false)}

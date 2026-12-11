@@ -52,8 +52,8 @@ export default async function SessionImprovementPage({ params }: { params: Promi
       human_seconds: demo.humanSeconds,
       agent_seconds: demo.agentSeconds,
       credited_seconds: demo.creditedSeconds,
-      pre_init_review_status: "not_applicable",
-      pending_review_seconds: 0,
+      pre_init_review_status: demo.pendingReviewSeconds > 0 ? "pending" : "not_applicable",
+      pending_review_seconds: demo.pendingReviewSeconds,
       resolved: demo.resolved,
       activity_seconds: { writing: Math.round(demo.humanSeconds * 0.35), reading: Math.round(demo.humanSeconds * 0.4), waiting: Math.round(demo.agentSeconds * 0.2) },
       turns: [

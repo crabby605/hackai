@@ -14,7 +14,6 @@ const harnesses = [
   ["Roo Code", "MCP annotation and stats tools", "No session capture or history import"],
   ["Zed", "No native adapter", "Manual JSONL import"],
   ["Windsurf", "Prompt and code-edit hooks", "No automatic history import"],
-  ["Browser chat", "Not supported (out of scope)", "HackAI does not capture browser pages or browser chat."],
   ["Other tools", "Limited local event interfaces", "Aider wrapper; Qwen Code and Kimi Code transcript imports"],
   ["T3 Code", "T3 environment MCP adapter + supported underlying agents", "hackai track adds HackAI MCP to ~/.t3/userdata/settings.json. Lifecycle capture still depends on the selected underlying agent."],
   ["Remote / SSH", "Install HackAI, use `hackai login` or that host's `.hackai.cfg`, then track and sync normally", "The remote host collects and syncs to the same account; no local relay or port forward is needed"],

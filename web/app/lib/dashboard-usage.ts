@@ -51,6 +51,7 @@ export interface DashboardProjectUsage {
   id?: number
   name: string
   credited_seconds: number
+  session_count?: number
   hacker_score_permille: number | null
   main_language: string | null
   auxiliary_languages: string[]

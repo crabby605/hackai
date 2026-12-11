@@ -80,6 +80,8 @@ export default async function DashboardPage() {
       attempts: episode.attempts,
       resolved: episode.resolved,
       credited_seconds: episode.creditedSeconds,
+      pre_init_review_status: episode.pendingReviewSeconds > 0 ? "pending" : "not_applicable",
+      pending_review_seconds: episode.pendingReviewSeconds,
       pesdo_score_permille: episode.score,
       ...(index === 0 ? { activity_seconds: { writing: 360, reading: 480, waiting: 600 } } : {}),
     }))
@@ -155,24 +157,18 @@ export default async function DashboardPage() {
   const projectIds = new Map((projects ?? []).map(project => [project.name, project.id]))
   const fallbackProjects = [...episodeSessions.reduce((totals, session) => {
     if (session.project === "Unassigned project") return totals
-    const current = totals.get(session.project) ?? { id: projectIds.get(session.project), name: session.project, credited_seconds: 0, score_total: 0, score_count: 0 }
+    const current = totals.get(session.project) ?? { id: projectIds.get(session.project), name: session.project, credited_seconds: 0, session_count: 0, score_total: 0, score_count: 0 }
     current.credited_seconds += session.credited_seconds
+    current.session_count += 1
     if (session.hacker_score_permille != null) {
       current.score_total += session.hacker_score_permille
       current.score_count += 1
     }
     totals.set(session.project, current)
     return totals
-  }, new Map<string, { id?: number; name: string; credited_seconds: number; score_total: number; score_count: number }>()).values()]
-    .map(project => ({ id: project.id, name: project.name, credited_seconds: project.credited_seconds, hacker_score_permille: project.score_count ? Math.round(project.score_total / project.score_count) : null, main_language: null, auxiliary_languages: [] }))
-  const usageForView: DashboardUsage = usage ? {
-    ...usage,
-    days: usage.days ?? [],
-    sessions: usage.sessions?.length ? usage.sessions : episodeSessions,
-    harnesses: usage.harnesses?.length ? usage.harnesses : fallbackHarnesses,
-    projects: usage.projects?.length ? usage.projects : fallbackProjects,
-    comparison: usage.comparison ?? { latest: null, previous: null },
-  } : {
+  }, new Map<string, { id?: number; name: string; credited_seconds: number; session_count: number; score_total: number; score_count: number }>()).values()]
+    .map(project => ({ id: project.id, name: project.name, credited_seconds: project.credited_seconds, session_count: project.session_count, hacker_score_permille: project.score_count ? Math.round(project.score_total / project.score_count) : null, main_language: null, auxiliary_languages: [] }))
+  const usageForView: DashboardUsage = usage ?? {
     human_seconds: recordedHumanSeconds,
     agent_seconds: recordedAgentSeconds,
     credited_seconds: allEpisodes.reduce((sum, episode) => sum + Math.min(episode.credited_seconds, episode.human_seconds), 0),
@@ -192,7 +188,7 @@ export default async function DashboardPage() {
 
   return <section className="dashboard">
     <DashboardLiveUpdates enabled={!usingDemo} />
-    <DashboardUsageOverview initial={usageForView} demo={usingDemo} syncLabel={syncLabel} />
+    <DashboardUsageOverview initial={usageForView} initialPartial={usage == null} demo={usingDemo} syncLabel={syncLabel} />
 
     <div className="dashboard-grid">
       <section className="dashboard-section" aria-labelledby="recent-heading">

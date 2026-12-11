@@ -1,3 +1,4 @@
+import { SearchableRows } from "@/components/searchable-rows"
 import { getJson, isDemoModeEnabled } from "@/app/lib/api"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -108,11 +109,11 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
       {visibleProjects.length === 0 ? (
         <p className="empty">{q ? `No projects match “${q}”.` : "Your projects will appear here as activity is recorded."}</p>
       ) : (
-        <div className="space-y-2">{visibleProjects.map((p) => {
+        <SearchableRows key={`${q}:${visibleProjects.map(project => project.id).join(",")}`} rows={visibleProjects.map((p) => {
           const recordedSeconds = p.human_seconds + p.agent_seconds
           const humanPct = recordedSeconds > 0 ? Math.round(p.human_seconds / recordedSeconds * 100) : 0
-          return (
-            <Link href={`/projects/${p.id}`} key={p.id} className="no-underline block">
+          return { id: String(p.id), search: p.name, content: (
+            <Link href={`/projects/${p.id}`} className="no-underline block">
               <Card size="sm" className="transition-colors hover:bg-muted/50">
                 <CardContent className="flex min-w-0 flex-wrap items-center justify-between gap-3">
                   <div>
@@ -127,8 +128,8 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
                 </CardContent>
               </Card>
             </Link>
-          )
-        })}</div>
+          ) }
+        })} />
       )}
     </section>
   )

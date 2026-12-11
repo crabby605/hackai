@@ -1,3 +1,4 @@
+import { SearchableRows } from "@/components/searchable-rows"
 import { ProjectFeedback, type ProjectFeedbackItem } from "@/components/project-feedback"
 import { ReviewTime, ReviewTimes } from "./review-time"
 import { HardwareBan } from "./hardware-ban"
@@ -127,9 +128,10 @@ export default async function AccountReview({ params, searchParams }: { params: 
 
     <h2 style={{ marginTop: "2rem" }}>Recorded episode review</h2>
 
-    {account.episodes.length ? <Accordion className="rounded-lg border" defaultValue={[]} multiple>{account.episodes.map((episode) => {
+    {account.episodes.length ? <Accordion defaultValue={[]} multiple><SearchableRows label="Search episodes" rows={account.episodes.map((episode) => {
       const evidence = jsonList(episode.evidence_ids_json)
-      return <AccordionItem value={episode.id} key={episode.id}>
+      return { id: episode.id, search: [episode.id, episode.project_id, episode.harness, episode.resolved ? "resolved" : "unresolved"].join(" "),
+        content: <AccordionItem value={episode.id}>
         <AccordionTrigger className="px-4 hover:no-underline">
           <span><strong>Episode {episode.id}</strong><br /><span className="item-meta"><ReviewTime value={episode.started_at} /> · {duration(episode.ended_at - episode.started_at)} · {episode.resolved ? "Resolved" : "Unresolved"}</span></span>
           <span className="item-value">{episode.attempts} pass{episode.attempts === 1 ? "" : "es"}</span>
@@ -153,8 +155,8 @@ export default async function AccountReview({ params, searchParams }: { params: 
           <Cell label="Evidence references">{evidence.length ? "Derived evidence is available for the episode." : "No derived evidence records were uploaded."}</Cell>
         </div>
         </AccordionContent>
-      </AccordionItem>
-    })}</Accordion> : <Card><CardContent><p className="text-sm text-muted-foreground">No episodes recorded.</p></CardContent></Card>}
+      </AccordionItem> }
+    })} /></Accordion> : <Card><CardContent><p className="text-sm text-muted-foreground">No episodes recorded.</p></CardContent></Card>}
     </>}
     {active === "evidence" && <>
     <h2 style={{ marginTop: "2rem" }}>Claimed commits / GitHub observation</h2>

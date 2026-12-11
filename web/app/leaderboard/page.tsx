@@ -1,3 +1,5 @@
+import { SearchableRows } from "@/components/searchable-rows"
+import { TableCell } from "@/components/ui/table"
 import { getJson } from "@/app/lib/api"
 import { Card, CardContent } from "@/components/ui/card"
 
@@ -25,7 +27,16 @@ export default async function LeaderboardPage() {
   return (
     <section className="data-page leaderboard-page">
       <div className="page-heading"><div><p className="eyebrow">Leaderboard</p><h1>Builders</h1><p className="heading-copy">Top 100 by recorded human time · {totalUsers} participating {totalUsers === 1 ? "builder" : "builders"}.</p></div></div>
-      {!data ? <Card><CardContent><h2 className="font-semibold">The leaderboard is unavailable.</h2><p className="text-muted-foreground">Please try again shortly.</p></CardContent></Card> : entries.length === 0 ? <Card><CardContent><p className="text-muted-foreground">No public activity yet. Be the first builder to share a profile.</p></CardContent></Card> : <div className="space-y-2">{entries.map((entry) => <Card key={entry.username} size="sm" className={entry.rank <= 3 ? "border-primary/40 bg-primary/5" : undefined}><CardContent><a className="flex items-center gap-4" href={`/profile/${encodeURIComponent(entry.username)}`}><span className={`text-sm font-semibold ${entry.rank <= 3 ? "text-primary" : "text-muted-foreground"}`}>{entry.rank <= 3 ? `#${entry.rank}` : entry.rank}</span><div className="min-w-0 flex-1"><div className="font-semibold">{entry.display_name ?? entry.username} {flag(entry.country_code)}</div><div className="text-xs text-muted-foreground">@{entry.username} · {entry.projects} {entry.projects === 1 ? "project" : "projects"}</div></div><div className="text-sm font-semibold">{formatDuration(entry.human_seconds)}</div></a></CardContent></Card>)}</div>}
+      {!data ? <Card><CardContent><h2 className="font-semibold">The leaderboard is unavailable.</h2><p className="text-muted-foreground">Please try again shortly.</p></CardContent></Card> : entries.length === 0 ? <Card><CardContent><p className="text-muted-foreground">No public activity yet. Be the first builder to share a profile.</p></CardContent></Card> : <SearchableRows label="Search builders" headers={["Rank", "Builder", "Projects", "Human time"]} rows={entries.map(entry => ({
+        id: entry.username,
+        search: [entry.display_name, entry.username, entry.country_code].join(" "),
+        content: <>
+          <TableCell className="tabular-nums">{entry.rank}</TableCell>
+          <TableCell><a className="font-medium underline-offset-4 hover:underline" href={`/profile/${encodeURIComponent(entry.username)}`}>{entry.display_name ?? entry.username} {flag(entry.country_code)}</a><br /><small className="text-muted-foreground">@{entry.username}</small></TableCell>
+          <TableCell>{entry.projects}</TableCell>
+          <TableCell className="tabular-nums">{formatDuration(entry.human_seconds)}</TableCell>
+        </>,
+      }))} />}
     </section>
   )
 }

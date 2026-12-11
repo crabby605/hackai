@@ -18,7 +18,7 @@ import {
   SidebarMenuItem,
   SidebarSeparator,
 } from "@/components/ui/sidebar";
-import { Activity, LayoutDashboard, BarChart3, CircleDot, FolderGit2, LogOut, Settings, ShieldCheck } from "lucide-react";
+import { Activity, LayoutDashboard, BarChart3, CircleDot, FolderGit2, CircleHelp, LogOut, Settings, ShieldCheck } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 interface Viewer { display_name: string | null; username: string; email: string | null; country_code: string | null; avatar_url: string | null; is_admin: boolean }
@@ -83,13 +83,11 @@ export default async function RootLayout({ children }: { children: React.ReactNo
                   </SidebarMenu>
                 </SidebarGroupContent>
               </SidebarGroup>
-              {name && <SidebarGroup>
-                <SidebarGroupLabel>Account</SidebarGroupLabel>
-                <SidebarGroupContent><SidebarMenu><SidebarMenuItem><WorkspaceNavLink href="/settings" label="Settings"><Settings /><span>Settings</span></WorkspaceNavLink></SidebarMenuItem></SidebarMenu></SidebarGroupContent>
-              </SidebarGroup>}
             </SidebarContent>
             <SidebarFooter>
               <SidebarMenu>
+                {name && <SidebarMenuItem><WorkspaceNavLink href="/settings" label="Settings"><Settings /><span>Settings</span></WorkspaceNavLink></SidebarMenuItem>}
+                <SidebarMenuItem><WorkspaceNavLink href="/help" label="Get help"><CircleHelp /><span>Get help</span></WorkspaceNavLink></SidebarMenuItem>
                 <SidebarMenuItem>{name ? <form action="/logout" method="post"><SidebarMenuButton type="submit" tooltip="Sign out"><LogOut /><span>Sign out</span></SidebarMenuButton></form> : <SidebarMenuButton render={<a href="/login" />} tooltip={cookie ? "Reset sign-in" : "Sign in"}><LogOut /><span>{cookie ? "Reset sign-in" : "Sign in"}</span></SidebarMenuButton>}</SidebarMenuItem>
                 {viewer && <SidebarMenuItem><SidebarMenuButton render={<a href={`/profile/${encodeURIComponent(viewer.username)}`} />} size="lg" tooltip={name ?? viewer.username}>
                   <Avatar className="profile-avatar" aria-hidden="true"><AvatarFallback>{(name ?? viewer.username).slice(0, 2).toUpperCase()}</AvatarFallback>{viewer.avatar_url && <AvatarImage src={viewer.avatar_url} alt="" referrerPolicy="no-referrer" />}</Avatar>

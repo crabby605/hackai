@@ -10,6 +10,7 @@ const pageTitles: Array<[string, string]> = [
   ["/struggles", "Sessions"],
   ["/leaderboard", "Leaderboard"],
   ["/settings", "Settings"],
+  ["/help", "Get help"],
   ["/admin", "Admin tools"],
   ["/profile", "Profile"],
 ]
@@ -34,7 +35,7 @@ export function WorkspaceShell({ children, sidebar, hasSession }: {
           <SidebarTrigger />
           <span className="workspace-topbar-title">{pageTitle}</span>
         </header>
-        <div className="page workspace-page">{children}</div>
+        <div key={pathname} className="page workspace-page">{children}</div>
       </SidebarInset>
     </SidebarProvider>
   </TooltipProvider>
