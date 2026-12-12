@@ -120,6 +120,7 @@ function Install-AtomicFile([string]$Source, [string]$Destination) {
     Assert-SafeInstallPath $parent -Directory
     Assert-SafeInstallPath $Destination
     $staging = Join-Path $parent ('.hackai-install-' + [guid]::NewGuid().ToString('N') + '.tmp')
+    $backup = "$staging.previous"
     $inputStream = $null
     $outputStream = $null
     try {
@@ -130,7 +131,9 @@ function Install-AtomicFile([string]$Source, [string]$Destination) {
         $outputStream.Dispose()
         $outputStream = $null
         if (Test-Path -LiteralPath $Destination) {
-            [System.IO.File]::Replace($staging, $Destination, $null)
+            # File.Replace requires a non-empty backup path on Windows. Keep
+            # the backup beside the staged file, then remove it after swap.
+            [System.IO.File]::Replace($staging, $Destination, $backup)
         } else {
             [System.IO.File]::Move($staging, $Destination)
         }
@@ -138,6 +141,7 @@ function Install-AtomicFile([string]$Source, [string]$Destination) {
         if ($inputStream) { $inputStream.Dispose() }
         if ($outputStream) { $outputStream.Dispose() }
         if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }
     }
 }
 
