@@ -67,6 +67,9 @@ enum Command {
         /// Explicitly enable the default dashboard sync behavior
         #[arg(long, conflicts_with = "local_only")]
         dashboard: bool,
+        /// Explicitly enable constructive collaboration feedback when non-interactive
+        #[arg(long)]
+        feedback: bool,
         /// Include previous harness sessions when first enabling tracking
         #[arg(long)]
         import_history: bool,
@@ -606,8 +609,15 @@ fn run() -> io::Result<std::process::ExitCode> {
             repo,
             local_only,
             dashboard,
+            feedback,
             import_history,
-        } => crate::commands::track::cmd_track(&repo, local_only, dashboard, import_history)?,
+        } => crate::commands::track::cmd_track(
+            &repo,
+            local_only,
+            dashboard,
+            feedback,
+            import_history,
+        )?,
         Command::Untrack {
             repo,
             local_only,

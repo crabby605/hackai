@@ -10,10 +10,10 @@ pub fn cmd_track(
     repo: &Path,
     local_only: bool,
     dashboard: bool,
+    feedback_opt_in: bool,
     import_history: bool,
 ) -> io::Result<()> {
     let r = state::tracking_root(repo)?;
-    let s = state::state_dir(&r);
     let first_setup = !state::is_tracked(&r);
     let interactive = io::stdin().is_terminal() && io::stderr().is_terminal();
     let confirm = |prompt: &str| {
@@ -23,13 +23,17 @@ pub fn cmd_track(
             .interact()
             .map_err(io::Error::other)
     };
-    let include_dashboard = dashboard || !local_only;
+    let include_dashboard = dashboard_upload_enabled(interactive, local_only, dashboard);
     let project_name = r
         .file_name()
         .and_then(|name| name.to_str())
         .filter(|name| !name.is_empty())
         .unwrap_or("project");
-    println!("Tracking {} ({})", project_name, state::tracking_scope(&r));
+    println!(
+        "Selected {} ({})",
+        state::safe_terminal(project_name),
+        state::tracking_scope(&r)
+    );
     let track_prompt = if include_dashboard {
         "Track this folder and sync to the dashboard?"
     } else {
@@ -38,45 +42,65 @@ pub fn cmd_track(
     if interactive && !confirm(track_prompt)? {
         return Ok(());
     }
+    if !interactive && !dashboard && !local_only {
+        println!("Non-interactive tracking is local-only. Pass --dashboard to enable uploads.");
+    }
     let feedback = if interactive {
         confirm("Enable constructive feedback on how you collaborate with the AI?")?
     } else {
-        !s.join("feedback-disabled").exists()
+        noninteractive_feedback_enabled(first_setup, feedback_opt_in, state::feedback_enabled(&r))
     };
     let parse_history = if interactive {
         confirm("Parse previous harness sessions in this folder?")?
     } else {
         import_history
     };
+    if !interactive && feedback_opt_in {
+        println!("Constructive collaboration feedback is enabled.");
+    }
 
     // Finish adapter setup before persisting a new tracking enrollment.
-    harness::install_adapters(&r)?;
+    let adapter_report = harness::install_adapters(&r)?;
     if let Err(error) = state::exclude_local_config(&r) {
         eprintln!("Could not exclude .hackai.cfg from Git: {error}");
     }
-    println!("Installed harness hooks and MCP adapters for this folder.");
-    println!("T3 Code is ready; HackAI tools will appear in new agent sessions.");
+    println!("Installed project-local harness hooks and MCP configuration where supported.");
+    if let Some(error) = adapter_report.t3_mcp_setup_error {
+        eprintln!("T3 Code MCP setup deferred: {error}");
+        println!(
+            "T3 Code is not configured yet; new T3 Code sessions will not see HackAI tools until setup succeeds."
+        );
+    } else {
+        println!("T3 Code MCP is configured in your user settings.");
+        println!("T3 Code is ready; HackAI tools will appear in new agent sessions.");
+    }
     println!("Codex may ask you to trust this project before running its hooks.");
-    fs::create_dir_all(&s)?;
-    let feedback_marker = s.join("feedback-disabled");
+    let s = state::ensure_state_directory(&r)?;
     if !feedback {
-        fs::write(&feedback_marker, b"")?;
-    } else if feedback_marker.exists() {
-        fs::remove_file(&feedback_marker)?;
+        state::write_state_file(&r, "feedback-disabled", b"")?;
+    } else {
+        let feedback_marker = s.join("feedback-disabled");
+        if feedback_marker.exists() {
+            fs::remove_file(feedback_marker)?;
+        }
     }
     let history_cutoff = s.join("history-cutoff-ms");
     if parse_history && history_cutoff.exists() {
         fs::remove_file(&history_cutoff)?;
     }
     if first_setup && !parse_history {
-        fs::write(history_cutoff, state::clock_millis()?.to_string())?;
+        state::write_state_file(
+            &r,
+            "history-cutoff-ms",
+            state::clock_millis()?.to_string().as_bytes(),
+        )?;
     }
-    fs::write(s.join("tracked"), b"v1\n")?;
+    state::write_state_file(&r, "tracked", b"v1\n")?;
     state::write_server_upload_consent(&r, include_dashboard)?;
     state::audit(&r, "track")?;
 
     if include_dashboard && !r.join("annotations/SKILL.md").is_file() {
-        let installed = api::read_local_config(&r)
+        let installed = api::read_account_config(&r)
             .and_then(|config| api::resolve_server_url(&config))
             .and_then(|server| api::fetch_annotation_policy(&server))
             .and_then(|policy| harness::install_skill(&r, harness::InstallScope::Project, &policy));
@@ -103,7 +127,12 @@ pub fn cmd_track(
         } else {
             println!("Dashboard tracking is ready.");
         }
-        if !api::has_configured_api_key(&r)? {
+        let credentials = api::resolve_credentials(&r);
+        if let Err(error) = credentials {
+            if error.kind() != io::ErrorKind::NotFound {
+                eprintln!("Tracking is enabled. Check your dashboard configuration: {error}");
+                return Ok(());
+            }
             if interactive {
                 println!("Connect your account to finish dashboard setup.");
                 if let Err(error) = crate::commands::auth::cmd_login_for(&r, None, None, false) {
@@ -124,11 +153,29 @@ pub fn cmd_track(
         if let Err(error) = crate::commands::sync::remove_background_worker(&r) {
             eprintln!("Upload consent is off. Could not remove the background worker: {error}");
         }
-        println!(
-            "Tracking was not enabled for server upload. Run `hackai track` to enable dashboard sync."
-        );
+        if interactive {
+            println!("Tracking was not enabled for server upload.");
+        } else {
+            println!("Tracking is local-only. Run `hackai track --dashboard` to enable uploads.");
+        }
     }
     Ok(())
+}
+
+fn dashboard_upload_enabled(interactive: bool, local_only: bool, explicit_opt_in: bool) -> bool {
+    explicit_opt_in || (!local_only && interactive)
+}
+
+fn noninteractive_feedback_enabled(
+    first_setup: bool,
+    explicit_opt_in: bool,
+    previously_enabled: bool,
+) -> bool {
+    if first_setup || explicit_opt_in {
+        explicit_opt_in
+    } else {
+        previously_enabled
+    }
 }
 
 pub fn cmd_untrack(repo: &Path, local_only: bool, dashboard: bool) -> io::Result<()> {
@@ -211,15 +258,20 @@ pub fn cmd_status(repo: &Path) -> io::Result<()> {
         }
     );
     if upload_enabled {
+        if let Err(error) = api::resolve_credentials(&r) {
+            eprintln!("Dashboard configuration: {error}");
+        }
         println!("Queued uploads: {}", state::read_queue(&r)?.len());
     }
-    let claude = state::discover_claude_transcripts(&r).unwrap_or_default();
-    let codex = state::discover_codex_rollouts().unwrap_or_default();
+    let claude = state::discover_claude_transcripts(&r)?;
+    let codex = state::discover_codex_rollouts()?;
+    let gemini = state::discover_gemini_sessions()?;
     let opencode = state::discover_opencode_database();
     println!(
-        "Available collectors: Claude Code {} transcript(s), Codex {} rollout(s), OpenCode {}",
+        "Available collectors: Claude Code {} transcript(s), Codex {} rollout(s), Gemini CLI {} session(s) on this device, OpenCode {}",
         claude.len(),
         codex.len(),
+        gemini.len(),
         if opencode.is_some() {
             "database found"
         } else {
@@ -242,4 +294,27 @@ pub fn cmd_audit(repo: &Path) -> io::Result<()> {
         )
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{dashboard_upload_enabled, noninteractive_feedback_enabled};
+
+    #[test]
+    fn noninteractive_tracking_needs_explicit_upload_consent() {
+        assert!(!dashboard_upload_enabled(false, false, false));
+        assert!(!dashboard_upload_enabled(false, true, false));
+        assert!(dashboard_upload_enabled(false, false, true));
+        assert!(dashboard_upload_enabled(true, false, false));
+        assert!(!dashboard_upload_enabled(true, true, false));
+    }
+
+    #[test]
+    fn noninteractive_feedback_is_opt_in_for_new_tracking() {
+        assert!(!noninteractive_feedback_enabled(true, false, false));
+        assert!(noninteractive_feedback_enabled(true, true, false));
+        assert!(!noninteractive_feedback_enabled(false, false, false));
+        assert!(noninteractive_feedback_enabled(false, true, false));
+        assert!(noninteractive_feedback_enabled(false, false, true));
+    }
 }

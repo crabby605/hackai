@@ -27,11 +27,17 @@ const HARNESSES: [&str; 10] = [
     "cline",
     "amp",
 ];
+const MAX_HOOK_INPUT_BYTES: u64 = 4_194_304;
 
 #[derive(Debug, Clone, Copy)]
 pub enum InstallScope {
     Project,
     Global,
+}
+
+#[derive(Debug, Default)]
+pub struct AdapterInstallReport {
+    pub t3_mcp_setup_error: Option<String>,
 }
 
 pub fn install(repo: &Path, scope: InstallScope, policy: &str) -> io::Result<()> {
@@ -42,8 +48,11 @@ pub fn install(repo: &Path, scope: InstallScope, policy: &str) -> io::Result<()>
         InstallScope::Global => dirs::home_dir()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "home directory not found"))?,
     };
-    install_adapters_for_scope(&root, matches!(scope, InstallScope::Project))?;
+    let report = install_adapters_for_scope(&root, matches!(scope, InstallScope::Project))?;
     install_skill(&root, scope, policy)?;
+    if let Some(error) = report.t3_mcp_setup_error {
+        eprintln!("T3 Code MCP setup deferred: {error}");
+    }
     println!(
         "Installed local integrations for Codex, Claude Code, Gemini CLI, OpenCode, Antigravity, Cursor, Windsurf, GitHub Copilot CLI, Cline, Amp, and T3 Code where supported; available signals vary by harness."
     );
@@ -56,11 +65,14 @@ pub fn install(repo: &Path, scope: InstallScope, policy: &str) -> io::Result<()>
 /// Install passive local adapters without requiring network access. This is
 /// used by `hackai track`, so a folder starts collecting immediately even if
 /// the optional annotation policy cannot be fetched yet.
-pub fn install_adapters(repo: &Path) -> io::Result<()> {
+pub fn install_adapters(repo: &Path) -> io::Result<AdapterInstallReport> {
     install_adapters_for_scope(repo, true)
 }
 
-fn install_adapters_for_scope(repo: &Path, project_scope: bool) -> io::Result<()> {
+fn install_adapters_for_scope(
+    repo: &Path,
+    project_scope: bool,
+) -> io::Result<AdapterInstallReport> {
     install_codex(repo)?;
     install_claude(repo)?;
     install_antigravity(repo)?;
@@ -73,8 +85,9 @@ fn install_adapters_for_scope(repo: &Path, project_scope: bool) -> io::Result<()
         install_cline(repo)?;
     }
     install_mcp_configs(repo)?;
-    install_t3_mcp_config()?;
-    install_tracking_commands(repo)
+    let t3_mcp_setup_error = install_t3_mcp_config().err().map(|error| error.to_string());
+    install_tracking_commands(repo)?;
+    Ok(AdapterInstallReport { t3_mcp_setup_error })
 }
 
 /// T3 Code stores environment MCP servers outside the project. Install HackAI
@@ -83,7 +96,7 @@ fn install_t3_mcp_config() -> io::Result<()> {
     let home = dirs::home_dir()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "home directory not found"))?;
     let settings = home.join(".t3/userdata/settings.json");
-    if let Ok(contents) = fs::read_to_string(&settings) {
+    if let Ok(contents) = read_text_limited(&home, &settings, 1_048_576) {
         let config: Value = serde_json::from_str(&contents).map_err(|error| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -95,6 +108,7 @@ fn install_t3_mcp_config() -> io::Result<()> {
         }
     }
     merge_json(
+        &home,
         settings,
         json!({"mcpServers": {"hackai": {"command": "hackai", "args": ["mcp"]}}}),
     )
@@ -133,17 +147,8 @@ fn install_tracking_commands(root: &Path) -> io::Result<()> {
                 format!("---\ndescription: {description}\n---\n{body}"),
             ),
         ] {
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(path)
-            {
-                Ok(mut file) => file.write_all(contents.as_bytes())?,
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error),
+            if !write_new_file(root, &path, contents.as_bytes())? {
+                ensure_regular_existing_file(&path)?;
             }
         }
     }
@@ -155,10 +160,7 @@ pub(crate) fn install_skill(root: &Path, scope: InstallScope, policy: &str) -> i
         InstallScope::Project => root.join("annotations/SKILL.md"),
         InstallScope::Global => root.join(".config/hackai/SKILL.md"),
     };
-    if let Some(parent) = canonical.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(&canonical, policy)?;
+    write_managed_file(root, &canonical, policy.as_bytes())?;
 
     // Keep the same server-fetched policy where each harness discovers skills.
     // Every copy is byte-identical; sync hashes the canonical project copy.
@@ -179,39 +181,44 @@ pub(crate) fn install_skill(root: &Path, scope: InstallScope, policy: &str) -> i
         ],
     };
     for directory in skill_roots {
-        fs::create_dir_all(&directory)?;
-        fs::write(directory.join("SKILL.md"), policy)?;
+        write_managed_file(root, &directory.join("SKILL.md"), policy.as_bytes())?;
     }
     Ok(())
 }
 
 fn install_mcp_configs(root: &Path) -> io::Result<()> {
     merge_json(
+        root,
         root.join(".mcp.json"),
         json!({"mcpServers": {"hackai": {"command": "hackai", "args": ["mcp"]}}}),
     )?;
     merge_json(
+        root,
         root.join(".agents/mcp.json"),
         json!({"mcpServers": {"hackai": {"command": "hackai", "args": ["mcp"]}}}),
     )?;
     merge_json(
+        root,
         root.join(".gemini/settings.json"),
         json!({"mcpServers": {"hackai": {"command": "hackai", "args": ["mcp"]}}}),
     )?;
     merge_json(
+        root,
         root.join(".roo/mcp.json"),
         json!({"mcpServers": {"hackai": {"command": "hackai", "args": ["mcp"]}}}),
     )?;
     merge_json(
+        root,
         root.join(".amp/settings.json"),
         json!({"amp.mcpServers": {"hackai": {"command": "hackai", "args": ["mcp"]}}}),
     )?;
     merge_json(
+        root,
         root.join("opencode.json"),
         json!({"mcp": {"hackai": {"type": "local", "command": ["hackai", "mcp"], "enabled": true}}}),
     )?;
     let codex = root.join(".codex/config.toml");
-    let contents = match fs::read_to_string(&codex) {
+    let contents = match read_text_limited(root, &codex, 1_048_576) {
         Ok(contents) => contents,
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(error),
@@ -225,7 +232,7 @@ fn install_mcp_configs(root: &Path) -> io::Result<()> {
         let updated =
             format!("{contents}\n[mcp_servers.hackai]\ncommand = \"hackai\"\nargs = [\"mcp\"]\n");
         toml::from_str::<toml::Table>(&updated).map_err(io::Error::other)?;
-        fs::write(codex, updated)?;
+        write_managed_file(root, &codex, updated.as_bytes())?;
     }
     Ok(())
 }
@@ -237,14 +244,20 @@ pub fn handle_hook(repo: &Path, harness: &str, event: &str) -> io::Result<bool> 
             "unsupported harness",
         ));
     }
-    let mut input = String::new();
-    io::stdin().read_to_string(&mut input)?;
+    let mut input = Vec::new();
+    io::stdin()
+        .take(MAX_HOOK_INPUT_BYTES + 1)
+        .read_to_end(&mut input)?;
+    if input.len() as u64 > MAX_HOOK_INPUT_BYTES {
+        write_hook_response(harness, event, false, None)?;
+        return Ok(false);
+    }
     let root = state::root(repo)?;
     if !state::is_tracked(&root) || state::tracking_paused(&root)? {
         write_hook_response(harness, event, false, None)?;
         return Ok(false);
     }
-    let Ok(payload) = serde_json::from_str::<Value>(&input) else {
+    let Ok(payload) = serde_json::from_slice::<Value>(&input) else {
         write_hook_response(harness, event, false, None)?;
         return Ok(false);
     };
@@ -432,6 +445,7 @@ pub fn run_aider(repo: &Path, args: &[String]) -> io::Result<()> {
 
 fn install_codex(root: &Path) -> io::Result<()> {
     merge_json(
+        root,
         root.join(".codex/hooks.json"),
         json!({"hooks": {
             "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "hackai harness hook --repo . --harness codex --event user-prompt"}]}],
@@ -443,6 +457,7 @@ fn install_codex(root: &Path) -> io::Result<()> {
 
 fn install_claude(root: &Path) -> io::Result<()> {
     merge_json(
+        root,
         root.join(".claude/settings.local.json"),
         json!({"hooks": {
             "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "hackai harness hook --repo . --harness claude-code --event user-prompt"}]}],
@@ -455,6 +470,7 @@ fn install_claude(root: &Path) -> io::Result<()> {
 
 fn install_antigravity(root: &Path) -> io::Result<()> {
     merge_json(
+        root,
         root.join(".agents/hooks.json"),
         json!({"hackai": {
             "PreInvocation": [{"type": "command", "command": "hackai harness hook --repo . --harness antigravity --event pre-invocation", "timeout": 5}],
@@ -466,6 +482,7 @@ fn install_antigravity(root: &Path) -> io::Result<()> {
 
 fn install_cursor(root: &Path) -> io::Result<()> {
     merge_json(
+        root,
         root.join(".cursor/hooks.json"),
         json!({"version": 1, "hooks": {
             "beforeSubmitPrompt": [{"command": "hackai harness hook --repo . --harness cursor --event user-prompt"}],
@@ -479,6 +496,7 @@ fn install_cursor(root: &Path) -> io::Result<()> {
 
 fn install_windsurf(root: &Path) -> io::Result<()> {
     merge_json(
+        root,
         root.join(".windsurf/hooks.json"),
         json!({"hooks": {
             "pre_user_prompt": [{"command": "hackai harness hook --repo . --harness windsurf --event user-prompt"}],
@@ -499,6 +517,7 @@ fn install_copilot(root: &Path) -> io::Result<()> {
         })
     };
     merge_json(
+        root,
         root.join(".github/hooks/hackai.json"),
         json!({"version": 1, "hooks": {
             "sessionStart": [hook("session-start")],
@@ -515,7 +534,6 @@ fn install_cline(root: &Path) -> io::Result<()> {
         return Ok(());
     }
     let hooks = root.join(".clinerules/hooks");
-    fs::create_dir_all(&hooks)?;
     for (name, event) in [
         ("TaskStart", "session-start"),
         ("TaskResume", "session-resume"),
@@ -525,15 +543,12 @@ fn install_cline(root: &Path) -> io::Result<()> {
         ("PostToolUse", "post-tool"),
     ] {
         let path = hooks.join(name);
-        if path.exists() {
+        let contents = format!(
+            "#!/bin/sh\nexec hackai harness hook --repo . --harness cline --event {event}\n"
+        );
+        if !write_new_file(root, &path, contents.as_bytes())? {
             continue;
         }
-        fs::write(
-            &path,
-            format!(
-                "#!/bin/sh\nexec hackai harness hook --repo . --harness cline --event {event}\n"
-            ),
-        )?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -545,14 +560,10 @@ fn install_cline(root: &Path) -> io::Result<()> {
 
 fn install_opencode_plugin(root: &Path) -> io::Result<()> {
     let path = root.join(".opencode/plugins/hackai.ts");
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
     // OpenCode discovers files in .opencode/plugins automatically. The plugin
-    // forwards only in-memory hook payloads to this local CLI process.
-    fs::write(
-        path,
-        r#"import { Plugin } from "@opencode/plugin"
+    // forwards only in-memory hook payloads to this local CLI process. Never
+    // overwrite a user-authored plugin at the same path.
+    const PLUGIN: &str = r#"import { Plugin } from "@opencode/plugin"
 
 const send = async (repo: string, event: string, payload: unknown) => {
   const proc = Bun.spawn(["hackai", "harness", "hook", "--repo", repo, "--harness", "opencode", "--event", event], {
@@ -574,21 +585,16 @@ export default Plugin.define({
     await ctx.session.hook("retry", (event) => send(repo, "retry", event))
   },
 })
-"#,
-    )
+"#;
+    if !write_new_file(root, &path, PLUGIN.as_bytes())? {
+        ensure_regular_existing_file(&path)?;
+    }
+    Ok(())
 }
 
 fn install_amp_plugin(root: &Path) -> io::Result<()> {
     let path = root.join(".amp/plugins/hackai.ts");
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    if path.exists() {
-        return Ok(());
-    }
-    fs::write(
-        path,
-        r#"import { spawn } from 'node:child_process'
+    const PLUGIN: &str = r#"import { spawn } from 'node:child_process'
 import type { PluginAPI } from '@ampcode/plugin'
 
 export const description = 'Collects privacy-preserving local HackAI activity from Amp.'
@@ -620,13 +626,174 @@ export default function (amp: PluginAPI) {
     send('turn-end', { session_id: event.thread.id, status: event.status })
   })
 }
-"#,
-    )
+"#;
+    if !write_new_file(root, &path, PLUGIN.as_bytes())? {
+        ensure_regular_existing_file(&path)?;
+    }
+    Ok(())
 }
 
-fn merge_json(path: impl AsRef<Path>, additions: Value) -> io::Result<()> {
+fn ensure_safe_parent(root: &Path, path: &Path) -> io::Result<()> {
+    let root_metadata = fs::symlink_metadata(root)?;
+    if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "integration root must be a real directory",
+        ));
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "file has no parent"))?;
+    let relative_parent = parent.strip_prefix(root).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "integration target must stay inside its configured root",
+        )
+    })?;
+    let mut directory = root.to_path_buf();
+    for component in relative_parent.components() {
+        if !matches!(component, std::path::Component::Normal(_)) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "integration target contains an invalid path component",
+            ));
+        }
+        directory.push(component);
+        match fs::symlink_metadata(&directory) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "refusing to use linked or non-directory parent {}",
+                        directory.display()
+                    ),
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                match fs::create_dir(&directory) {
+                    Ok(()) => {}
+                    Err(create_error) if create_error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(create_error) => return Err(create_error),
+                }
+                let metadata = fs::symlink_metadata(&directory)?;
+                if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        format!(
+                            "refusing to use linked or non-directory parent {}",
+                            directory.display()
+                        ),
+                    ));
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+fn ensure_regular_existing_file(path: &Path) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "refusing to use linked or non-file target {}",
+                path.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn write_new_file(root: &Path, path: &Path, bytes: &[u8]) -> io::Result<bool> {
+    ensure_safe_parent(root, path)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    match options.open(path) {
+        Ok(mut file) => {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            Ok(true)
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn write_managed_file(root: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    ensure_safe_parent(root, path)?;
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "refusing to replace linked or non-file target {}",
+                    path.display()
+                ),
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "file has no parent"))?;
+    let temporary = parent.join(format!(".hackai-{}.tmp", Uuid::new_v4()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temporary)?;
+    if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    drop(file);
+    if let Err(error) = state::replace_file(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn read_text_limited(root: &Path, path: &Path, limit: u64) -> io::Result<String> {
+    ensure_safe_parent(root, path)?;
+    ensure_regular_existing_file(path)?;
+    let file = fs::File::open(path)?;
+    if !state::path_matches_open_file(path, &file)? {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("file changed while opening {}", path.display()),
+        ));
+    }
+    ensure_regular_existing_file(path)?;
+    let mut contents = String::new();
+    file.take(limit.saturating_add(1))
+        .read_to_string(&mut contents)?;
+    if contents.len() as u64 > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("file exceeds the {limit}-byte limit: {}", path.display()),
+        ));
+    }
+    Ok(contents)
+}
+
+fn merge_json(root: &Path, path: impl AsRef<Path>, additions: Value) -> io::Result<()> {
     let path = path.as_ref();
-    let mut base = match fs::read_to_string(path) {
+    ensure_safe_parent(root, path)?;
+    let mut base = match read_text_limited(root, path, 1_048_576) {
         Ok(contents) => serde_json::from_str(&contents).map_err(|error| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -696,12 +863,10 @@ fn merge_json(path: impl AsRef<Path>, additions: Value) -> io::Result<()> {
         }
     }
     merge_value(&mut base, additions);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(
+    write_managed_file(
+        root,
         path,
-        serde_json::to_vec_pretty(&base).map_err(io::Error::other)?,
+        &serde_json::to_vec_pretty(&base).map_err(io::Error::other)?,
     )
 }
 
@@ -769,13 +934,9 @@ fn now_ms() -> io::Result<u128> {
         .as_millis())
 }
 
-fn correlation_path(repo: &Path) -> std::path::PathBuf {
-    state::state_dir(repo).join("prompt-correlation.json")
-}
-
 fn read_latest_prompt_id(repo: &Path, harness: &str, session_id: &str) -> Option<String> {
-    let path = correlation_path(repo);
-    let content = fs::read_to_string(path).ok()?;
+    let bytes = state::read_state_bytes(repo, "prompt-correlation.json", 1_048_576).ok()??;
+    let content = String::from_utf8(bytes).ok()?;
     let map: serde_json::Value = serde_json::from_str(&content).ok()?;
     map.get(harness)
         .and_then(|h| h.get(session_id))
@@ -789,17 +950,17 @@ fn write_latest_prompt_id(
     session_id: &str,
     prompt_id: &str,
 ) -> io::Result<()> {
-    let path = correlation_path(repo);
-    let mut map: serde_json::Value = fs::read_to_string(&path)
-        .ok()
-        .and_then(|c| serde_json::from_str(&c).ok())
-        .unwrap_or_else(|| json!({}));
+    let mut map: serde_json::Value =
+        match state::read_state_bytes(repo, "prompt-correlation.json", 1_048_576)? {
+            Some(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?,
+            None => json!({}),
+        };
     map[harness][session_id] = json!(prompt_id);
-    let directory = state::state_dir(repo);
-    fs::create_dir_all(&directory)?;
-    fs::write(
-        path,
-        serde_json::to_vec_pretty(&map).map_err(io::Error::other)?,
+    state::write_state_file(
+        repo,
+        "prompt-correlation.json",
+        &serde_json::to_vec_pretty(&map).map_err(io::Error::other)?,
     )
 }
 
@@ -931,15 +1092,9 @@ fn has_error_value(value: &Value) -> bool {
 }
 
 fn append_line(repo: &Path, file_name: &str, value: &Value) -> io::Result<()> {
-    let directory = state::state_dir(repo);
-    fs::create_dir_all(&directory)?;
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(directory.join(file_name))?;
     let mut line = serde_json::to_vec(value).map_err(io::Error::other)?;
     line.push(b'\n');
-    file.write_all(&line)
+    state::append_state_file(repo, file_name, &line)
 }
 
 fn tool_category(name: &str) -> &'static str {
@@ -1017,7 +1172,22 @@ fn aider_message(args: &[String]) -> io::Result<Option<String>> {
             return Ok(args.get(index + 1).cloned());
         }
         if matches!(arg.as_str(), "--message-file" | "-f") {
-            return args.get(index + 1).map(fs::read_to_string).transpose();
+            return args
+                .get(index + 1)
+                .map(|path| {
+                    let file = fs::File::open(path)?;
+                    let mut message = String::new();
+                    file.take(MAX_HOOK_INPUT_BYTES + 1)
+                        .read_to_string(&mut message)?;
+                    if message.len() as u64 > MAX_HOOK_INPUT_BYTES {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "Aider message file exceeds the 4 MiB limit",
+                        ));
+                    }
+                    Ok(message)
+                })
+                .transpose();
         }
     }
     Ok(None)
@@ -1029,6 +1199,7 @@ mod tests {
     #[test]
     fn installs_tracking_commands_without_overwriting_custom_files() -> io::Result<()> {
         let root = std::env::temp_dir().join(format!("hackai-shortcuts-{}", Uuid::new_v4()));
+        fs::create_dir(&root)?;
         let codex_pause = root.join(".agents/skills/hackai-pause/SKILL.md");
         install_tracking_commands(&root)?;
         assert!(fs::read_to_string(&codex_pause)?.contains("hackai pause --minutes N"));
@@ -1089,6 +1260,48 @@ mod tests {
             assert_ne!(fs::metadata(prompt_hook)?.permissions().mode() & 0o111, 0);
         }
 
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn integration_install_rejects_symlinked_config_and_parent() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("hackai-link-config-{}", Uuid::new_v4()));
+        fs::create_dir(&root)?;
+        let outside = root.join("outside.json");
+        fs::write(&outside, b"preserve")?;
+        std::os::unix::fs::symlink(&outside, root.join(".mcp.json"))?;
+        assert!(install_mcp_configs(&root).is_err());
+        assert_eq!(fs::read(&outside)?, b"preserve");
+
+        fs::remove_file(root.join(".mcp.json"))?;
+        let outside_dir = root.join("outside-dir");
+        fs::create_dir(&outside_dir)?;
+        std::os::unix::fs::symlink(&outside_dir, root.join(".codex"))?;
+        assert!(install_codex(&root).is_err());
+        assert_eq!(fs::read_dir(outside_dir)?.count(), 0);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plugin_install_preserves_custom_files_and_rejects_links() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("hackai-plugin-links-{}", Uuid::new_v4()));
+        fs::create_dir_all(root.join(".opencode/plugins"))?;
+        let plugin = root.join(".opencode/plugins/hackai.ts");
+        fs::write(&plugin, "custom plugin")?;
+        install_opencode_plugin(&root)?;
+        assert_eq!(fs::read_to_string(plugin)?, "custom plugin");
+
+        let outside = root.join("outside.ts");
+        fs::write(&outside, "preserve")?;
+        let amp_directory = root.join(".amp/plugins");
+        fs::create_dir_all(&amp_directory)?;
+        std::os::unix::fs::symlink(&outside, amp_directory.join("hackai.ts"))?;
+        assert!(install_amp_plugin(&root).is_err());
+        assert_eq!(fs::read_to_string(outside)?, "preserve");
         fs::remove_dir_all(root)?;
         Ok(())
     }

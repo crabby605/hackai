@@ -5,7 +5,6 @@ use hackai_parser::{
     parse_codex_jsonl, parse_gemini_jsonl, parse_opencode_sqlite_for_directory,
 };
 use hackai_schema::NormalizedEvent;
-use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -24,21 +23,18 @@ fn now_unix_millis() -> io::Result<i64> {
         .and_then(|duration| i64::try_from(duration.as_millis()).map_err(io::Error::other))
 }
 
-fn git_cursor_path(root: &Path) -> std::path::PathBuf {
-    state::state_dir(root).join("git-observer.cursor-ms")
-}
-
 fn read_git_cursor(root: &Path) -> io::Result<Option<i64>> {
-    match fs::read_to_string(git_cursor_path(root)) {
-        Ok(value) => Ok(value.trim().parse::<i64>().ok()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
+    state::read_state_bytes(root, "git-observer.cursor-ms", 64).map(|value| {
+        value.and_then(|bytes| {
+            std::str::from_utf8(&bytes)
+                .ok()
+                .and_then(|text| text.trim().parse::<i64>().ok())
+        })
+    })
 }
 
 fn write_git_cursor(root: &Path, value: i64) -> io::Result<()> {
-    fs::create_dir_all(state::state_dir(root))?;
-    fs::write(git_cursor_path(root), value.to_string())
+    state::write_state_file(root, "git-observer.cursor-ms", value.to_string().as_bytes())
 }
 
 fn discovered_session_name(source: &Path) -> String {
@@ -74,7 +70,7 @@ pub fn cmd_collect(repo: &Path, backfill_amp: bool) -> io::Result<()> {
                 failures += 1;
                 eprintln!(
                     "Could not ingest Claude transcript {}: {error}",
-                    source.display()
+                    state::safe_terminal(&source.file_name().unwrap_or_default().to_string_lossy())
                 );
             }
         }
@@ -83,17 +79,23 @@ pub fn cmd_collect(repo: &Path, backfill_amp: bool) -> io::Result<()> {
     // Codex stores every rollout in one global tree. Match project metadata before importing.
     let codex_sources: Vec<PathBuf> = state::discover_codex_rollouts()?
         .into_iter()
-        .filter(|src| {
-            fs::read_to_string(src)
-                .ok()
-                .is_some_and(|t| codex_rollout_matches_root(&t, &root))
+        .filter(|src| match state::read_transcript_file(src) {
+            Ok(transcript) => codex_rollout_matches_root(&transcript, &root),
+            Err(error) => {
+                failures += 1;
+                eprintln!(
+                    "Skipped transcript {}: {error}",
+                    state::safe_terminal(&src.file_name().unwrap_or_default().to_string_lossy(),)
+                );
+                false
+            }
         })
         .collect();
     let pauses = state::pause_windows(&root)?;
     let mut token_usage = Vec::new();
     let codex_sources_refs: Vec<&Path> = codex_sources.iter().map(|s| s.as_ref()).collect();
     let (stored, skipped) = state::import_collected_events(&root, &codex_sources_refs, |src| {
-        let transcript = fs::read_to_string(src)?;
+        let transcript = state::read_transcript_file(src)?;
         if let Some(usage) = codex_token_usage(&transcript, &discovered_session_name(src), &pauses)
         {
             token_usage.push(usage);
@@ -133,16 +135,22 @@ pub fn cmd_collect(repo: &Path, backfill_amp: bool) -> io::Result<()> {
     // Gemini history
     let gemini_sources: Vec<PathBuf> = state::discover_gemini_sessions()?
         .into_iter()
-        .filter(|src| {
-            fs::read_to_string(src)
-                .ok()
-                .is_some_and(|t| gemini_session_matches_root(&t, &root))
+        .filter(|src| match state::read_transcript_file(src) {
+            Ok(transcript) => gemini_session_matches_root(&transcript, &root),
+            Err(error) => {
+                failures += 1;
+                eprintln!(
+                    "Skipped transcript {}: {error}",
+                    state::safe_terminal(&src.file_name().unwrap_or_default().to_string_lossy(),)
+                );
+                false
+            }
         })
         .collect();
     let mut gemini_usage = Vec::new();
     let gemini_sources_refs: Vec<&Path> = gemini_sources.iter().map(|s| s.as_ref()).collect();
     let (stored, skipped) = state::import_collected_events(&root, &gemini_sources_refs, |src| {
-        let transcript = fs::read_to_string(src)?;
+        let transcript = state::read_transcript_file(src)?;
         let session = discovered_session_name(src);
         gemini_usage.extend(gemini_token_usage(&transcript, &session, &pauses));
         let project = root
@@ -188,7 +196,7 @@ pub fn cmd_collect(repo: &Path, backfill_amp: bool) -> io::Result<()> {
         let aider_sources_refs: Vec<&Path> = aider_sources.iter().map(|s| s.as_ref()).collect();
         let (stored, skipped) =
             state::import_collected_events(&root, &aider_sources_refs, |src| {
-                let transcript = fs::read_to_string(src)?;
+                let transcript = state::read_transcript_file(src)?;
                 let session = discovered_session_name(src);
                 let project = root
                     .file_name()
@@ -619,10 +627,7 @@ struct GitAttribution {
 fn load_git_attribution(root: &Path) -> io::Result<GitAttribution> {
     let mut agent_commit_times = Vec::new();
     let mut transcript_times = Vec::new();
-    let database_path = state::event_store_path(root);
-    if database_path.exists() {
-        let database = Connection::open_with_flags(database_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|error| io::Error::other(format!("open event store: {error}")))?;
+    if let Some(database) = state::open_event_store_readonly(root)? {
         let mut statement = database
             .prepare("SELECT occurred_at_ms, payload_json FROM normalized_events")
             .map_err(|error| io::Error::other(format!("read event store: {error}")))?;

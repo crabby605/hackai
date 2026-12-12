@@ -7,12 +7,19 @@ use std::{io, path::Path};
 // remaining snapshots stay in place for the next manual or background pass.
 const MAX_QUEUE_ITEMS_PER_SYNC: usize = 10;
 
+fn queue_item_belongs_to_root(item_root: &str, active_root: &Path) -> bool {
+    Path::new(item_root)
+        .canonicalize()
+        .is_ok_and(|path| path == active_root)
+}
+
 fn backoff_seconds(attempts: u32) -> u64 {
     let shift = attempts.saturating_sub(1).min(6);
     60_u64.saturating_mul(1_u64 << shift).min(3_600)
 }
 
 pub fn process_queue(root: &Path, api_token: &str, server_url: &str) -> io::Result<()> {
+    let active_root = root.canonicalize()?;
     let destination = state::queue_destination(server_url, api_token);
     let bound = state::bind_unbound_queue(root, &destination)?;
     if bound > 0 {
@@ -24,6 +31,7 @@ pub fn process_queue(root: &Path, api_token: &str, server_url: &str) -> io::Resu
         return Ok(());
     }
     let mut results = std::collections::HashMap::new();
+    let mut skipped_scope = 0;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(io::Error::other)?
@@ -36,8 +44,12 @@ pub fn process_queue(root: &Path, api_token: &str, server_url: &str) -> io::Resu
         if now < item.next_attempt_at {
             continue;
         }
-        let repo_path = Path::new(&item.repo_root);
-        if !state::server_upload_consented(repo_path) {
+        if !queue_item_belongs_to_root(&item.repo_root, &active_root) {
+            skipped_scope += 1;
+            continue;
+        }
+        let item_root = active_root.as_path();
+        if !state::server_upload_consented(item_root) {
             continue;
         }
         if attempted >= MAX_QUEUE_ITEMS_PER_SYNC {
@@ -57,7 +69,7 @@ pub fn process_queue(root: &Path, api_token: &str, server_url: &str) -> io::Resu
                         .and_then(|v| v.as_i64())
                         .unwrap_or(0),
                 );
-                state::audit(repo_path, "sync")?;
+                state::audit(item_root, "sync")?;
                 if body
                     .get("episodes_deferred")
                     .and_then(|value| value.as_u64())
@@ -71,7 +83,10 @@ pub fn process_queue(root: &Path, api_token: &str, server_url: &str) -> io::Resu
                 }
             }
             Err(error) => {
-                eprintln!("Sync failed for {}: {error}", item.project_name);
+                eprintln!(
+                    "Sync failed for {}: {error}",
+                    state::safe_terminal(&item.project_name)
+                );
                 false
             }
         };
@@ -87,6 +102,11 @@ pub fn process_queue(root: &Path, api_token: &str, server_url: &str) -> io::Resu
         results.insert(item.id, result);
     }
     let remaining = state::apply_queue_results(root, &results)?;
+    if skipped_scope > 0 {
+        eprintln!(
+            "Held {skipped_scope} queued snapshot(s) whose saved project path does not match this folder."
+        );
+    }
     let held = remaining
         .iter()
         .filter(|item| item.destination.as_deref() != Some(destination.as_str()))
@@ -110,7 +130,8 @@ pub fn process_queue(root: &Path, api_token: &str, server_url: &str) -> io::Resu
 
 #[cfg(test)]
 mod tests {
-    use super::backoff_seconds;
+    use super::{backoff_seconds, queue_item_belongs_to_root};
+    use std::fs;
 
     #[test]
     fn retries_back_off_and_cap_without_discarding_work() {
@@ -118,5 +139,30 @@ mod tests {
         assert_eq!(backoff_seconds(2), 120);
         assert_eq!(backoff_seconds(7), 3_600);
         assert_eq!(backoff_seconds(100), 3_600);
+    }
+
+    #[test]
+    fn queued_project_path_must_match_the_active_project() -> std::io::Result<()> {
+        let base =
+            std::env::temp_dir().join(format!("hackai-queue-scope-{}", uuid::Uuid::new_v4()));
+        let active = base.join("active");
+        let other = base.join("other");
+        fs::create_dir_all(&active)?;
+        fs::create_dir_all(&other)?;
+        let active = active.canonicalize()?;
+        assert!(queue_item_belongs_to_root(
+            &active.display().to_string(),
+            &active
+        ));
+        assert!(!queue_item_belongs_to_root(
+            &other.display().to_string(),
+            &active
+        ));
+        assert!(!queue_item_belongs_to_root(
+            "/missing/hackai/project",
+            &active
+        ));
+        fs::remove_dir_all(base)?;
+        Ok(())
     }
 }

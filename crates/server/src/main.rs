@@ -4,6 +4,9 @@
 const _: &str = include_str!("../migrations/0052_human_only_credit.sql");
 const _: &str = include_str!("../migrations/0053_credit_cannot_exceed_human_time.sql");
 const _: &str = include_str!("../migrations/0054_pre_initialization_review.sql");
+const _: &str = include_str!("../migrations/0058_ysws_program_reviewers.sql");
+const _: &str = include_str!("../migrations/0059_ultra_admin.sql");
+const _: &str = include_str!("../migrations/0060_slack_status.sql");
 
 mod admin;
 mod annotations;
@@ -19,8 +22,10 @@ mod policy;
 mod rate_limit;
 mod risk;
 mod rollups;
+mod slack_status;
 mod sse;
 mod sync;
+mod ysws;
 
 use axum::{
     BoxError, Router,
@@ -107,6 +112,8 @@ async fn main() -> Result<(), BoxError> {
         .merge(exports::routes())
         .merge(policy::routes())
         .merge(admin::routes())
+        .merge(ysws::routes())
+        .merge(slack_status::routes())
         .merge(coach::routes())
         .merge(risk::routes())
         .merge(rollups::routes())

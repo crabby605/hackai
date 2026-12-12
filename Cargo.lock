@@ -985,6 +985,8 @@ dependencies = [
 name = "hackai"
 version = "0.4.5"
 dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
  "clap",
  "crossterm",
  "dialoguer",
@@ -996,6 +998,7 @@ dependencies = [
  "ratatui",
  "regex",
  "reqwest",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1050,6 +1053,7 @@ dependencies = [
 name = "hackai-server"
 version = "0.4.5"
 dependencies = [
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "dotenvy",
@@ -1057,6 +1061,7 @@ dependencies = [
  "hex",
  "jsonwebtoken",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.10.9",

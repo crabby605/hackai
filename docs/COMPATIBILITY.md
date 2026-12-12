@@ -18,7 +18,6 @@ HackAI works across multiple agent tools, but integration depth varies. “Nativ
 | Roo Code | MCP tools for annotations and stats | MCP calls only; no session capture or history importer. |
 | Zed | Transcript import only | `hackai ingest z-code <file>` for supported JSONL records; no native Zed hook or automatic history collector. |
 | Windsurf | Native hooks | Prompt and code-edit events. |
-| Browser-based chat | Not supported (out of scope) | HackAI does not capture browser pages or browser chat. |
 | Other tools | Limited transcript adapters and local event interfaces | Aider wrapper/history import, Qwen Code and Kimi Code transcript import; formats must match the parser. |
 | T3 Code | T3 environment MCP adapter + supported underlying agents | `hackai track` merges the HackAI MCP server into `~/.t3/userdata/settings.json`. T3 Code receives HackAI's MCP tools; prompt and tool lifecycle capture still depends on the underlying agent adapter. |
 | Remote / SSH agents | Supported on the remote computer | Install HackAI on that computer, authenticate there with `hackai login` or its own `.hackai.cfg` API key, then use `hackai track` and `hackai sync` as usual. Its hooks collect remote activity and sync it to the same account. No local relay or port forward is needed. |

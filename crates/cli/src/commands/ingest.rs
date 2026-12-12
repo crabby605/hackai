@@ -7,7 +7,7 @@ use hackai_parser::{
 };
 use hackai_schema::UnixMillis;
 use hackai_scorer::TimeAccountingConfig;
-use std::{fs, io, path::Path};
+use std::{io, path::Path};
 
 pub fn cmd_ingest(
     repo: &Path,
@@ -28,7 +28,7 @@ pub fn cmd_ingest(
         .to_owned();
     let events = match harness {
         TranscriptHarness::Claude => {
-            let transcript = fs::read_to_string(source)?;
+            let transcript = state::read_transcript_file(source)?;
             if state::feedback_enabled(&root) {
                 state::save_claude_session_title(&root, &session, &transcript)?;
             }
@@ -42,7 +42,7 @@ pub fn cmd_ingest(
             events
         }
         TranscriptHarness::Codex => {
-            let transcript = fs::read_to_string(source)?;
+            let transcript = state::read_transcript_file(source)?;
             let events = parse_codex_jsonl(&transcript, project, None::<String>, session.clone());
             if events.is_ok()
                 && let Some(usage) =
@@ -53,7 +53,7 @@ pub fn cmd_ingest(
             events
         }
         TranscriptHarness::Gemini => {
-            let transcript = fs::read_to_string(source)?;
+            let transcript = state::read_transcript_file(source)?;
             let events = parse_gemini_jsonl(&transcript, project, None::<String>, session.clone());
             if events.is_ok() {
                 let usage =
@@ -79,7 +79,7 @@ pub fn cmd_ingest(
             events
         }
         TranscriptHarness::Opencode => parse_opencode_jsonl(
-            &fs::read_to_string(source)?,
+            &state::read_transcript_file(source)?,
             project,
             None::<String>,
             session,
@@ -92,7 +92,7 @@ pub fn cmd_ingest(
                 )
             })?;
             Ok(parse_aider_markdown(
-                &fs::read_to_string(source)?,
+                &state::read_transcript_file(source)?,
                 UnixMillis(started_at),
                 project,
                 None::<String>,
@@ -100,31 +100,31 @@ pub fn cmd_ingest(
             ))
         }
         TranscriptHarness::QwenCode => parse_qwen_code_jsonl(
-            &fs::read_to_string(source)?,
+            &state::read_transcript_file(source)?,
             project,
             None::<String>,
             session,
         ),
         TranscriptHarness::KimiCode => parse_kimi_code_jsonl(
-            &fs::read_to_string(source)?,
+            &state::read_transcript_file(source)?,
             project,
             None::<String>,
             session,
         ),
         TranscriptHarness::ZCode => parse_z_code_jsonl(
-            &fs::read_to_string(source)?,
+            &state::read_transcript_file(source)?,
             project,
             None::<String>,
             session,
         ),
         TranscriptHarness::Copilot => parse_copilot_jsonl(
-            &fs::read_to_string(source)?,
+            &state::read_transcript_file(source)?,
             project,
             None::<String>,
             session,
         ),
         TranscriptHarness::Amp => {
-            let transcript = fs::read_to_string(source)?;
+            let transcript = state::read_transcript_file(source)?;
             if state::feedback_enabled(&root)
                 && let Ok(thread) = serde_json::from_str::<serde_json::Value>(&transcript)
                 && let Some(title) = thread.get("title").and_then(serde_json::Value::as_str)
@@ -171,15 +171,16 @@ pub fn cmd_watch(
     session_started_ms: Option<i64>,
     interval_seconds: u64,
 ) -> io::Result<()> {
+    let display_source = state::safe_terminal(&source.display().to_string());
     println!(
         "Watching {} every {interval_seconds}s. Press Ctrl-C to stop.",
-        source.display()
+        display_source
     );
     loop {
         match cmd_ingest(repo, harness, source, session.clone(), session_started_ms) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                eprintln!("Waiting for {}", source.display());
+                eprintln!("Waiting for {display_source}");
             }
             Err(error) => eprintln!("Ingest failed: {error}"),
         }

@@ -32,6 +32,7 @@ pub fn routes() -> axum::Router<AppState> {
         .route(hackai_schema::routes::PAIR, post(create_pairing))
         .route("/api/v1/cli/pairings/complete", post(complete_pairing))
         .route(hackai_schema::routes::PAIR_STATUS, post(pairing_status))
+        .route(hackai_schema::routes::UPLOAD_KEY, post(enroll_upload_key))
         .route(hackai_schema::routes::ME, get(me))
         .route("/api/v1/me/username", post(claim_username))
         .route("/api/v1/me/profile", post(set_profile))
@@ -40,6 +41,42 @@ pub fn routes() -> axum::Router<AppState> {
             get(username_availability),
         )
         .route("/api/v1/me/api-key", get(api_key).post(rotate_api_key))
+}
+
+/// Bind a client-generated upload verification key to the exact bearer token
+/// used for token-based CLI login. Browser pairing uses the same DB binding.
+async fn enroll_upload_key(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let token = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|token| !token.is_empty() && token.len() <= 8192)
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let public_key = headers
+        .get("x-hackai-upload-key")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| base64_engine.decode(value).ok())
+        .filter(|key| key.len() == 1952)
+        .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+    let token_hash = Sha256::digest(token.as_bytes());
+    let enrolled = sqlx::query_scalar::<_, i64>(
+        "UPDATE api_keys AS k SET upload_public_key = $1 FROM users AS u \
+         WHERE k.user_id = u.id AND k.token_hash = $2 AND k.revoked_at IS NULL AND NOT u.banned \
+         RETURNING k.user_id",
+    )
+    .bind(public_key)
+    .bind(token_hash.as_slice())
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if enrolled.is_none() {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    Ok(Json(serde_json::json!({ "upload_signing": true })))
 }
 
 #[derive(Deserialize)]
@@ -70,6 +107,8 @@ pub struct Me {
     pub profile_public: bool,
     pub leaderboard_opt_out: bool,
     pub is_admin: bool,
+    pub is_ultra_admin: bool,
+    pub is_program_reviewer: bool,
 }
 
 fn now_secs() -> i64 {
@@ -99,7 +138,20 @@ fn user_code(device_code: &str) -> String {
 
 async fn create_pairing(
     State(state): State<AppState>,
+    headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
+    let upload_key = headers
+        .get("x-hackai-upload-key")
+        .map(|value| {
+            let bytes = value
+                .to_str()
+                .ok()
+                .and_then(|key| base64_engine.decode(key).ok())
+                .filter(|key| key.len() == 1952)
+                .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+            Ok::<_, StatusCode>(bytes)
+        })
+        .transpose()?;
     let public_url = std::env::var("HACKAI_PUBLIC_URL")
         .or_else(|_| std::env::var("FRONTEND_URL"))
         .ok()
@@ -112,12 +164,13 @@ async fn create_pairing(
     let expires_at = (now_secs() + PAIRING_TTL_SECS) as f64;
 
     sqlx::query(
-        "INSERT INTO cli_pairings (device_code, user_code, expires_at) \
-         VALUES ($1, $2, to_timestamp($3))",
+        "INSERT INTO cli_pairings (device_code, user_code, expires_at, upload_public_key) \
+         VALUES ($1, $2, to_timestamp($3), $4)",
     )
     .bind(&device_code)
     .bind(&code)
     .bind(expires_at)
+    .bind(&upload_key)
     .execute(&state.db)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -126,6 +179,7 @@ async fn create_pairing(
         "device_code": device_code,
         "user_code": code,
         "verification_uri": format!("{}/cli/pair?code={code}", public_url.trim_end_matches('/')),
+        "upload_signing": upload_key.is_some(),
         "expires_in": PAIRING_TTL_SECS,
     })))
 }
@@ -135,6 +189,9 @@ async fn complete_pairing(
     headers: HeaderMap,
     Json(body): Json<CompleteBody>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
+    if headers.contains_key(axum::http::header::AUTHORIZATION) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
     let sub = crate::auth::extract_current_user(&state.auth, &state.db, &headers)
         .await
         .ok_or(StatusCode::UNAUTHORIZED)?;
@@ -182,7 +239,7 @@ async fn complete_pairing(
         "UPDATE cli_pairings \
              SET user_id = $1, status = 'approved', completed_at = now(), token_hash = $2, pending_token = $3 \
            WHERE user_code = $4 AND status = 'pending' AND expires_at > now() \
-           RETURNING id",
+           RETURNING upload_public_key",
     )
     .bind(user_id)
     .bind(token_hash.as_slice())
@@ -191,11 +248,10 @@ async fn complete_pairing(
     .fetch_optional(&mut *tx)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    .is_some();
-
-    if !approved {
-        return Err(StatusCode::CONFLICT);
-    }
+    .ok_or(StatusCode::CONFLICT)?;
+    let upload_key: Option<Vec<u8>> = approved
+        .try_get("upload_public_key")
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     // Keep one active credential per account. Persist only the hash.
     sqlx::query("UPDATE api_keys SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL")
@@ -203,12 +259,15 @@ async fn complete_pairing(
         .execute(&mut *tx)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    sqlx::query("INSERT INTO api_keys (user_id, token_hash) VALUES ($1, $2)")
-        .bind(user_id)
-        .bind(token_hash.as_slice())
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    sqlx::query(
+        "INSERT INTO api_keys (user_id, token_hash, upload_public_key) VALUES ($1, $2, $3)",
+    )
+    .bind(user_id)
+    .bind(token_hash.as_slice())
+    .bind(upload_key)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     tx.commit()
         .await
@@ -324,7 +383,7 @@ async fn api_key(
         .await
         .ok_or(StatusCode::UNAUTHORIZED)?;
     let row = sqlx::query(
-        "SELECT k.created_at FROM api_keys k JOIN users u ON u.id = k.user_id
+        "SELECT k.created_at, (k.upload_public_key IS NOT NULL) AS upload_signing FROM api_keys k JOIN users u ON u.id = k.user_id
          WHERE u.auth_subject = $1 AND k.revoked_at IS NULL
          ORDER BY k.created_at DESC LIMIT 1",
     )
@@ -332,9 +391,14 @@ async fn api_key(
     .fetch_optional(&state.db)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let upload_signing = row
+        .as_ref()
+        .and_then(|row| row.try_get::<bool, _>("upload_signing").ok())
+        .unwrap_or(false);
     Ok(Json(serde_json::json!({
         "has_key": row.is_some(),
         "masked": if row.is_some() { "••••••••••" } else { "" },
+        "upload_signing": upload_signing,
     })))
 }
 
@@ -343,6 +407,9 @@ async fn rotate_api_key(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
+    if headers.contains_key(axum::http::header::AUTHORIZATION) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
     let sub = crate::auth::extract_current_user(&state.auth, &state.db, &headers)
         .await
         .ok_or(StatusCode::UNAUTHORIZED)?;
@@ -372,9 +439,12 @@ async fn rotate_api_key(
     tx.commit()
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(
-        serde_json::json!({ "api_key": token, "masked": mask_token(&token) }),
-    ))
+    Ok(Json(serde_json::json!({
+        "api_key": token,
+        "masked": mask_token(&token),
+        "upload_signing": false,
+        "message": "Run hackai login to enroll a local upload signing key.",
+    })))
 }
 
 /// Profile of the currently authenticated user. Protected by the session cookie;
@@ -385,7 +455,8 @@ async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Me
         .ok_or(StatusCode::UNAUTHORIZED)?;
     let row = sqlx::query(
         "SELECT id, username, display_name, email, slack_id, avatar_url, country_code, \
-                 profile_public, leaderboard_opt_out, is_admin, needs_username \
+                 profile_public, leaderboard_opt_out, is_admin, is_ultra_admin, needs_username, \
+                 EXISTS (SELECT 1 FROM ysws_project_reviewers rr JOIN projects p ON p.id = rr.project_id WHERE rr.user_id = users.id AND p.ysws_review_opt_in = TRUE AND p.deleted_at IS NULL) AS is_program_reviewer \
              FROM users WHERE auth_subject = $1",
     )
     .bind(&sub)
@@ -412,6 +483,8 @@ async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Me
         profile_public: row.try_get("profile_public").unwrap_or(true),
         leaderboard_opt_out: row.try_get("leaderboard_opt_out").unwrap_or(false),
         is_admin: row.try_get("is_admin").unwrap_or(false),
+        is_ultra_admin: row.try_get("is_ultra_admin").unwrap_or(false),
+        is_program_reviewer: row.try_get("is_program_reviewer").unwrap_or(false),
     }))
 }
 
@@ -546,7 +619,8 @@ async fn set_profile(
 
     let row = sqlx::query(
         "SELECT id, username, display_name, email, slack_id, avatar_url, country_code, \
-                 profile_public, leaderboard_opt_out, is_admin, needs_username \
+                 profile_public, leaderboard_opt_out, is_admin, is_ultra_admin, needs_username, \
+                 EXISTS (SELECT 1 FROM ysws_project_reviewers rr JOIN projects p ON p.id = rr.project_id WHERE rr.user_id = users.id AND p.ysws_review_opt_in = TRUE AND p.deleted_at IS NULL) AS is_program_reviewer \
              FROM users WHERE id = $1",
     )
     .bind(user_id)
@@ -574,6 +648,8 @@ async fn set_profile(
         profile_public: row.try_get("profile_public").unwrap_or(true),
         leaderboard_opt_out: row.try_get("leaderboard_opt_out").unwrap_or(false),
         is_admin: row.try_get("is_admin").unwrap_or(false),
+        is_ultra_admin: row.try_get("is_ultra_admin").unwrap_or(false),
+        is_program_reviewer: row.try_get("is_program_reviewer").unwrap_or(false),
     }))
 }
 

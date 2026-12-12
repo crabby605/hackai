@@ -10,6 +10,7 @@ positional project path is shown.
 hackai track                 # track this folder, install adapters, sign in if needed, and sync
 hackai track --local-only    # collect locally; do not upload
 hackai track --dashboard     # enable upload and background sync
+hackai track --feedback      # explicitly enable feedback without a prompt
 hackai login                 # connect through browser pairing (also started by hackai track)
 HACKAI_API_KEY=... hackai login  # store an API key from the environment
 hackai sync                  # collect and upload
@@ -18,9 +19,11 @@ hackai dash                  # open the terminal dashboard
 ```
 
 Tracking installs project-local adapters. Interactive first-time tracking asks
-before enabling dashboard upload; noninteractive tracking enables it by
-default. If interactive tracking enables dashboard upload without existing
-credentials, HackAI shows a pairing URL and waits for Enter before opening it.
+before enabling dashboard upload and constructive collaboration feedback.
+Noninteractive tracking remains local-only and keeps feedback off unless
+`--dashboard` and `--feedback` are explicitly supplied. If interactive tracking
+enables dashboard upload without existing credentials, HackAI shows a pairing
+URL and waits for Enter before opening it.
 Use `hackai login --device` for manual pairing. The first sync runs after authorization. Use `--local-only` to keep data on the device. The single
 per-user background worker syncs every opted-in project on this device. To stop collection temporarily, use
 `hackai pause --minutes 30` (1–1440 minutes) and
@@ -88,6 +91,21 @@ The `hackai ingest` and `hackai watch` commands take a harness value from
 `z-code`, or `copilot`. `hackai collect` discovers supported local history
 stores and imports data it can associate with the current project.
 
+## CLI updates
+
+Official release builds can update themselves with `hackai update`. Before
+replacing the executable, the updater checks the release's detached ML-DSA-65
+signature, repository and version, then compares the downloaded binary's size
+and SHA-256 digest with the signed manifest. Downloads are size-capped and
+staged beside the executable before an atomic replacement. Source builds do
+not contain the release verification key and cannot self-update.
+
+Installers validate release tags and cap downloaded assets before extracting
+them. They use HTTPS and the release checksum sidecars for the initial install;
+the detached ML-DSA signature is checked by later self-updates. The first
+install therefore still relies on the HTTPS delivery path and its checksum
+sidecar rather than independently verifying the release signature.
+
 For an ACP-compatible editor, set its agent command to the absolute path of
 `hackai` and pass `acp proxy --repo <project> -- <agent-command> [args...]` as
 arguments. The proxy relays the ACP stdio stream unchanged. When the project is
@@ -138,11 +156,43 @@ before login are bound on the first authenticated sync from the same project.
 
 API credentials are read from the project `.hackai.cfg`, with a compatible
 home-config fallback; `HACKAI_API_KEY` explicitly overrides saved keys for the
-selected server. HackAI does not use the system keychain for API credentials.
+selected server. On Unix, HackAI restricts a config file to owner-only
+permissions when it reads it. HackAI does not use the system keychain for API
+credentials.
 Queues created by older versions with a system-keychain signature are preserved
 but cannot be opened automatically; the CLI reports this without prompting for
 keychain access. Use `hackai queue clear` only if you choose to discard that
 legacy queue, then run `hackai sync` to create a new local queue if needed.
+
+### Signed uploads and server receipts
+
+Browser pairing on a compatible server enrolls an ML-DSA-65 upload key with the
+issued API token. The CLI stores the private key in the local user data directory
+without using the system keychain. The HackAI server stores the public key
+alongside the account token record. Pair again to enroll an existing install.
+On Unix, the key directory is restricted to the current account and the key
+file is created with owner-only permissions. The key is ML-DSA-65 in PKCS#8
+form. Existing Ed25519 enrollments must be paired again after the server
+migration. This avoids keychain prompts, but does not isolate the key from
+another process running as that same account.
+
+A paired credential requires a valid signature on `/api/v2/upload` and
+`/api/v1/evidence-bundles`, including queued retries. Bulk and deprecated sync
+v1 upload routes are not supported. The server requires signed uploads by
+default; setting `HACKAI_REQUIRE_SIGNED_UPLOADS=0` temporarily permits legacy
+unsigned credentials during a migration. Required-signature mode also requires
+the server receipt signer to be available. API keys rotated in the web UI do
+not have a client signing key; run `hackai login` to enroll a new one.
+
+Configure `HACKAI_RECEIPT_KMS_URL`, `HACKAI_RECEIPT_KMS_KEY_ID`, and the private
+server environment variable `HACKAI_RECEIPT_KMS_TOKEN` to sign acceptance
+receipts with a dedicated CF-SoftKMS ML-DSA-65 key. The receipt contains the
+exact signed message, key ID, and key version; fetch and retain the matching
+public key from CF-SoftKMS to verify it offline. The CLI saves receipts beneath
+`hackai/upload-receipts` in the OS user data directory. The client signature
+proves possession of the paired local key; the KMS signature proves that HackAI
+accepted the exact payload. Neither signature certifies that the activity
+happened or that time was approved.
 
 ## Other commands
 

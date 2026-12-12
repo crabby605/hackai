@@ -10,6 +10,8 @@ import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/
 import { FraudReviewControl } from "./fraud-review-control"
 import { Card, CardContent } from "@/components/ui/card"
 import { cn } from "@/lib/utils"
+import { DashboardUsageOverview } from "@/components/dashboard-usage-overview"
+import type { DashboardUsage } from "@/app/lib/dashboard-usage"
 
 type RiskReview = { tier: string; review_score?: number; admin_decision?: string | null; admin_decision_by?: number | null; admin_decided_at?: string | null; findings: { code: string; reviewer_guidance: string }[] }
 type Me = { is_admin: boolean }
@@ -59,13 +61,14 @@ export default async function AccountReview({ params, searchParams }: { params: 
   if (!me?.is_admin) notFound()
   const { id } = await params
   const { view } = await searchParams
-  const active = view === "sessions" || view === "evidence" ? view : "overview"
-  const [account, bundles, understanding, risk, feedback] = await Promise.all([
+  const active = view === "sessions" || view === "evidence" || view === "workspace" ? view : "overview"
+  const [account, bundles, understanding, risk, feedback, workspace] = await Promise.all([
     getJson<Account>(`/api/v1/admin/users/${encodeURIComponent(id)}`),
     active === "evidence" ? getJson<EvidenceBundle[]>(`/api/v1/admin/users/${encodeURIComponent(id)}/evidence-bundles`) : null,
     active === "sessions" ? getJson<AdminUnderstanding>(`/api/v1/admin/users/${encodeURIComponent(id)}/understanding`) : null,
     active === "overview" ? getJson<RiskReview>(`/api/v1/admin/users/${encodeURIComponent(id)}/risk-findings`) : null,
     active === "sessions" ? getJson<ProjectFeedbackItem[]>(`/api/v1/admin/users/${encodeURIComponent(id)}/feedback`) : null,
+    active === "workspace" ? getJson<DashboardUsage>(`/api/v1/dashboard/usage?user_id=${encodeURIComponent(id)}&from_ms=${Date.now() - 7 * 86_400_000}&to_ms=${Date.now()}`) : null,
   ])
   if (!account) notFound()
 
@@ -74,7 +77,7 @@ export default async function AccountReview({ params, searchParams }: { params: 
     <div className="dashboard-heading" style={{ marginTop: "1.5rem" }}><div><p className="eyebrow">Account review</p><h1>{account.display_name ?? account.username}<br /><em>@{account.username}</em></h1><p className="heading-copy">{account.profile_public ? "Public" : "Private"} · {account.country_code ?? "—"} · {account.installations.length} installation(s)</p></div><Avatar className="profile-avatar" aria-label={`${account.username}'s profile image`}><AvatarFallback>{(account.display_name ?? account.username).slice(0, 2).toUpperCase()}</AvatarFallback>{account.avatar_url && <AvatarImage src={account.avatar_url} alt="" referrerPolicy="no-referrer" />}</Avatar></div>
 
     <nav aria-label="Account review sections" className="my-6 flex flex-wrap gap-2">
-      {(["overview", "sessions", "evidence"] as const).map(section => <a
+      {(["overview", "workspace", "sessions", "evidence"] as const).map(section => <a
         key={section}
         href={section === "overview" ? `/admin/users/${encodeURIComponent(id)}` : `?view=${section}`}
         aria-current={active === section ? "page" : undefined}
@@ -82,6 +85,10 @@ export default async function AccountReview({ params, searchParams }: { params: 
       >{section}</a>)}
     </nav>
     <ReviewTimes accountId={id}>
+    {active === "workspace" && <>
+      <Card size="sm" className="mb-5 border-dashed"><CardContent className="text-sm text-muted-foreground">Read-only workspace view for {account.display_name ?? account.username}. You are viewing their dashboard data with admin access; this does not start a user session.</CardContent></Card>
+      {workspace ? <DashboardUsageOverview initial={workspace} syncLabel="Read-only admin view" targetUserId={Number(id)} /> : <p className="text-sm text-muted-foreground">Workspace activity is unavailable.</p>}
+    </>}
     {active === "overview" && <>
     <h2 className="mt-6">Integrity review</h2>
     <Card size="sm"><CardContent>

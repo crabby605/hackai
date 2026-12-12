@@ -18,7 +18,12 @@ pub fn cmd_merge(repo: &Path) -> io::Result<()> {
     for (i, p) in projects.iter().enumerate() {
         let name = p.get("name").and_then(|v| v.as_str()).unwrap_or("-");
         let total = p.get("total_seconds").and_then(|v| v.as_i64()).unwrap_or(0);
-        println!("  {}. {} ({}h)", i + 1, name, total / 3600);
+        println!(
+            "  {}. {} ({}h)",
+            i + 1,
+            state::safe_terminal(name),
+            total / 3600
+        );
     }
 
     let source_idx: usize = Input::new()
@@ -65,7 +70,8 @@ pub fn cmd_merge(repo: &Path) -> io::Result<()> {
     if !Confirm::new()
         .with_prompt(format!(
             "Merge '{}' into '{}'? This cannot be undone.",
-            source_name, target_name
+            state::safe_terminal(source_name),
+            state::safe_terminal(target_name)
         ))
         .default(false)
         .interact()

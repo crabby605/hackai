@@ -36,6 +36,7 @@ All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), s
 | GET | `/api/v1/me/username-availability/{username}` | Session | Check if username available |
 | GET | `/api/v1/me/api-key` | Session | Check if API key exists (masked) |
 | POST | `/api/v1/me/api-key` | Session | Rotate API key (returns new plaintext key once) |
+| POST | `/api/v1/me/upload-key` | Bearer API key | Enroll an ML-DSA-65 public key to enable signed uploads for this credential |
 | GET | `/api/v1/me/data-export.tar` | Session | Download a self-contained HTML report and JSON archive of the account data used for HackAI dashboards and reviews |
 
 ### Dashboard
@@ -45,7 +46,7 @@ All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), s
 | GET | `/api/v1/dashboard/stats` | Session | Last-24h stats, mean PESDO when available; habit labels are null until synced |
 | GET | `/api/v1/dashboard/insights` | Session | Insights (harness, language, active day, PESDO) |
 | GET | `/api/v1/dashboard/snapshot` | Session | All-time tracked totals, hook-captured prompt count, writing/reading/waiting seconds, tokens, subagent calls, and feedback |
-| GET | `/api/v1/dashboard/usage?from_ms=…&to_ms=…&timezone_offset_minutes=…` | Session | Date-range totals, daily human/agent activity, per-harness and per-project usage, languages, and latest/previous session comparison. Includes up to 1,000 chronological session points with project, harness, title, human/agent seconds, human-only credit, and Hacker Score for the dashboard trend. Today also includes hourly active-heartbeat minutes; omit both bounds for all time. Session titles are included; prompt and transcript content is not. |
+| GET | `/api/v1/dashboard/usage?from_ms=…&to_ms=…&timezone_offset_minutes=…` | Session | Date-range totals, daily human/agent activity, per-harness and per-project usage, languages, and latest/previous session comparison. The prompt count sums captured turns for sessions that started within the selected range. Date-bounded daily rollups span the selected range (up to 366 days) independently of the detail cap; all-time requests return the latest 30 daily rollups. Includes up to 1,000 chronological session points with project, harness, title, human/agent seconds, human-only credit, and Hacker Score; project totals include `session_count`. Today also includes hourly active-heartbeat minutes (a separate activity measure, not credited session seconds); omit both bounds for all-time totals. Session titles are included; prompt and transcript content is not. |
 | GET | `/api/v1/coach` | Session | Privacy-safe coaching patterns from opt-in derived evidence; never returns prompt text |
 | GET | `/api/v1/risk-findings` | Session | Always-on integrity review signals; signals are not a fraud decision |
 | GET | `/api/v1/rollups` | Session | Daily rollups for user |
@@ -74,7 +75,7 @@ All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), s
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| GET | `/api/v1/episodes?limit=20&offset=0` | Session | Page through episodes; limit is 1–50 |
+| GET | `/api/v1/episodes?limit=20&offset=0` | Session | Page through episodes with a limit of 1–50. With `grouped=true`, the limit is 1–51 session groups and each match returns its activity blocks. Optional `q` matches project, harness, session title, or review state. |
 | GET | `/api/v1/episodes/{id}/improvement` | Session owner | Per-turn self-improvement narrative and Hacker Score delta, with advisory annotations and opted-in feedback attached to matching turns. Shows whether advisory annotations are applied or still awaiting verification; omits raw prompts, event IDs, source code, and tool output. |
 | GET | `/api/v1/struggles` | Session | Struggle days with human/agent/struggle breakdown |
 
@@ -164,6 +165,31 @@ evidence endpoints for redacted bundles the user opted to share.
 | POST | `/api/v1/admin/users/{id}/fraud-review` | Admin | Record `confirmed_fraud`, `not_fraud`, or `insufficient_evidence` with reviewer identity and timestamp |
 | GET | `/api/v1/policy/skill` | Public | Server’s canonical annotation policy (SKILL.md) |
 
+For upload proof, the pairing request can include `X-HackAI-Upload-Key` with
+the standard Base64 encoding of a raw 1952-byte ML-DSA-65 public key. Browser
+approval binds that key to the issued credential and `GET /api/v1/me/api-key`
+reports whether the active credential has upload signing enrolled. A client
+holds the private key locally and signs the exact request bytes sent to
+`/api/v2/upload` or `/api/v1/evidence-bundles`. `X-HackAI-Upload-Signature` is standard Base64 over the UTF-8
+message `hackai-upload-v3\n<HTTP method>\n<API path>\n<token SHA-256 hex>\n<body SHA-256 hex>`. The method and route are part of the signature, so a signature cannot be replayed against another API route. ML-DSA-65 signatures are 3309 bytes before Base64 encoding. A signed batch
+ID is required; reusing it with changed bytes returns `409`. Signed uploads are
+required by default. Operators can temporarily set
+`HACKAI_REQUIRE_SIGNED_UPLOADS=0` to allow legacy unsigned credentials during a
+migration. Required-signature mode also requires the configured CF-SoftKMS
+signer to return a server receipt. Bulk and deprecated v1 upload routes do not
+accept enrolled signed credentials. See the CLI guide for the receipt format
+and limitations.
+
+`device_verified: true` means the request was signed by the private key paired
+with that API credential. It does not prove the activity source, physical
+device, or time claim is genuine. `upload_receipt` is a second signature over
+the server's accepted-upload claim, produced by the server's ML-DSA-65 KMS key;
+it establishes that the server accepted those exact body bytes. Device public
+keys are stored with API credentials in the HackAI database. CF-SoftKMS holds
+the server receipt key, not users' private keys. Both device upload proofs and
+server receipts use post-quantum ML-DSA-65. Existing Ed25519 device enrollments
+are cleared by the migration and must be paired again.
+
 ### SSE
 
 | Method | Path | Auth | Description |
@@ -239,6 +265,28 @@ Errors use appropriate HTTP statuses; most status-only failures have an empty bo
 ## First login
 
 `GET /api/v1/me` includes `needs_username` when a new account's Slack nickname is already taken. To claim a replacement, send `POST /api/v1/me/username` with `{"username":"your-name"}`. It requires a signed-in account awaiting a username and returns `204` on success, `400` for an invalid name, or `409` on conflict.
+
+## YSWS program review
+
+Projects can be linked to a configured YSWS program in project settings or by an admin. Linking a project does not share it with reviewers. The owner must separately opt in to share derived session summaries; prompts, source code, file paths, and tool output are not exposed by these endpoints. Reviewers are assigned to individual projects and cannot use these endpoints to inspect other projects or account-wide data. Admins can configure programs and assignments at `/admin/programs`.
+
+All endpoints require the account session or a bearer API key:
+
+| Method | Endpoint | Access |
+|---|---|---|
+| GET | `/api/v1/ysws/program-catalog` | Signed-in user; list programs to select for an owned project |
+| GET | `/api/v1/ysws/programs` | Assigned reviewer or admin; programs with accessible projects |
+| GET | `/api/v1/ysws/programs/{slug}/projects` | Assigned reviewer or admin; opted-in projects only |
+| GET | `/api/v1/ysws/programs/{slug}/users/{username-or-slack-id}/stats` | Assigned reviewer or admin; Hackatime-shaped `data.total_seconds` and project totals |
+| GET | `/api/v1/ysws/programs/{slug}/users/{username-or-slack-id}/review` | Assigned reviewer or admin; paginated derived session summaries |
+
+`total_seconds` and `credited_seconds` represent human time that HackAI currently credits. `human_seconds` and `agent_seconds` are provided separately. This API exports HackAI's derived session summaries, not raw Hackatime heartbeat records. Review exports use `schema_version: 1`, `sessions`, and `next_after_id`; pass `after_id` to fetch the next page. Admin program configuration endpoints are under `/api/v1/admin/ysws/*`.
+
+Only ultra admins can grant or remove admin access. Account access and moderation actions are available in the admin audit log: `GET /api/v1/admin/audit-log?limit=100&after_id=...`. Entries identify the actor, target, action, details, timestamp, request IP, and user agent where available. Opening an account review records an `open_user_account` event. Program-review reads are independently recorded in `GET /api/v1/admin/ysws/review-access-log?limit=100&after_id=...` with reviewer, program, project, account, timestamp, IP, and user agent.
+
+## Slack status
+
+Slack status updates are optional and require the user to authorize HackAI's Slack app. Configure `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `HACKAI_PUBLIC_URL` (HTTPS), and `HACKAI_SLACK_TOKEN_ENCRYPTION_KEY` (base64-encoded 32-byte AES-256 key). Add `{HACKAI_PUBLIC_URL}/api/v1/me/slack/callback` as an OAuth redirect URL and request user scope `users.profile:write`. Each account stores only its own encrypted Slack user token. `GET /api/v1/me/slack/status` reports configuration and connection state, `GET /api/v1/me/slack/connect` starts OAuth, and `POST /api/v1/me/slack/disconnect` removes the token. After a recent project sync, HackAI sets `Working on <project> since <elapsed time>`, such as `Working on HackAI since 2h 15m`; Slack automatically expires the status after two hours. Disconnecting stops future updates.
 
 ## Rate Limits
 

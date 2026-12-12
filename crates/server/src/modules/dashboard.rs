@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use std::collections::HashMap;
 
+use super::harnesses::harness_label;
 use crate::{AppState, get_user_id};
 
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -94,6 +95,7 @@ pub struct DashboardUsageQuery {
     from_ms: Option<i64>,
     to_ms: Option<i64>,
     timezone_offset_minutes: Option<i32>,
+    user_id: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -178,6 +180,7 @@ pub struct ProjectUsage {
     pub id: i64,
     pub name: String,
     pub credited_seconds: i64,
+    pub session_count: i64,
     pub hacker_score_permille: Option<i64>,
     pub main_language: Option<String>,
     pub auxiliary_languages: Vec<String>,
@@ -444,12 +447,35 @@ pub async fn dashboard_usage(
     let sub = crate::auth::extract_current_user(&state.auth, &state.db, &headers)
         .await
         .ok_or(StatusCode::UNAUTHORIZED)?;
-    let user_id = get_user_id(&state.db, &sub)
+    let authenticated_user_id = get_user_id(&state.db, &sub)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let user_id = if let Some(target_user_id) = range.user_id {
+        let is_admin: bool = sqlx::query_scalar("SELECT is_admin FROM users WHERE id = $1")
+            .bind(authenticated_user_id)
+            .fetch_one(&state.db)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        if !is_admin {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)")
+            .bind(target_user_id)
+            .fetch_one(&state.db)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        if !exists {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        target_user_id
+    } else {
+        authenticated_user_id
+    };
     if range.from_ms.is_some() != range.to_ms.is_some()
         || range.from_ms.zip(range.to_ms).is_some_and(|(from, to)| {
-            from < 0 || from >= to || to.saturating_sub(from) > 366 * SECONDS_PER_DAY * 1000
+            from < 0
+                || from >= to
+                || to.saturating_sub(from) > (366 * SECONDS_PER_DAY + 2 * 60 * 60) * 1000
         })
     {
         return Err(StatusCode::BAD_REQUEST);
@@ -461,12 +487,24 @@ pub async fn dashboard_usage(
         return Err(StatusCode::BAD_REQUEST);
     }
 
+    // Keep every aggregate on the same database snapshot while CLI syncs write.
+    let mut tx = state
+        .db
+        .begin()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
     let totals = sqlx::query(
         "SELECT COALESCE(SUM(human_edit_seconds), 0)::BIGINT AS human_seconds,
                 COALESCE(SUM(agent_edit_seconds), 0)::BIGINT AS agent_seconds,
                 COALESCE(SUM(LEAST(credited_seconds, human_edit_seconds)), 0)::BIGINT AS credited_seconds,
                 COALESCE(SUM(CASE WHEN pre_init_review_status = 'pending' THEN LEAST(pre_init_candidate_credit_seconds, human_edit_seconds) ELSE 0 END), 0)::BIGINT AS pending_review_seconds,
                 COUNT(*)::BIGINT AS session_count,
+                COALESCE(SUM(attempts), 0)::BIGINT AS prompt_count,
                 ROUND((SUM(pesdo_score_permille::numeric * GREATEST(attempts, 1)) FILTER (WHERE (pesdo_score_permille <> 0 OR attempts > 0 OR human_edit_seconds > 0)) / NULLIF(SUM(GREATEST(attempts, 1)) FILTER (WHERE pesdo_score_permille IS NOT NULL AND (pesdo_score_permille <> 0 OR attempts > 0 OR human_edit_seconds > 0)), 0)))::BIGINT AS hacker_score_permille
          FROM productive_episodes
          WHERE user_id = $1
@@ -476,7 +514,7 @@ pub async fn dashboard_usage(
     .bind(user_id)
     .bind(from_ms)
     .bind(to_ms)
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let human_seconds = totals
@@ -498,18 +536,9 @@ pub async fn dashboard_usage(
         .try_get("hacker_score_permille")
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    let prompt_count: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(prompt_count), 0)::BIGINT FROM prompt_metrics
-         WHERE user_id = $1
-           AND ($2::double precision IS NULL OR day_start >= to_timestamp($2::double precision / 1000.0))
-           AND ($3::double precision IS NULL OR day_start < to_timestamp($3::double precision / 1000.0))",
-    )
-    .bind(user_id)
-    .bind(from_ms)
-    .bind(to_ms)
-    .fetch_one(&state.db)
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let prompt_count = totals
+        .try_get("prompt_count")
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let day_rows = sqlx::query(
         "SELECT day, human_seconds, agent_seconds, credited_seconds, pending_review_seconds FROM (
@@ -531,7 +560,7 @@ pub async fn dashboard_usage(
     .bind(to_ms)
     .bind(timezone_offset_minutes)
     .bind(if from_ms.is_none() { 30_i64 } else { 366_i64 })
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let mut days = Vec::with_capacity(day_rows.len());
@@ -561,8 +590,8 @@ pub async fn dashboard_usage(
     {
         let hour_rows = sqlx::query(
             "SELECT hour, COUNT(DISTINCT active_minute)::BIGINT AS active_minutes FROM (
-               SELECT EXTRACT(HOUR FROM (to_timestamp(time) - make_interval(mins => $4)))::INTEGER AS hour,
-                      date_trunc('minute', to_timestamp(time) - make_interval(mins => $4)) AS active_minute
+               SELECT EXTRACT(HOUR FROM ((to_timestamp(time) AT TIME ZONE 'UTC') - make_interval(mins => $4)))::INTEGER AS hour,
+                      date_trunc('minute', (to_timestamp(time) AT TIME ZONE 'UTC') - make_interval(mins => $4)) AS active_minute
                FROM heartbeats
                WHERE user_id = $1
                  AND time >= $2::double precision / 1000.0
@@ -573,7 +602,7 @@ pub async fn dashboard_usage(
         .bind(from)
         .bind(to)
         .bind(timezone_offset_minutes)
-        .fetch_all(&state.db)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         let mut minutes_by_hour = [0_i64; 24];
@@ -623,7 +652,7 @@ pub async fn dashboard_usage(
     .bind(user_id)
     .bind(from_ms)
     .bind(to_ms)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let mut sessions = Vec::with_capacity(session_rows.len());
@@ -638,9 +667,11 @@ pub async fn dashboard_usage(
             title: row
                 .try_get("title")
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
-            harness: row
-                .try_get("harness")
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+            harness: harness_label(
+                row.try_get("harness")
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+            )
+            .to_owned(),
             started_at: row
                 .try_get("started_at")
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
@@ -679,23 +710,36 @@ pub async fn dashboard_usage(
     .bind(user_id)
     .bind(from_ms)
     .bind(to_ms)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let mut harnesses = Vec::with_capacity(harness_rows.len());
+    let mut harness_totals = HashMap::new();
     for row in harness_rows {
-        harnesses.push(HarnessUsage {
-            harness: row
-                .try_get("harness")
+        let harness = harness_label(
+            row.try_get("harness")
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
-            credited_seconds: row
-                .try_get("credited_seconds")
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
-            session_count: row
-                .try_get("session_count")
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
-        });
+        );
+        let total = harness_totals
+            .entry(harness.to_owned())
+            .or_insert_with(|| HarnessUsage {
+                harness: harness.to_owned(),
+                credited_seconds: 0,
+                session_count: 0,
+            });
+        total.credited_seconds += row
+            .try_get::<i64, _>("credited_seconds")
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        total.session_count += row
+            .try_get::<i64, _>("session_count")
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
+    let mut harnesses: Vec<_> = harness_totals.into_values().collect();
+    harnesses.sort_by(|left, right| {
+        right
+            .credited_seconds
+            .cmp(&left.credited_seconds)
+            .then_with(|| left.harness.cmp(&right.harness))
+    });
 
     let language_rows = sqlx::query(
         "SELECT project_id, language, COUNT(*)::BIGINT AS samples FROM heartbeats
@@ -707,7 +751,7 @@ pub async fn dashboard_usage(
     .bind(user_id)
     .bind(from_ms)
     .bind(to_ms)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let mut languages_by_project: HashMap<i64, Vec<String>> = HashMap::new();
@@ -760,7 +804,7 @@ pub async fn dashboard_usage(
     .bind(user_id)
     .bind(from_ms)
     .bind(to_ms)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let mut projects = Vec::with_capacity(project_rows.len());
@@ -776,6 +820,9 @@ pub async fn dashboard_usage(
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
             credited_seconds: row
                 .try_get("credited_seconds")
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+            session_count: row
+                .try_get("episode_count")
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
             hacker_score_permille: row
                 .try_get("hacker_score_permille")
@@ -802,7 +849,7 @@ pub async fn dashboard_usage(
     .bind(user_id)
     .bind(from_ms)
     .bind(to_ms)
-    .fetch_all(&state.db)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let mut comparison = Vec::with_capacity(comparison_rows.len());
@@ -814,9 +861,11 @@ pub async fn dashboard_usage(
             title: row
                 .try_get("title")
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
-            harness: row
-                .try_get("harness")
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+            harness: harness_label(
+                row.try_get("harness")
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+            )
+            .to_owned(),
             started_at: row
                 .try_get("started_at")
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
@@ -839,6 +888,10 @@ pub async fn dashboard_usage(
     }
     let latest = comparison.first().cloned();
     let previous = comparison.get(1).cloned();
+
+    tx.commit()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     Ok(Json(DashboardUsage {
         human_seconds,

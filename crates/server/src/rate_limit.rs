@@ -46,6 +46,7 @@ impl Bucket {
             | "/api/v1/cli/pairings"
             | "/api/v1/cli/pairings/complete" => Some(Self::Auth),
             "/api/v1/me/api-key" if method == Method::POST => Some(Self::Auth),
+            "/api/v1/me/upload-key" if method == Method::POST => Some(Self::Auth),
             "/api/v1/upload"
             | "/api/v1/sync"
             | "/api/v2/upload"

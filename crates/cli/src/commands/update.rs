@@ -5,11 +5,13 @@
 //! source are never replaced automatically. Update failures are explicit for
 //! `hackai update`; background automatic checks are nonfatal.
 
+use aws_lc_rs::signature::{ML_DSA_65, UnparsedPublicKey};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use dialoguer::Confirm;
 use reqwest::blocking::Client;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Read, Write};
 use std::{
     fs, io,
     path::PathBuf,
@@ -39,9 +41,48 @@ struct Asset {
     size: u64,
 }
 
+#[derive(Deserialize, Serialize)]
+struct ReleaseManifest {
+    schema_version: u32,
+    repository: String,
+    tag: String,
+    commit: String,
+    artifacts: Vec<ManifestArtifact>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ManifestArtifact {
+    name: String,
+    sha256: String,
+    size: u64,
+}
+
+#[derive(Deserialize)]
+struct ManifestSignature {
+    algorithm: String,
+    manifest_sha256: String,
+    key_id: String,
+    signature_base64url: String,
+}
+
+#[derive(Deserialize)]
+struct PinnedPublicKey {
+    kty: String,
+    alg: String,
+    #[serde(rename = "pub")]
+    pub_: String,
+    key_ops: Vec<String>,
+}
+
+// This key is injected by the release workflow from the signer before the
+// binary is built. Ordinary source builds intentionally cannot self-update.
+const RELEASE_PUBLIC_KEY_JWK: Option<&str> = option_env!("HACKAI_RELEASE_PUBLIC_KEY_JWK");
+
 pub struct UpdateInfo {
     pub tag_name: String,
     pub download_url: String,
+    asset_name: String,
+    asset_size: u64,
 }
 
 pub fn cmd_update(yes: bool) -> io::Result<()> {
@@ -140,19 +181,61 @@ fn update_due() -> bool {
         .map_err(|_| io::Error::other("clock went backwards"))
         .unwrap_or_default()
         .as_secs();
-    let last = fs::read_to_string(&path)
+    let last = crate::state::read_regular_file_limited(&path, 32, "update timestamp")
         .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
         .and_then(|s| s.trim().parse::<u64>().ok())
         .unwrap_or(0);
     now.saturating_sub(last) >= UPDATE_INTERVAL_SECS
 }
 
 fn record_update_check() {
-    let _ = (|| {
-        let path = stamp_path()?;
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
-        fs::write(path, now.to_string()).ok()
-    })();
+    let Some(path) = stamp_path() else {
+        return;
+    };
+    let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+        return;
+    };
+    let _ = write_update_stamp(&path, now.as_secs().to_string().as_bytes());
+}
+
+fn write_update_stamp(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "update timestamp must be a regular file",
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let parent = path.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "update timestamp has no parent",
+        )
+    })?;
+    let temporary = parent.join(format!(".hackai-update-stamp-{}.tmp", uuid::Uuid::new_v4()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temporary)?;
+    if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    drop(file);
+    if let Err(error) = crate::state::replace_file(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn stamp_path() -> Option<PathBuf> {
@@ -178,7 +261,11 @@ fn is_release_installed() -> bool {
 /// Fetch the latest stable release (prereleases are excluded by GitHub's
 /// `releases/latest` endpoint).
 fn fetch_latest_release() -> io::Result<Release> {
-    let response = Client::new()
+    let client = Client::builder()
+        .redirect(release_redirect_policy())
+        .build()
+        .map_err(io::Error::other)?;
+    let response = client
         .get(format!("{API}/releases/latest"))
         .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
         .header("User-Agent", "hackai-update")
@@ -190,8 +277,8 @@ fn fetch_latest_release() -> io::Result<Release> {
             response.status()
         )));
     }
-    response
-        .json()
+    let bytes = read_capped(response, 2_000_000, "GitHub release metadata")?;
+    serde_json::from_slice(&bytes)
         .map_err(|error| io::Error::other(format!("invalid release response: {error}")))
 }
 
@@ -223,6 +310,12 @@ pub fn check_for_update() -> io::Result<Option<UpdateInfo>> {
     if release.prerelease {
         return Ok(None);
     }
+    if !valid_release_tag(&release.tag_name) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "GitHub returned an invalid HackAI release tag",
+        ));
+    }
     let current = env!("CARGO_PKG_VERSION");
     if !is_newer(&release.tag_name, current) {
         return Ok(None);
@@ -233,22 +326,271 @@ pub fn check_for_update() -> io::Result<Option<UpdateInfo>> {
     if asset.size > MAX_DOWNLOAD_BYTES {
         return Err(io::Error::other("release asset exceeds size limit"));
     }
+    validate_download_url(&asset.browser_download_url, &release.tag_name, platform)?;
     Ok(Some(UpdateInfo {
         tag_name: release.tag_name.clone(),
         download_url: asset.browser_download_url.clone(),
+        asset_name: platform.to_owned(),
+        asset_size: asset.size,
     }))
 }
 
-/// Download, verify the SHA-256 checksum, and replace the running executable.
-pub fn perform_update(info: &UpdateInfo) -> io::Result<()> {
-    let client = Client::new();
-    let bytes = download_bytes(&client, &info.download_url)?;
-    let checksum_url = format!("{}.sha256", info.download_url);
-    let expected = fetch_checksum(&client, &checksum_url)?;
-    if !verify_checksum(&bytes, &expected) {
-        return Err(io::Error::other("SHA-256 checksum verification failed"));
+fn valid_release_tag(tag: &str) -> bool {
+    let version = tag.strip_prefix('v').unwrap_or(tag);
+    let mut parts = version.splitn(2, '-');
+    let core = parts.next().unwrap_or_default();
+    let core_parts: Vec<_> = core.split('.').collect();
+    let valid_core = core_parts.len() == 3
+        && core_parts.iter().all(|part| {
+            !part.is_empty()
+                && (part.len() == 1 || !part.starts_with('0'))
+                && part.bytes().all(|byte| byte.is_ascii_digit())
+                && part.parse::<u32>().is_ok()
+        });
+    let valid_prerelease = parts.next().is_none_or(|suffix| {
+        !suffix.is_empty()
+            && suffix.split('.').all(|part| {
+                !part.is_empty()
+                    && part
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                    && (!part.bytes().all(|byte| byte.is_ascii_digit())
+                        || part.len() == 1
+                        || !part.starts_with('0'))
+            })
+    });
+    valid_core && valid_prerelease
+}
+
+fn validate_download_url(url: &str, tag: &str, asset: &str) -> io::Result<()> {
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid release asset URL"))?;
+    let expected_path = format!("/crabby605/hackai/releases/download/{tag}/{asset}");
+    if parsed.scheme() != "https"
+        || parsed.host_str() != Some("github.com")
+        || parsed.port().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || parsed.path() != expected_path
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "release asset URL does not match the expected HackAI GitHub release",
+        ));
     }
+    Ok(())
+}
+
+/// Verify the detached release signature and artifact digest before replacing
+/// the running executable.
+pub fn perform_update(info: &UpdateInfo) -> io::Result<()> {
+    if !valid_release_tag(&info.tag_name) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid update release tag",
+        ));
+    }
+    validate_download_url(&info.download_url, &info.tag_name, &info.asset_name)?;
+    let pinned_key = RELEASE_PUBLIC_KEY_JWK.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this build has no pinned release verification key; install an official release build",
+        )
+    })?;
+    let client = Client::builder()
+        .redirect(release_redirect_policy())
+        .build()
+        .map_err(io::Error::other)?;
+    let base_url = format!(
+        "https://github.com/crabby605/hackai/releases/download/{}",
+        info.tag_name
+    );
+    let manifest_bytes = download_metadata(
+        &client,
+        &format!("{base_url}/hackai-release-manifest.json"),
+        2_000_000,
+    )?;
+    let signature_bytes = download_metadata(
+        &client,
+        &format!("{base_url}/hackai-release-signature.json"),
+        32_000,
+    )?;
+    let bytes = download_bytes(&client, &info.download_url)?;
+    if bytes.len() as u64 != info.asset_size {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "downloaded release asset size differs from GitHub release metadata",
+        ));
+    }
+    verify_release_artifact(
+        pinned_key,
+        &manifest_bytes,
+        &signature_bytes,
+        &info.tag_name,
+        &info.asset_name,
+        &bytes,
+    )?;
     replace_executable(&bytes)
+}
+
+fn release_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("release download exceeded the redirect limit");
+        }
+        if trusted_release_redirect_url(attempt.url()) {
+            attempt.follow()
+        } else {
+            attempt.error("refusing release redirect to an untrusted URL")
+        }
+    })
+}
+
+fn trusted_release_redirect_url(url: &reqwest::Url) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port_or_known_default() == Some(443)
+        && matches!(
+            url.host_str(),
+            Some(
+                "api.github.com"
+                    | "github.com"
+                    | "release-assets.githubusercontent.com"
+                    | "objects.githubusercontent.com"
+            )
+        )
+}
+
+fn download_metadata(client: &Client, url: &str, limit: usize) -> io::Result<Vec<u8>> {
+    let response = client
+        .get(url)
+        .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
+        .header("User-Agent", "hackai-update")
+        .send()
+        .map_err(|error| io::Error::other(format!("release metadata download failed: {error}")))?;
+    if !response.status().is_success() {
+        return Err(io::Error::other(format!(
+            "release metadata request returned HTTP {}",
+            response.status()
+        )));
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit as u64)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "release metadata exceeds size limit",
+        ));
+    }
+    read_capped(response, limit, "release metadata")
+}
+
+fn verify_release_artifact(
+    pinned_key_jwk: &str,
+    manifest_bytes: &[u8],
+    signature_bytes: &[u8],
+    expected_tag: &str,
+    expected_asset: &str,
+    asset_bytes: &[u8],
+) -> io::Result<()> {
+    let mut manifest: ReleaseManifest = serde_json::from_slice(manifest_bytes)
+        .map_err(|_| invalid_release("manifest JSON is malformed"))?;
+    let signature: ManifestSignature = serde_json::from_slice(signature_bytes)
+        .map_err(|_| invalid_release("signature JSON is malformed"))?;
+    if manifest.schema_version != 1
+        || manifest.repository != "crabby605/hackai"
+        || manifest.tag != expected_tag
+        || !valid_release_tag(&manifest.tag)
+        || !is_lower_hex(&manifest.commit, 40)
+        || manifest.artifacts.is_empty()
+        || manifest.artifacts.len() > 100
+    {
+        return Err(invalid_release("manifest identity or schema is invalid"));
+    }
+    manifest
+        .artifacts
+        .sort_by(|left, right| left.name.cmp(&right.name));
+    let mut names = std::collections::HashSet::new();
+    for artifact in &manifest.artifacts {
+        if !valid_artifact_name(&artifact.name)
+            || !names.insert(artifact.name.as_str())
+            || !is_lower_hex(&artifact.sha256, 64)
+            || artifact.size > 9_007_199_254_740_991
+        {
+            return Err(invalid_release(
+                "manifest contains an invalid artifact record",
+            ));
+        }
+    }
+    let canonical = serde_json::to_vec(&manifest).map_err(io::Error::other)?;
+    let digest = format!("{:x}", Sha256::digest(&canonical));
+    let public_key: PinnedPublicKey = serde_json::from_str(pinned_key_jwk)
+        .map_err(|_| invalid_release("embedded release public key is malformed"))?;
+    if public_key.kty != "AKP"
+        || public_key.alg != "ML-DSA-65"
+        || !public_key.key_ops.iter().any(|op| op == "verify")
+    {
+        return Err(invalid_release(
+            "embedded release public key is unsupported",
+        ));
+    }
+    let public_key_bytes = URL_SAFE_NO_PAD
+        .decode(&public_key.pub_)
+        .map_err(|_| invalid_release("embedded release public key encoding is invalid"))?;
+    if public_key_bytes.len() != 1952
+        || signature.algorithm != "ML-DSA-65"
+        || signature.manifest_sha256 != digest
+        || signature.key_id != format!("{:x}", Sha256::digest(&public_key_bytes))
+    {
+        return Err(invalid_release("release signature identity does not match"));
+    }
+    let signature_bytes = URL_SAFE_NO_PAD
+        .decode(&signature.signature_base64url)
+        .map_err(|_| invalid_release("release signature encoding is invalid"))?;
+    if signature_bytes.len() != 3309
+        || UnparsedPublicKey::new(&ML_DSA_65, public_key_bytes)
+            .verify(&canonical, &signature_bytes)
+            .is_err()
+    {
+        return Err(invalid_release("release signature verification failed"));
+    }
+    let artifact = manifest
+        .artifacts
+        .iter()
+        .find(|artifact| artifact.name == expected_asset)
+        .ok_or_else(|| invalid_release("signed manifest does not list this platform binary"))?;
+    if artifact.size != asset_bytes.len() as u64
+        || artifact.sha256 != format!("{:x}", Sha256::digest(asset_bytes))
+    {
+        return Err(invalid_release(
+            "downloaded binary does not match signed manifest",
+        ));
+    }
+    Ok(())
+}
+
+fn invalid_release(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+fn is_lower_hex(value: &str, length: usize) -> bool {
+    value.len() == length
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn valid_artifact_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name.as_bytes()[0].is_ascii_alphanumeric()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._+-".contains(&byte))
 }
 
 fn download_bytes(client: &Client, url: &str) -> io::Result<Vec<u8>> {
@@ -263,67 +605,79 @@ fn download_bytes(client: &Client, url: &str) -> io::Result<Vec<u8>> {
     {
         return Err(io::Error::other("download exceeds size cap"));
     }
-    let bytes = response
-        .bytes()
-        .map_err(|error| io::Error::other(format!("read download body: {error}")))?;
-    if bytes.len() > MAX_DOWNLOAD_BYTES as usize {
-        return Err(io::Error::other("download exceeds size cap"));
-    }
-    Ok(bytes.to_vec())
+    read_capped(response, MAX_DOWNLOAD_BYTES as usize, "release asset")
 }
 
-fn fetch_checksum(client: &Client, url: &str) -> io::Result<String> {
-    let response = client
-        .get(url)
-        .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
-        .header("User-Agent", "hackai-update")
-        .send()
-        .map_err(|error| io::Error::other(format!("checksum download failed: {error}")))?;
-    if !response.status().is_success() {
-        return Err(io::Error::other(format!(
-            "checksum request returned HTTP {}",
-            response.status()
-        )));
-    }
-    let text = response
-        .text()
-        .map_err(|error| io::Error::other(format!("invalid checksum response: {error}")))?;
-    parse_sha256_file(&text)
-}
-
-/// Parse a `sha256sum`-style `<hexhash>  <filename>` line into the hash.
-fn parse_sha256_file(text: &str) -> io::Result<String> {
-    let hash = text
-        .split_whitespace()
-        .next()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "checksum file is empty"))?;
-    if hash.len() != 64 || hash.chars().any(|c| !c.is_ascii_hexdigit()) {
+fn read_capped(
+    response: reqwest::blocking::Response,
+    limit: usize,
+    label: &str,
+) -> io::Result<Vec<u8>> {
+    let mut bytes =
+        Vec::with_capacity(response.content_length().unwrap_or(0).min(limit as u64) as usize);
+    response
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| io::Error::other(format!("reading {label} failed: {error}")))?;
+    if bytes.len() > limit {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "checksum is not a valid SHA-256 hex digest",
+            format!("{label} exceeds size limit"),
         ));
     }
-    Ok(hash.to_ascii_lowercase())
-}
-
-fn verify_checksum(bytes: &[u8], expected: &str) -> bool {
-    let actual = format!("{:x}", Sha256::digest(bytes));
-    actual.eq_ignore_ascii_case(expected)
-}
-
-/// Semantic-ish version comparison: `latest > current`. Strips a leading `v`
-/// and any prerelease suffix, then compares dot-separated numeric components.
-fn parse_version(tag: &str) -> Vec<u32> {
-    // Strip prerelease suffix first (everything after first '-'), then split by '.'
-    let version_part = tag.trim_start_matches('v').split('-').next().unwrap_or("");
-    version_part
-        .split('.')
-        .filter_map(|p| p.parse::<u32>().ok())
-        .collect()
+    Ok(bytes)
 }
 
 fn is_newer(latest: &str, current: &str) -> bool {
-    parse_version(latest) > parse_version(current)
+    let Some((latest_core, latest_pre)) = parse_version_parts(latest) else {
+        return false;
+    };
+    let Some((current_core, current_pre)) = parse_version_parts(current) else {
+        return false;
+    };
+    match latest_core.cmp(&current_core) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => match (latest_pre, current_pre) {
+            (None, Some(_)) => true,
+            (Some(_), None) | (None, None) => false,
+            (Some(latest), Some(current)) => compare_prerelease(&latest, &current).is_gt(),
+        },
+    }
+}
+
+fn parse_version_parts(version: &str) -> Option<(Vec<u32>, Option<Vec<&str>>)> {
+    let version = version.strip_prefix('v').unwrap_or(version);
+    if !valid_release_tag(version) {
+        return None;
+    }
+    let (core, prerelease) = version
+        .split_once('-')
+        .map_or((version, None), |(a, b)| (a, Some(b)));
+    Some((
+        core.split('.')
+            .map(str::parse)
+            .collect::<Result<_, _>>()
+            .ok()?,
+        prerelease.map(|value| value.split('.').collect()),
+    ))
+}
+
+fn compare_prerelease(left: &[&str], right: &[&str]) -> std::cmp::Ordering {
+    for (left, right) in left.iter().zip(right) {
+        let left_numeric = left.bytes().all(|byte| byte.is_ascii_digit());
+        let right_numeric = right.bytes().all(|byte| byte.is_ascii_digit());
+        let ordering = match (left_numeric, right_numeric) {
+            (true, true) => left.len().cmp(&right.len()).then_with(|| left.cmp(right)),
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            (false, false) => left.cmp(right),
+        };
+        if !ordering.is_eq() {
+            return ordering;
+        }
+    }
+    left.len().cmp(&right.len())
 }
 
 /// Replace the executable atomically on Unix, where renaming a running inode is allowed.
@@ -338,12 +692,22 @@ fn replace_executable(new_bytes: &[u8]) -> io::Result<()> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "executable has no name"))?;
     let file_name = file_name.to_string_lossy();
 
-    let temp_path = dir.join(format!(".hackai-update-tmp-{file_name}"));
-    let old_path = dir.join(format!("{file_name}.old"));
+    let temp_path = dir.join(format!(".hackai-update-tmp-{}", uuid::Uuid::new_v4()));
+    // Keep rollback state under a unique sibling name. A fixed `.old` path
+    // could overwrite or delete a file that belongs to the user.
+    let old_path = dir.join(format!(".{file_name}.old-{}", uuid::Uuid::new_v4()));
 
     // Stage the new binary in the same directory so the rename stays on one
     // filesystem (required for atomic rename on Unix).
-    fs::write(&temp_path, new_bytes)?;
+    let mut staged = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp_path)?;
+    if let Err(error) = staged.write_all(new_bytes) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(error);
+    }
+    drop(staged);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -352,13 +716,17 @@ fn replace_executable(new_bytes: &[u8]) -> io::Result<()> {
         fs::set_permissions(&temp_path, perms)?;
     }
 
-    let _ = fs::remove_file(&old_path);
     fs::rename(&exe, &old_path)?;
     if let Err(error) = fs::rename(&temp_path, &exe) {
         return match fs::rename(&old_path, &exe) {
-            Ok(()) => Err(error),
+            Ok(()) => {
+                let _ = fs::remove_file(&temp_path);
+                Err(error)
+            }
             Err(rollback) => Err(io::Error::other(format!(
-                "could not install update: {error}; could not restore previous binary: {rollback}"
+                "could not install update: {error}; could not restore previous binary: {rollback}; previous binary is at {} and staged update is at {}",
+                old_path.display(),
+                temp_path.display()
             ))),
         };
     }
@@ -375,7 +743,15 @@ fn replace_executable(new_bytes: &[u8]) -> io::Result<()> {
         io::Error::new(io::ErrorKind::InvalidInput, "executable has no directory")
     })?;
     let temp = dir.join(format!(".hackai-update-next-{}.exe", uuid::Uuid::new_v4()));
-    fs::write(&temp, new_bytes)?;
+    let mut staged = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    if let Err(error) = staged.write_all(new_bytes) {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+    drop(staged);
     let quote = |path: &std::path::Path| path.to_string_lossy().replace('\'', "''");
     let script = format!(
         "Wait-Process -Id {}; Move-Item -LiteralPath '{}' -Destination '{}' -Force",
@@ -403,17 +779,82 @@ fn report_update_success(tag: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aws_lc_rs::signature::{KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair};
 
     #[test]
-    fn parse_version_handles_v_prefix() {
-        assert_eq!(parse_version("v0.1.0"), vec![0, 1, 0]);
-        assert_eq!(parse_version("0.1.0"), vec![0, 1, 0]);
+    fn release_tags_are_strict_semver() {
+        assert!(valid_release_tag("v0.4.5"));
+        assert!(valid_release_tag("0.4.5-rc.1"));
+        assert!(!valid_release_tag("v0.4"));
+        assert!(!valid_release_tag("v0.4.5/other"));
+        assert!(!valid_release_tag("v0.4.5-"));
+        assert!(!valid_release_tag("v00.4.5"));
+        assert!(!valid_release_tag("v999999999999999999.4.5"));
     }
 
     #[test]
-    fn parse_version_strips_prerelease_suffix() {
-        assert_eq!(parse_version("v1.0.0-rc1"), vec![1, 0, 0]);
-        assert_eq!(parse_version("0.2.0-beta.2"), vec![0, 2, 0]);
+    fn updater_rejects_unexpected_asset_urls() {
+        assert!(
+            validate_download_url(
+                "https://github.com/crabby605/hackai/releases/download/v0.4.5/hackai-linux-x86_64",
+                "v0.4.5",
+                "hackai-linux-x86_64",
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_download_url(
+                "https://example.com/hackai-linux-x86_64",
+                "v0.4.5",
+                "hackai-linux-x86_64",
+            )
+            .is_err()
+        );
+        assert!(
+            validate_download_url(
+                "https://github.com/crabby605/hackai/releases/download/v0.4.5/other",
+                "v0.4.5",
+                "hackai-linux-x86_64",
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn updater_redirects_stay_on_trusted_https_hosts() {
+        for host in [
+            "https://api.github.com/releases/latest",
+            "https://github.com/crabby605/hackai/releases/download/v0.4.5/asset",
+            "https://release-assets.githubusercontent.com/asset",
+            "https://objects.githubusercontent.com/asset",
+        ] {
+            let url = reqwest::Url::parse(host);
+            assert!(url.is_ok_and(|url| trusted_release_redirect_url(&url)));
+        }
+        for host in [
+            "http://github.com/releases/latest",
+            "https://github.com.example/releases/latest",
+            "https://example.com/asset",
+            "https://user@github.com/asset",
+            "https://github.com:8443/asset",
+            "https://release-assets.githubusercontent.com:444/asset",
+            "http://127.0.0.1/asset",
+        ] {
+            let url = reqwest::Url::parse(host);
+            assert!(url.is_ok_and(|url| !trusted_release_redirect_url(&url)));
+        }
+    }
+
+    #[test]
+    fn parse_version_parts_handles_prefix_and_prerelease() {
+        assert_eq!(
+            parse_version_parts("v1.0.0-rc1"),
+            Some((vec![1, 0, 0], Some(vec!["rc1"])))
+        );
+        assert_eq!(
+            parse_version_parts("0.2.0-beta.2"),
+            Some((vec![0, 2, 0], Some(vec!["beta", "2"])))
+        );
     }
 
     #[test]
@@ -429,6 +870,107 @@ mod tests {
         assert!(!is_newer("0.1.0", "0.1.0"));
         assert!(!is_newer("v0.1.0", "0.2.0"));
         assert!(!is_newer("v0.1.0", "1.0.0"));
+    }
+
+    #[test]
+    fn prerelease_ordering_matches_semver() {
+        assert!(is_newer("v1.0.0", "v1.0.0-rc.2"));
+        assert!(is_newer("v1.0.0-rc.3", "v1.0.0-rc.2"));
+        assert!(!is_newer("v1.0.0-rc.2", "v1.0.0-rc.10"));
+        assert!(is_newer(
+            "v1.0.0-rc.999999999999999999999999999999999999",
+            "v1.0.0-rc.10"
+        ));
+        assert!(!is_newer("v1.0.0-rc.2", "v1.0.0"));
+        assert!(is_newer("v1.0.1-rc.1", "v1.0.0"));
+    }
+
+    #[test]
+    fn release_artifact_requires_a_valid_mldsa_signature_and_exact_digest() {
+        let generated = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING);
+        assert!(generated.is_ok(), "ML-DSA test key generation failed");
+        let Ok(key_pair) = generated else { return };
+        let artifact_bytes = b"trusted test binary";
+        let manifest = ReleaseManifest {
+            schema_version: 1,
+            repository: "crabby605/hackai".into(),
+            tag: "v1.2.3".into(),
+            commit: "a".repeat(40),
+            artifacts: vec![ManifestArtifact {
+                name: "hackai-linux-x86_64".into(),
+                sha256: format!("{:x}", Sha256::digest(artifact_bytes)),
+                size: artifact_bytes.len() as u64,
+            }],
+        };
+        let canonical_result = serde_json::to_vec(&manifest);
+        assert!(
+            canonical_result.is_ok(),
+            "test manifest serialization failed"
+        );
+        let Ok(canonical) = canonical_result else {
+            return;
+        };
+        let digest = format!("{:x}", Sha256::digest(&canonical));
+        let public_key = key_pair.public_key().as_ref();
+        let pinned_key = serde_json::json!({
+            "kty": "AKP",
+            "alg": "ML-DSA-65",
+            "pub": URL_SAFE_NO_PAD.encode(public_key),
+            "key_ops": ["verify"]
+        });
+        let mut signature = vec![0; ML_DSA_65_SIGNING.signature_len()];
+        let signed = key_pair.sign(&canonical, &mut signature);
+        assert!(signed.is_ok(), "ML-DSA test signing failed");
+        let Ok(signed_len) = signed else { return };
+        signature.truncate(signed_len);
+        let detached = serde_json::json!({
+            "algorithm": "ML-DSA-65",
+            "manifest_sha256": digest,
+            "key_id": format!("{:x}", Sha256::digest(public_key)),
+            "signature_base64url": URL_SAFE_NO_PAD.encode(&signature)
+        });
+        let manifest_bytes_result = serde_json::to_vec(&manifest);
+        let signature_bytes_result = serde_json::to_vec(&detached);
+        assert!(manifest_bytes_result.is_ok() && signature_bytes_result.is_ok());
+        let (Ok(manifest_bytes), Ok(signature_bytes)) =
+            (manifest_bytes_result, signature_bytes_result)
+        else {
+            return;
+        };
+        let pinned_key = pinned_key.to_string();
+        assert!(
+            verify_release_artifact(
+                &pinned_key,
+                &manifest_bytes,
+                &signature_bytes,
+                "v1.2.3",
+                "hackai-linux-x86_64",
+                artifact_bytes,
+            )
+            .is_ok()
+        );
+        assert!(
+            verify_release_artifact(
+                &pinned_key,
+                &manifest_bytes,
+                &signature_bytes,
+                "v1.2.3",
+                "hackai-linux-x86_64",
+                b"tampered binary",
+            )
+            .is_err()
+        );
+        assert!(
+            verify_release_artifact(
+                &pinned_key,
+                &manifest_bytes,
+                &signature_bytes,
+                "v1.2.4",
+                "hackai-linux-x86_64",
+                artifact_bytes,
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -469,37 +1011,33 @@ mod tests {
     }
 
     #[test]
-    fn parse_sha256_extracts_hash() {
-        // SHA-256 is 64 hex chars, not 32 (that's MD5)
-        let text = "d41d8cd98f00b204e9800998ecf8427ed41d8cd98f00b204e9800998ecf8427e  hackai-linux-x86_64\n";
-        let parsed = match parse_sha256_file(text) {
-            Ok(h) => h,
-            Err(_) => return,
-        };
+    fn update_stamp_is_written_atomically() -> io::Result<()> {
+        let directory =
+            std::env::temp_dir().join(format!("hackai-update-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&directory)?;
+        let path = directory.join("stamp");
+        write_update_stamp(&path, b"123")?;
         assert_eq!(
-            parsed,
-            "d41d8cd98f00b204e9800998ecf8427ed41d8cd98f00b204e9800998ecf8427e"
+            crate::state::read_regular_file_limited(&path, 32, "test stamp")?,
+            b"123"
         );
-        assert!(parse_sha256_file("not-a-hash\n").is_err());
-        assert!(parse_sha256_file("").is_err());
+        fs::remove_dir_all(directory)?;
+        Ok(())
     }
 
+    #[cfg(unix)]
     #[test]
-    fn verify_checksum_matches_and_rejects() {
-        let bytes = b"hello world";
-        let expected = format!("{:x}", Sha256::digest(bytes));
-        assert!(verify_checksum(bytes, &expected));
-        assert!(!verify_checksum(
-            bytes,
-            &format!("{:x}", Sha256::digest(b"goodbye"))
-        ));
-    }
-
-    #[test]
-    fn update_due_respects_stamp() {
-        // ponytail: test exercises the pure-ish gating via a temp dir would
-        // require overriding env::current_exe, so we only assert the function
-        // runs without panicking when no stamp exists.
-        let _ = update_due();
+    fn update_stamp_refuses_symlink_targets() -> io::Result<()> {
+        let directory =
+            std::env::temp_dir().join(format!("hackai-update-link-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&directory)?;
+        let target = directory.join("target");
+        let path = directory.join("stamp");
+        fs::write(&target, b"preserve")?;
+        std::os::unix::fs::symlink(&target, &path)?;
+        assert!(write_update_stamp(&path, b"123").is_err());
+        assert_eq!(fs::read(target)?, b"preserve");
+        fs::remove_dir_all(directory)?;
+        Ok(())
     }
 }

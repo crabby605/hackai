@@ -35,6 +35,7 @@ pub struct AdminUser {
     pub id: i64,
     pub username: String,
     pub is_admin: bool,
+    pub is_ultra_admin: bool,
     pub display_name: Option<String>,
     pub email: Option<String>,
     pub slack_id: Option<String>,
@@ -45,6 +46,7 @@ pub struct AdminUser {
     pub projects: i64,
     pub episodes: i64,
     pub credited_seconds: i64,
+    pub ysws_programs: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -164,6 +166,7 @@ pub fn routes() -> axum::Router<AppState> {
         .route("/api/v1/admin/stats-card-sources", get(stats_card_sources))
         .route("/api/v1/admin/sessions", get(list_sessions))
         .route("/api/v1/admin/users", get(list_users))
+        .route("/api/v1/admin/audit-log", get(audit_log))
         .route("/api/v1/admin/pre-init-reviews", get(pre_init_reviews))
         .route(
             "/api/v1/admin/pre-init-reviews/{id}/approve",
@@ -622,18 +625,31 @@ async fn insights(
         .fetch_one(&state.db)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let harness_rows = sqlx::query("SELECT replace(lower(trim(harness)), ' ', '-') AS harness, COUNT(*)::BIGINT AS sessions FROM productive_episodes WHERE NULLIF(trim(harness), '') IS NOT NULL GROUP BY replace(lower(trim(harness)), ' ', '-') ORDER BY sessions DESC")
+    let harness_rows = sqlx::query("SELECT trim(harness) AS harness, COUNT(*)::BIGINT AS sessions FROM productive_episodes WHERE NULLIF(trim(harness), '') IS NOT NULL GROUP BY trim(harness) ORDER BY sessions DESC")
         .fetch_all(&state.db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let harnesses = harness_rows
+    let mut harness_totals = std::collections::HashMap::new();
+    for row in harness_rows {
+        let raw: String = row
+            .try_get("harness")
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let count: i64 = row
+            .try_get("sessions")
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        *harness_totals
+            .entry(crate::modules::harnesses::harness_label(&raw).to_owned())
+            .or_insert(0) += count;
+    }
+    let mut harness_totals: Vec<_> = harness_totals.into_iter().collect();
+    harness_totals.sort_by(|(left_label, left_count), (right_label, right_count)| {
+        right_count
+            .cmp(left_count)
+            .then_with(|| left_label.cmp(right_label))
+    });
+    let harnesses = harness_totals
         .into_iter()
-        .map(|row| {
-            serde_json::json!({
-                "harness": row.try_get::<String, _>("harness").unwrap_or_else(|_| "unknown".into()),
-                "sessions": row.try_get::<i64, _>("sessions").unwrap_or(0),
-            })
-        })
+        .map(|(harness, sessions)| serde_json::json!({ "harness": harness, "sessions": sessions }))
         .collect();
-    let project_rows = sqlx::query("SELECT p.id, p.name, p.owner_id, u.username, u.display_name, ARRAY(SELECT DISTINCT replace(lower(trim(h.harness)), ' ', '-') FROM (SELECT harness FROM productive_episodes WHERE project_id = p.id UNION SELECT harness FROM harness_events WHERE project_id = p.id UNION SELECT harness FROM prompt_events WHERE project_id = p.id) h WHERE NULLIF(trim(h.harness), '') IS NOT NULL ORDER BY 1) AS harnesses, COUNT(e.id)::BIGINT AS episodes, COALESCE(SUM(LEAST(e.credited_seconds, e.human_edit_seconds)), 0)::BIGINT AS credited_seconds, EXTRACT(EPOCH FROM MAX(e.ended_at))::BIGINT * 1000 AS last_active FROM projects p JOIN users u ON u.id = p.owner_id LEFT JOIN productive_episodes e ON e.project_id = p.id WHERE p.deleted_at IS NULL GROUP BY p.id, u.username, u.display_name ORDER BY MAX(e.ended_at) DESC NULLS LAST LIMIT 100")
+    let project_rows = sqlx::query("SELECT p.id, p.name, p.owner_id, u.username, u.display_name, ARRAY(SELECT DISTINCT trim(h.harness) FROM (SELECT harness FROM productive_episodes WHERE project_id = p.id UNION SELECT harness FROM harness_events WHERE project_id = p.id UNION SELECT harness FROM prompt_events WHERE project_id = p.id) h WHERE NULLIF(trim(h.harness), '') IS NOT NULL ORDER BY 1) AS harnesses, COUNT(e.id)::BIGINT AS episodes, COALESCE(SUM(LEAST(e.credited_seconds, e.human_edit_seconds)), 0)::BIGINT AS credited_seconds, EXTRACT(EPOCH FROM MAX(e.ended_at))::BIGINT * 1000 AS last_active FROM projects p JOIN users u ON u.id = p.owner_id LEFT JOIN productive_episodes e ON e.project_id = p.id WHERE p.deleted_at IS NULL GROUP BY p.id, u.username, u.display_name ORDER BY MAX(e.ended_at) DESC NULLS LAST LIMIT 100")
         .fetch_all(&state.db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let projects_list = project_rows.into_iter().map(|row| serde_json::json!({
         "id": row.try_get::<i64, _>("id").unwrap_or_default().to_string(),
@@ -642,7 +658,9 @@ async fn insights(
         "username": row.try_get::<String, _>("username").unwrap_or_else(|_| "unknown".into()),
         "display_name": row.try_get::<Option<String>, _>("display_name").unwrap_or(None),
         "episodes": row.try_get::<i64, _>("episodes").unwrap_or(0),
-        "harnesses": row.try_get::<Vec<String>, _>("harnesses").unwrap_or_default(),
+        "harnesses": row.try_get::<Vec<String>, _>("harnesses").unwrap_or_default().iter()
+            .map(|value| crate::modules::harnesses::harness_label(value))
+            .collect::<std::collections::BTreeSet<_>>(),
         "credited_seconds": row.try_get::<i64, _>("credited_seconds").unwrap_or(0),
         "last_active": row.try_get::<Option<i64>, _>("last_active").unwrap_or(None),
     })).collect();
@@ -749,21 +767,40 @@ async fn list_harness_integrity(
 
 // ---- Admin moderation: ban / unban / cooldown ----
 
+async fn require_ultra_admin(state: &AppState, headers: &HeaderMap) -> Result<i64, StatusCode> {
+    let sub = crate::auth::extract_current_user(&state.auth, &state.db, headers)
+        .await
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let row = sqlx::query("SELECT id, is_ultra_admin FROM users WHERE auth_subject = $1")
+        .bind(&sub)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    if !row
+        .try_get::<bool, _>("is_ultra_admin")
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    row.try_get("id")
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
 async fn require_admin(state: &AppState, headers: &HeaderMap) -> Result<i64, StatusCode> {
     let sub = crate::auth::extract_current_user(&state.auth, &state.db, headers)
         .await
         .ok_or(StatusCode::UNAUTHORIZED)?;
 
-    let row = sqlx::query("SELECT id, is_admin FROM users WHERE auth_subject = $1")
+    let row = sqlx::query("SELECT id, is_admin, is_ultra_admin FROM users WHERE auth_subject = $1")
         .bind(&sub)
         .fetch_optional(&state.db)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::UNAUTHORIZED)?;
 
-    let is_admin: bool = row
-        .try_get("is_admin")
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let is_admin: bool =
+        row.try_get("is_admin").unwrap_or(false) || row.try_get("is_ultra_admin").unwrap_or(false);
     if !is_admin {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -771,15 +808,103 @@ async fn require_admin(state: &AppState, headers: &HeaderMap) -> Result<i64, Sta
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
-async fn audit_mutation(state: &AppState, admin_user_id: i64, action: &str, target_user_id: i64) {
-    let _ = sqlx::query(
-        "INSERT INTO admin_audit_log (admin_user_id, action, target_user_id) VALUES ($1, $2, $3)",
+async fn audit_mutation(
+    state: &AppState,
+    admin_user_id: i64,
+    action: &str,
+    target_user_id: i64,
+    headers: &HeaderMap,
+    details: serde_json::Value,
+) -> Result<(), StatusCode> {
+    let raw_ip = headers
+        .get("x-real-ip")
+        .and_then(|value| value.to_str().ok())
+        .or_else(|| {
+            headers
+                .get("x-forwarded-for")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.split(',').next())
+                .map(str::trim)
+        });
+    let ip = raw_ip
+        .and_then(|value| value.parse::<std::net::IpAddr>().ok())
+        .map(|value| value.to_string());
+    let user_agent = headers
+        .get("user-agent")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.chars().take(512).collect::<String>());
+    sqlx::query(
+        "INSERT INTO admin_audit_log (admin_user_id, action, target_user_id, details, ip_address, user_agent) VALUES ($1, $2, $3, $4, $5::INET, $6)",
     )
     .bind(admin_user_id)
     .bind(action)
     .bind(target_user_id)
+    .bind(details)
+    .bind(ip)
+    .bind(user_agent)
     .execute(&state.db)
-    .await;
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct AuditLogQuery {
+    after_id: Option<i64>,
+    limit: Option<u32>,
+    target_user_id: Option<i64>,
+}
+
+async fn audit_log(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<AuditLogQuery>,
+) -> Result<impl IntoResponse, StatusCode> {
+    require_admin(&state, &headers).await?;
+    let limit = query.limit.unwrap_or(100).clamp(1, 500) as i64;
+    let rows = sqlx::query(
+        "SELECT l.id, l.action, l.details, l.ip_address::TEXT AS ip_address, l.user_agent,
+                l.created_at::TEXT AS created_at, l.admin_user_id, actor.username AS actor_username,
+                l.target_user_id, target.username AS target_username
+         FROM admin_audit_log l
+         LEFT JOIN users actor ON actor.id = l.admin_user_id
+         LEFT JOIN users target ON target.id = l.target_user_id
+         WHERE l.id < $1 AND ($2::BIGINT IS NULL OR l.target_user_id = $2)
+         ORDER BY l.id DESC LIMIT $3",
+    )
+    .bind(query.after_id.unwrap_or(i64::MAX))
+    .bind(query.target_user_id)
+    .bind(limit + 1)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let has_more = rows.len() as i64 > limit;
+    let entries = rows.into_iter().take(limit as usize).map(|row| {
+        Ok(serde_json::json!({
+            "id": row.try_get::<i64, _>("id").map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+            "action": row.try_get::<String, _>("action").map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+            "details": row.try_get::<Option<serde_json::Value>, _>("details").unwrap_or(None),
+            "ip_address": row.try_get::<Option<String>, _>("ip_address").unwrap_or(None),
+            "user_agent": row.try_get::<Option<String>, _>("user_agent").unwrap_or(None),
+            "created_at": row.try_get::<String, _>("created_at").map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+            "actor_user_id": row.try_get::<Option<i64>, _>("admin_user_id").unwrap_or(None),
+            "actor_username": row.try_get::<Option<String>, _>("actor_username").unwrap_or(None),
+            "target_user_id": row.try_get::<Option<i64>, _>("target_user_id").unwrap_or(None),
+            "target_username": row.try_get::<Option<String>, _>("target_username").unwrap_or(None),
+        }))
+    }).collect::<Result<Vec<_>, StatusCode>>()?;
+    let next_after_id = if has_more {
+        entries
+            .last()
+            .and_then(|entry| entry.get("id"))
+            .and_then(serde_json::Value::as_i64)
+    } else {
+        None
+    };
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+        Json(serde_json::json!({"entries": entries, "next_after_id": next_after_id})),
+    ))
 }
 
 async fn set_admin(
@@ -788,11 +913,11 @@ async fn set_admin(
     Path(id): Path<i64>,
     Json(body): Json<AdminBody>,
 ) -> Result<Json<AdminUser>, StatusCode> {
-    let admin_user_id = require_admin(&state, &headers).await?;
+    let admin_user_id = require_ultra_admin(&state, &headers).await?;
     let row = sqlx::query(
         "UPDATE users SET is_admin = $2 WHERE id = $1
          AND ($2 = TRUE OR is_admin = FALSE OR (SELECT COUNT(*) FROM users WHERE is_admin = TRUE) > 1)
-         RETURNING id, username, is_admin, display_name, email, slack_id, avatar_url, country_code, profile_public, leaderboard_opt_out",
+         RETURNING id, username, is_admin, is_ultra_admin, display_name, email, slack_id, avatar_url, country_code, profile_public, leaderboard_opt_out",
     )
     .bind(id)
     .bind(body.is_admin)
@@ -800,6 +925,7 @@ async fn set_admin(
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .ok_or(StatusCode::NOT_FOUND)?;
+
     audit_mutation(
         &state,
         admin_user_id,
@@ -809,8 +935,10 @@ async fn set_admin(
             "revoke_admin"
         },
         id,
+        &headers,
+        serde_json::json!({ "is_admin": body.is_admin }),
     )
-    .await;
+    .await?;
     Ok(Json(AdminUser {
         id: row
             .try_get("id")
@@ -821,6 +949,7 @@ async fn set_admin(
         is_admin: row
             .try_get("is_admin")
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        is_ultra_admin: row.try_get("is_ultra_admin").unwrap_or(false),
         display_name: row.try_get("display_name").ok(),
         email: row.try_get("email").ok(),
         slack_id: row.try_get("slack_id").ok(),
@@ -831,6 +960,7 @@ async fn set_admin(
         projects: 0,
         episodes: 0,
         credited_seconds: 0,
+        ysws_programs: Vec::new(),
     }))
 }
 
@@ -855,7 +985,7 @@ async fn ban_user(
          RETURNING id",
     )
     .bind(id)
-    .bind(until)
+    .bind(until.clone())
     .fetch_optional(&state.db)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -864,7 +994,15 @@ async fn ban_user(
         return Err(StatusCode::CONFLICT);
     }
 
-    audit_mutation(&state, admin_user_id, "ban", id).await;
+    audit_mutation(
+        &state,
+        admin_user_id,
+        "ban",
+        id,
+        &headers,
+        serde_json::json!({"until": until}),
+    )
+    .await?;
 
     Ok(StatusCode::NO_CONTENT)
 }
@@ -891,7 +1029,15 @@ async fn unban_user(
         return Err(StatusCode::CONFLICT);
     }
 
-    audit_mutation(&state, admin_user_id, "unban", id).await;
+    audit_mutation(
+        &state,
+        admin_user_id,
+        "unban",
+        id,
+        &headers,
+        serde_json::json!({}),
+    )
+    .await?;
 
     Ok(StatusCode::NO_CONTENT)
 }
@@ -912,7 +1058,15 @@ async fn shadow_ban_user(
     if row.is_none() {
         return Err(StatusCode::CONFLICT);
     }
-    audit_mutation(&state, admin_user_id, "shadow_ban", id).await;
+    audit_mutation(
+        &state,
+        admin_user_id,
+        "shadow_ban",
+        id,
+        &headers,
+        serde_json::json!({}),
+    )
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -932,7 +1086,15 @@ async fn unshadow_user(
     if row.is_none() {
         return Err(StatusCode::CONFLICT);
     }
-    audit_mutation(&state, admin_user_id, "unshadow", id).await;
+    audit_mutation(
+        &state,
+        admin_user_id,
+        "unshadow",
+        id,
+        &headers,
+        serde_json::json!({}),
+    )
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -956,7 +1118,7 @@ async fn set_cooldown(
          RETURNING id",
     )
     .bind(id)
-    .bind(body.until)
+    .bind(body.until.clone())
     .fetch_optional(&state.db)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -965,7 +1127,15 @@ async fn set_cooldown(
         return Err(StatusCode::CONFLICT);
     }
 
-    audit_mutation(&state, admin_user_id, "set_cooldown", id).await;
+    audit_mutation(
+        &state,
+        admin_user_id,
+        "set_cooldown",
+        id,
+        &headers,
+        serde_json::json!({"until": body.until}),
+    )
+    .await?;
 
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1041,16 +1211,15 @@ async fn list_sessions(
         .ok_or(StatusCode::UNAUTHORIZED)?;
 
     // Verify admin role server-side — never trust client flags.
-    let row = sqlx::query("SELECT is_admin FROM users WHERE auth_subject = $1")
+    let row = sqlx::query("SELECT is_admin, is_ultra_admin FROM users WHERE auth_subject = $1")
         .bind(&sub)
         .fetch_optional(&state.db)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::UNAUTHORIZED)?;
 
-    let is_admin: bool = row
-        .try_get("is_admin")
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let is_admin: bool =
+        row.try_get("is_admin").unwrap_or(false) || row.try_get("is_ultra_admin").unwrap_or(false);
     if !is_admin {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -1184,11 +1353,14 @@ async fn list_users(
                     COALESCE(SUM(LEAST(credited_seconds, human_edit_seconds)), 0)::BIGINT AS credited_seconds
              FROM productive_episodes GROUP BY user_id
          )
-         SELECT u.id, u.username, u.is_admin, u.display_name, u.email, u.slack_id, u.avatar_url, \
+         SELECT u.id, u.username, u.is_admin, u.is_ultra_admin, u.display_name, u.email, u.slack_id, u.avatar_url, \
                  u.country_code, u.profile_public, u.leaderboard_opt_out, \
                  COALESCE(pc.projects, 0) AS projects, \
                  COALESCE(ep.episodes, 0) AS episodes, \
-                 COALESCE(ep.credited_seconds, 0) AS credited_seconds \
+                 COALESCE(ep.credited_seconds, 0) AS credited_seconds, \
+                 COALESCE((SELECT array_agg(DISTINCT yp.name ORDER BY yp.name) \
+                           FROM projects pr JOIN ysws_programs yp ON yp.id = pr.ysws_program_id \
+                           WHERE pr.owner_id = u.id AND pr.deleted_at IS NULL), ARRAY[]::TEXT[]) AS ysws_programs \
          FROM users u \
          LEFT JOIN pc ON pc.owner_id = u.id \
          LEFT JOIN ep ON ep.user_id = u.id \
@@ -1214,6 +1386,7 @@ async fn list_users(
             is_admin: row
                 .try_get("is_admin")
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+            is_ultra_admin: row.try_get("is_ultra_admin").unwrap_or(false),
             display_name: row.try_get("display_name").ok(),
             email: row.try_get("email").ok(),
             slack_id: row.try_get("slack_id").ok(),
@@ -1224,6 +1397,7 @@ async fn list_users(
             projects: row.try_get("projects").unwrap_or(0),
             episodes: row.try_get("episodes").unwrap_or(0),
             credited_seconds: row.try_get("credited_seconds").unwrap_or(0),
+            ysws_programs: row.try_get("ysws_programs").unwrap_or_default(),
         });
     }
     Ok(Json(out))
@@ -1234,7 +1408,7 @@ async fn get_user_review(
     headers: HeaderMap,
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
-    let _ = require_admin(&state, &headers).await?;
+    let admin_user_id = require_admin(&state, &headers).await?;
 
     let user_row = sqlx::query(
         "SELECT username, display_name, avatar_url, country_code, profile_public \
@@ -1245,6 +1419,16 @@ async fn get_user_review(
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .ok_or(StatusCode::NOT_FOUND)?;
+
+    audit_mutation(
+        &state,
+        admin_user_id,
+        "open_user_account",
+        id,
+        &headers,
+        serde_json::json!({ "view": "admin account review", "mode": "read-only user workspace" }),
+    )
+    .await?;
 
     let username: String = user_row
         .try_get("username")

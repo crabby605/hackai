@@ -367,11 +367,16 @@ mod tests {
     use tempfile::tempdir;
 
     fn init_repo(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
-        std::process::Command::new("git")
+        let initialized = std::process::Command::new("git")
             .args(["init", dir.to_str().unwrap()])
             .output()?;
+        if !initialized.status.success() {
+            return Err(String::from_utf8_lossy(&initialized.stderr)
+                .into_owned()
+                .into());
+        }
 
-        std::process::Command::new("git")
+        let name = std::process::Command::new("git")
             .args([
                 "-C",
                 dir.to_str().unwrap(),
@@ -380,7 +385,10 @@ mod tests {
                 "Test User",
             ])
             .output()?;
-        std::process::Command::new("git")
+        if !name.status.success() {
+            return Err(String::from_utf8_lossy(&name.stderr).into_owned().into());
+        }
+        let email = std::process::Command::new("git")
             .args([
                 "-C",
                 dir.to_str().unwrap(),
@@ -389,6 +397,9 @@ mod tests {
                 "test@example.com",
             ])
             .output()?;
+        if !email.status.success() {
+            return Err(String::from_utf8_lossy(&email.stderr).into_owned().into());
+        }
         Ok(())
     }
 
@@ -402,7 +413,7 @@ mod tests {
             .args(["-C", dir.path().to_str().unwrap(), "add", "file.txt"])
             .output()
             .unwrap();
-        std::process::Command::new("git")
+        let committed = std::process::Command::new("git")
             .args([
                 "-C",
                 dir.path().to_str().unwrap(),
@@ -412,6 +423,11 @@ mod tests {
             ])
             .output()
             .unwrap();
+        assert!(
+            committed.status.success(),
+            "git commit failed: {}",
+            String::from_utf8_lossy(&committed.stderr)
+        );
 
         fs::write(
             dir.path().join("file.txt"),
@@ -433,7 +449,7 @@ mod tests {
             .args(["-C", dir.path().to_str().unwrap(), "add", "."])
             .output()
             .unwrap();
-        std::process::Command::new("git")
+        let committed = std::process::Command::new("git")
             .args([
                 "-C",
                 dir.path().to_str().unwrap(),
@@ -443,6 +459,11 @@ mod tests {
             ])
             .output()
             .unwrap();
+        assert!(
+            committed.status.success(),
+            "git commit failed: {}",
+            String::from_utf8_lossy(&committed.stderr)
+        );
 
         let commits = commits_since(dir.path(), 0).unwrap();
         assert_eq!(commits.len(), 1);

@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use super::harnesses::harness_label;
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
@@ -79,6 +80,8 @@ pub struct TurnAnnotation {
 pub struct EpisodesQuery {
     offset: Option<i64>,
     limit: Option<i64>,
+    grouped: Option<bool>,
+    q: Option<String>,
 }
 
 pub async fn episodes_list(
@@ -94,7 +97,24 @@ pub async fn episodes_list(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let rows = sqlx::query(
-        "SELECT e.id, e.harness, p.name AS project_name, e.session_titles,
+        "WITH owned AS (
+            SELECT e.*, p.name AS project_name,
+                   CASE WHEN $4 AND e.session_group IS NOT NULL
+                        THEN e.project_id::text || ':' || e.session_group
+                        ELSE e.id::text END AS page_key
+            FROM productive_episodes e LEFT JOIN projects p ON p.id = e.project_id
+            WHERE e.user_id = $1
+         ), page AS (
+            SELECT page_key, MAX(started_at) AS latest, MAX(id) AS last_id
+            FROM owned
+            GROUP BY page_key
+            HAVING $5 = '' OR bool_or(
+                strpos(lower(concat_ws(' ', project_name, harness, array_to_string(session_titles, ' '),
+                    CASE WHEN pre_init_review_status = 'pending' THEN 'awaiting review'
+                         WHEN resolved THEN 'resolved' ELSE 'needs review' END)), lower($5)) > 0)
+            ORDER BY latest DESC, last_id DESC LIMIT $2 OFFSET $3
+         )
+         SELECT e.id, e.harness, e.project_name, e.session_titles,
                 CASE WHEN e.session_group IS NOT NULL THEN e.project_id::text || ':' || e.session_group END AS session_group, \
                 to_char(e.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS started_at, \
                 to_char(e.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS ended_at, \
@@ -102,12 +122,14 @@ pub async fn episodes_list(
                 attempts, resolved, \
                 credited_seconds, pre_init_review_status, pre_init_candidate_credit_seconds, \
                 human_edit_seconds, agent_edit_seconds, pesdo_score_permille, activity_seconds \
-         FROM productive_episodes e LEFT JOIN projects p ON p.id = e.project_id WHERE e.user_id = $1 \
-         ORDER BY e.started_at DESC, e.id DESC LIMIT $2 OFFSET $3",
+         FROM owned e JOIN page p ON p.page_key = e.page_key
+         ORDER BY p.latest DESC, p.last_id DESC, e.started_at DESC, e.id DESC",
     )
     .bind(user_id)
-    .bind(query.limit.unwrap_or(20).clamp(1, 50))
-    .bind(query.offset.unwrap_or(0).clamp(0, i64::MAX))
+    .bind(query.limit.unwrap_or(20).clamp(1, if query.grouped == Some(true) { 51 } else { 50 }))
+    .bind(query.offset.unwrap_or(0).max(0))
+    .bind(query.grouped.unwrap_or(false))
+    .bind(query.q.as_deref().unwrap_or("").trim().chars().take(120).collect::<String>())
     .fetch_all(&state.db)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -122,8 +144,11 @@ pub async fn episodes_list(
                 .try_get("session_titles")
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
             harness: row
-                .try_get("harness")
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+                .try_get::<Option<String>, _>("harness")
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+                .as_deref()
+                .map(harness_label)
+                .map(str::to_owned),
             project_name: row
                 .try_get("project_name")
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
@@ -395,7 +420,11 @@ async fn session_improvement(
         ended_at: owned
             .try_get("ended_at")
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
-        agent_name: harness.unwrap_or_else(|| "Your coding agent".to_owned()),
+        agent_name: harness
+            .as_deref()
+            .map(harness_label)
+            .unwrap_or("Your coding agent")
+            .to_owned(),
         primary_language: owned
             .try_get("primary_language")
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,

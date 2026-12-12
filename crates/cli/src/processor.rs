@@ -13,12 +13,11 @@ use hackai_schema::{
 use hackai_scorer::{
     FormulaConfig, PesdoFactors, TimeAccountingConfig, account_time, process_delta, score_pesdo,
 };
-use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::Path;
 
 const PROCESSOR_VERSION: &str = "dialogue-processor-v1";
@@ -312,10 +311,34 @@ fn attach_activity(
 /// never silently computed under a different policy than the reviewer sees.
 fn load_formula(root: &Path) -> io::Result<FormulaConfig> {
     let path = root.join("formula.toml");
-    if !path.exists() {
-        return Ok(FormulaConfig::default());
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "formula.toml must be a regular file, not a link or special file",
+            ));
+        }
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(FormulaConfig::default());
+        }
+        Err(error) => return Err(error),
+    };
+    let file = fs::File::open(&path)?;
+    if !state::path_matches_open_file(&path, &file)? {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "formula.toml changed while it was being opened",
+        ));
     }
-    let source = fs::read_to_string(&path)?;
+    let mut source = String::new();
+    file.take(1_048_577).read_to_string(&mut source)?;
+    if source.len() > 1_048_576 || metadata.len() > 1_048_576 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "formula.toml exceeds the 1 MiB limit",
+        ));
+    }
     toml::from_str(&source).map_err(|error| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -326,10 +349,10 @@ fn load_formula(root: &Path) -> io::Result<FormulaConfig> {
 
 pub fn process_and_write(root: &Path) -> io::Result<ProcessorOutput> {
     let output = process(root)?;
-    fs::create_dir_all(state::state_dir(root))?;
-    fs::write(
-        state::state_dir(root).join("dialogue-summary.json"),
-        serde_json::to_vec_pretty(&output).map_err(io::Error::other)?,
+    state::write_state_file(
+        root,
+        "dialogue-summary.json",
+        &serde_json::to_vec_pretty(&output).map_err(io::Error::other)?,
     )?;
     // The sync API consumes these derived session rollups. They intentionally
     // contain no paths, prompt/reply text, tool output, or raw harness IDs.
@@ -382,9 +405,10 @@ pub fn process_and_write(root: &Path) -> io::Result<ProcessorOutput> {
             })
         })
         .collect::<Vec<_>>();
-    fs::write(
-        state::state_dir(root).join("episodes.json"),
-        serde_json::to_vec_pretty(&sync_episodes).map_err(io::Error::other)?,
+    state::write_state_file(
+        root,
+        "episodes.json",
+        &serde_json::to_vec_pretty(&sync_episodes).map_err(io::Error::other)?,
     )?;
     Ok(output)
 }
@@ -525,10 +549,9 @@ fn episode_pesdo_score(
 }
 
 fn read_events(root: &Path) -> io::Result<Vec<NormalizedEvent<String, String>>> {
-    let database_path = state::event_store_path(root);
-    let mut events: Vec<NormalizedEvent<String, String>> = if database_path.exists() {
-        let database = Connection::open_with_flags(database_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|error| io::Error::other(format!("open event store: {error}")))?;
+    let mut events: Vec<NormalizedEvent<String, String>> = if let Some(database) =
+        state::open_event_store_readonly(root)?
+    {
         let mut statement = database
             .prepare("SELECT payload_json FROM normalized_events ORDER BY occurred_at_ms, event_id")
             .map_err(|error| io::Error::other(format!("read event store: {error}")))?;
@@ -564,7 +587,6 @@ fn read_hook_events(root: &Path) -> io::Result<Vec<NormalizedEvent<String, Strin
     use hackai_schema::{PromptFeatures, ToolFeatures, UnixMillis};
     use serde_json::Value;
 
-    let directory = state::state_dir(root);
     let mut events = Vec::new();
     let project = root
         .file_name()
@@ -577,13 +599,11 @@ fn read_hook_events(root: &Path) -> io::Result<Vec<NormalizedEvent<String, Strin
         ("prompt-events.jsonl", true),
         ("harness-events.jsonl", false),
     ] {
-        let contents = match fs::read_to_string(directory.join(file)) {
-            Ok(contents) => contents,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
+        let Some(contents) = state::read_state_bytes(root, file, 536_870_912)? else {
+            continue;
         };
-        for (line_number, line) in contents.lines().enumerate() {
-            let value: Value = match serde_json::from_str(line) {
+        for (line_number, line) in contents.split(|byte| *byte == b'\n').enumerate() {
+            let value: Value = match serde_json::from_slice(line) {
                 Ok(value) => value,
                 Err(_) => continue,
             };
@@ -712,12 +732,9 @@ fn hook_tool_class(category: &str) -> ToolClass {
 }
 
 fn read_latest_timestamp(root: &Path) -> io::Result<i64> {
-    let database_path = state::event_store_path(root);
-    if !database_path.exists() {
+    let Some(database) = state::open_event_store_readonly(root)? else {
         return Ok(0);
-    }
-    let database = Connection::open_with_flags(database_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|error| io::Error::other(format!("open event store: {error}")))?;
+    };
     database
         .query_row(
             "SELECT COALESCE(MAX(occurred_at_ms), 0) FROM normalized_events",
@@ -1330,6 +1347,7 @@ fn episode_id(session: &str, started_at: i64) -> String {
 mod tests {
     use super::{
         classify_user_act, detect_failure_context, determine_agent_state, information_bucket,
+        load_formula,
     };
     use hackai_schema::{
         ActorRole, AgentState, EventId, EventKind, EventSource, NormalizedEvent, PromptFeatures,
@@ -1607,5 +1625,21 @@ mod tests {
             assert_eq!(config.pesdo.outcome.mode, OutcomeMode::Gate);
             assert_eq!(config.transition_rules.len(), 4);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn formula_loader_rejects_symlinked_and_oversized_files() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("hackai-formula-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root)?;
+        let outside = root.join("outside.toml");
+        std::fs::write(&outside, "version = 1\n")?;
+        std::os::unix::fs::symlink(&outside, root.join("formula.toml"))?;
+        assert!(load_formula(&root).is_err());
+        std::fs::remove_file(root.join("formula.toml"))?;
+        std::fs::write(root.join("formula.toml"), vec![b'x'; 1_048_577])?;
+        assert!(load_formula(&root).is_err());
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 }

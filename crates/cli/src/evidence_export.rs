@@ -6,7 +6,6 @@
 
 use crate::{processor, state};
 use hackai_schema::{DialogueTurn, VerificationState};
-use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io;
@@ -24,15 +23,12 @@ pub struct EvidenceBundle {
 
 /// Build a stable, redacted export from the repository-local event database.
 pub fn build(root: &Path) -> io::Result<Vec<EvidenceBundle>> {
-    let database_path = state::event_store_path(root);
-    if !database_path.exists() {
-        return Err(io::Error::new(
+    let database = state::open_event_store_readonly(root)?.ok_or_else(|| {
+        io::Error::new(
             io::ErrorKind::NotFound,
             "no local derived events found; run `hackai collect` or `hackai ingest` first",
-        ));
-    }
-    let database = Connection::open_with_flags(database_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|error| io::Error::other(format!("open event store: {error}")))?;
+        )
+    })?;
     let mut query = database
         .prepare(
             "SELECT event_id, occurred_at_ms, source, session_id, payload_json

@@ -17,3 +17,5 @@ path = "fuzz_targets/claude_jsonl_parser.rs"
 test = false
 doc = false
 bench = false
+
+[workspace]

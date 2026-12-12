@@ -1,10 +1,19 @@
 use crate::commands::queue_process::process_queue;
 use crate::{api, evidence_export, state};
 use sha2::Digest;
-use std::{env, fs, io, path::Path, process::Command, time::Duration};
+use std::{
+    collections::HashMap,
+    env, fs, io,
+    io::Write,
+    path::Path,
+    process::Command,
+    time::{Duration, Instant},
+};
 
 const BACKGROUND_INTERVAL_SECONDS: u64 = 300;
+const BACKGROUND_POLL_SECONDS: u64 = 1;
 const DEVICE_WORKER_ARGUMENTS: &str = "sync --device-worker";
+const MAX_QUEUED_EVIDENCE_BYTES: u64 = 64 * 1024 * 1024;
 
 pub fn cmd_sync(
     repo: &Path,
@@ -14,6 +23,7 @@ pub fn cmd_sync(
     device_worker: bool,
 ) -> io::Result<()> {
     if device_worker {
+        let mut last_sync = HashMap::<std::path::PathBuf, Instant>::new();
         loop {
             let projects = state::background_projects()?;
             for project in projects {
@@ -21,13 +31,35 @@ pub fn cmd_sync(
                     let _ = state::unregister_background_project(&project);
                     continue;
                 }
+                if api::resolve_credentials(&project)
+                    .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+                {
+                    continue;
+                }
+                let requested = match state::take_background_sync_request(&project) {
+                    Ok(requested) => requested,
+                    Err(error) => {
+                        eprintln!("Could not read sync request: {error}");
+                        false
+                    }
+                };
+                let due = last_sync.get(&project).is_none_or(|last| {
+                    last.elapsed() >= Duration::from_secs(BACKGROUND_INTERVAL_SECONDS)
+                });
+                if !requested && !due {
+                    continue;
+                }
+                last_sync.insert(project.clone(), Instant::now());
                 if let Err(error) = sync_once(&project, false)
                     && error.kind() != io::ErrorKind::WouldBlock
                 {
-                    eprintln!("Background sync failed for {}: {error}", project.display());
+                    eprintln!(
+                        "Background sync failed for {}: {error}",
+                        state::safe_terminal(&project.display().to_string())
+                    );
                 }
             }
-            std::thread::sleep(Duration::from_secs(BACKGROUND_INTERVAL_SECONDS));
+            std::thread::sleep(Duration::from_secs(BACKGROUND_POLL_SECONDS));
         }
     }
     let r = state::root(repo)?;
@@ -41,15 +73,23 @@ pub fn cmd_sync(
         return install_background_worker(&r);
     }
     if background {
+        let mut last_sync = None;
         while state::is_tracked(&r) && state::server_upload_consented(&r) {
-            if api::resolve_credentials(&r).is_ok()
-                && state::server_upload_consented(&r)
-                && let Err(error) = sync_once(&r, force)
-                && error.kind() != io::ErrorKind::WouldBlock
-            {
-                eprintln!("Background sync failed: {error}");
+            if api::resolve_credentials(&r).is_ok() {
+                let requested = state::take_background_sync_request(&r)?;
+                let due = last_sync.is_none_or(|last: Instant| {
+                    last.elapsed() >= Duration::from_secs(BACKGROUND_INTERVAL_SECONDS)
+                });
+                if (requested || due) && state::server_upload_consented(&r) {
+                    last_sync = Some(Instant::now());
+                    if let Err(error) = sync_once(&r, force)
+                        && error.kind() != io::ErrorKind::WouldBlock
+                    {
+                        eprintln!("Background sync failed: {error}");
+                    }
+                }
             }
-            std::thread::sleep(Duration::from_secs(BACKGROUND_INTERVAL_SECONDS));
+            std::thread::sleep(Duration::from_secs(BACKGROUND_POLL_SECONDS));
         }
         return Ok(());
     }
@@ -152,6 +192,12 @@ fn sync_once(r: &Path, force: bool) -> io::Result<()> {
         }
         Err(e) => {
             eprintln!("Sync failed: {e}");
+            if !should_queue_sync_failure(&e) {
+                eprintln!(
+                    "The server rejected these credentials. Local records remain available; update the account key, then run `hackai sync` again."
+                );
+                return Err(e);
+            }
             state::enqueue_sync(
                 r,
                 r,
@@ -164,56 +210,62 @@ fn sync_once(r: &Path, force: bool) -> io::Result<()> {
     }
 }
 
+fn should_queue_sync_failure(error: &io::Error) -> bool {
+    error.kind() != io::ErrorKind::PermissionDenied
+}
+
 fn sync_evidence(repo: &Path, server: &str, token: &str, account: Option<i64>) -> io::Result<()> {
     let scope = account.map_or_else(
         || format!("key:{:x}", sha2::Sha256::digest(token.as_bytes())),
         |user_id| format!("user:{user_id}"),
     );
-    let directory = state::state_dir(repo).join("evidence-queue").join(format!(
+    let account_directory = format!(
         "{:x}",
         sha2::Sha256::digest(format!("{server}\n{scope}").as_bytes()),
-    ));
+    );
+    let directory =
+        state::ensure_state_subdirectory(repo, &["evidence-queue", account_directory.as_str()])?;
     match evidence_export::build(repo) {
         Ok(bundles) => {
-            fs::create_dir_all(&directory)?;
             for bundle in bundles {
                 let id = bundle.value["bundle_id"]
                     .as_str()
                     .ok_or_else(|| io::Error::other("evidence bundle missing ID"))?;
                 let file =
                     directory.join(format!("{:x}.json", sha2::Sha256::digest(id.as_bytes())));
-                if file.with_extension("uploaded").exists() {
-                    continue;
+                match state::read_regular_file_limited(
+                    &file.with_extension("uploaded"),
+                    0,
+                    "evidence upload marker",
+                ) {
+                    Ok(_) => continue,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
                 }
-                let temp = directory.join(format!("{}.tmp", uuid::Uuid::new_v4()));
                 let bytes = serde_json::to_vec(&bundle.value).map_err(io::Error::other)?;
-                if let Err(error) =
-                    fs::write(&temp, bytes).and_then(|()| state::replace_file(&temp, &file))
-                {
-                    let _ = fs::remove_file(temp);
-                    return Err(error);
-                }
+                state::write_private_file(&directory, &file, &bytes)?;
             }
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    if !directory.is_dir() {
-        return Ok(());
-    }
-    for entry in fs::read_dir(directory)? {
+    for entry in fs::read_dir(&directory)? {
         let file = entry?.path();
         if file.extension().and_then(|extension| extension.to_str()) != Some("json") {
             continue;
         }
-        let bytes = match fs::read(&file) {
+        let bytes = match state::read_regular_file_limited(
+            &file,
+            MAX_QUEUED_EVIDENCE_BYTES,
+            "queued evidence bundle",
+        ) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
         };
         let bundle = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
         let response = api::upload_evidence_bundle(server, token, bundle)?;
-        fs::write(file.with_extension("uploaded"), [])?;
+        state::write_private_file(&directory, &file.with_extension("uploaded"), &[])?;
         if let Err(error) = fs::remove_file(file)
             && error.kind() != io::ErrorKind::NotFound
         {
@@ -231,18 +283,26 @@ fn sync_evidence(repo: &Path, server: &str, token: &str, account: Option<i64>) -
 }
 
 pub fn install_background_worker(repo: &Path) -> io::Result<()> {
-    state::register_background_project(repo)?;
     let executable = env::current_exe()?;
-    match env::consts::OS {
-        "macos" => install_launch_agent(&executable)?,
-        "linux" => install_systemd_user_service(&executable)?,
-        "windows" => install_windows_task(&executable)?,
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "automatic background sync is available on macOS, Linux, and Windows",
-            ));
+    if !matches!(env::consts::OS, "macos" | "linux" | "windows") {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "automatic background sync is available on macOS, Linux, and Windows",
+        ));
+    }
+    let added_project = state::register_background_project(repo)?;
+    let install = if env::consts::OS == "macos" {
+        install_launch_agent(&executable)
+    } else if env::consts::OS == "linux" {
+        install_systemd_user_service(&executable)
+    } else {
+        install_windows_task(&executable)
+    };
+    if let Err(error) = install {
+        if added_project {
+            let _ = remove_background_worker(repo);
         }
+        return Err(error);
     }
     println!("Background sync installed. Sync runs every {BACKGROUND_INTERVAL_SECONDS} seconds.");
     Ok(())
@@ -317,20 +377,22 @@ fn install_launch_agent(executable: &Path) -> io::Result<()> {
     let label = DEVICE_WORKER_ID;
     let plist = launch_agent_path()?;
     if let Some(directory) = plist.parent() {
-        fs::create_dir_all(directory)?;
+        ensure_worker_directory(directory)?;
     }
     remove_legacy_launch_agents(&plist)?;
     let logs = dirs::data_local_dir()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "user data directory not found"))?
         .join("hackai");
-    fs::create_dir_all(&logs)?;
+    ensure_worker_directory(&logs)?;
     let xml = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>{label}</string><key>ProgramArguments</key><array><string>{}</string><string>sync</string><string>--device-worker</string></array><key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>StandardOutPath</key><string>{}</string><key>StandardErrorPath</key><string>{}</string></dict></plist>\n",
         xml_escape(&executable.to_string_lossy()),
         xml_escape(&logs.join("background-sync.log").to_string_lossy()),
         xml_escape(&logs.join("background-sync-error.log").to_string_lossy()),
     );
-    fs::write(&plist, xml)?;
+    ensure_worker_log(&logs.join("background-sync.log"))?;
+    ensure_worker_log(&logs.join("background-sync-error.log"))?;
+    write_worker_file(&plist, xml.as_bytes())?;
     let uid = current_uid()?;
     let target = format!("gui/{uid}");
     let _ = Command::new("launchctl")
@@ -362,17 +424,20 @@ fn remove_legacy_launch_agents(current: &Path) -> io::Result<()> {
         let Some(name) = file.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
-        if file == current || !name.starts_with("app.hackclub.hackai.") || !name.ends_with(".plist")
-        {
+        if file == current || !is_legacy_launch_agent_name(name) {
             continue;
         }
-        if let Ok(xml) = fs::read_to_string(&file)
-            && let Some(project) = plist_project_path(&xml)
-        {
-            let project = Path::new(&project);
-            if state::is_tracked(project) && state::server_upload_consented(project) {
-                state::register_background_project(project)?;
-            }
+        let Ok(xml) = state::read_regular_file_limited(&file, 1_048_576, "legacy launch agent")
+            .and_then(|bytes| String::from_utf8(bytes).map_err(io::Error::other))
+        else {
+            continue;
+        };
+        let Some(project) = plist_project_path(&xml) else {
+            continue;
+        };
+        let project = Path::new(&project);
+        if state::is_tracked(project) && state::server_upload_consented(project) {
+            state::register_background_project(project)?;
         }
         let _ = Command::new("launchctl")
             .args(["bootout", &target])
@@ -383,22 +448,49 @@ fn remove_legacy_launch_agents(current: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn is_legacy_launch_agent_name(name: &str) -> bool {
+    name.strip_prefix("app.hackclub.hackai.")
+        .and_then(|value| value.strip_suffix(".plist"))
+        .is_some_and(is_legacy_project_hash)
+}
+
+fn is_legacy_systemd_service_name(name: &str) -> bool {
+    name.strip_prefix("hackai-")
+        .and_then(|value| value.strip_suffix(".service"))
+        .is_some_and(is_legacy_project_hash)
+}
+
+fn is_legacy_project_hash(value: &str) -> bool {
+    value.len() == 16
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
 fn plist_project_path(xml: &str) -> Option<String> {
     let args = xml.split("<key>ProgramArguments</key><array>").nth(1)?;
     let mut values = args.split("</array>").next()?.split("<string>").skip(1);
-    let _executable = values.next()?;
+    let decode = |value: &str| {
+        value
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+    };
+    let executable = decode(values.next()?.split("</string>").next()?);
+    if Path::new(&executable).file_name()?.to_str()? != "hackai" {
+        return None;
+    }
     let command = values.next()?.split("</string>").next()?;
     if command != "sync" {
         return None;
     }
-    let path = values.next()?.split("</string>").next()?;
-    Some(
-        path.replace("&amp;", "&")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&apos;", "'"),
-    )
+    let path = decode(values.next()?.split("</string>").next()?);
+    if values.next()?.split("</string>").next()? != "--background" {
+        return None;
+    }
+    Some(path)
 }
 
 fn systemd_argument(path: &Path) -> io::Result<String> {
@@ -433,12 +525,96 @@ fn install_systemd_user_service(executable: &Path) -> io::Result<()> {
     let directory = systemd_directory()?;
     let service = "hackai-background.service";
     let unit = systemd_unit(executable)?;
-    fs::create_dir_all(&directory)?;
+    ensure_worker_directory(&directory)?;
     remove_legacy_systemd_services(&directory, service)?;
-    fs::write(directory.join(service), unit)?;
+    write_worker_file(&directory.join(service), unit.as_bytes())?;
     systemctl_user(&["daemon-reload"])?;
     systemctl_user(&["enable", service])?;
     systemctl_user(&["restart", service])
+}
+
+fn ensure_worker_directory(directory: &Path) -> io::Result<()> {
+    fs::create_dir_all(directory)?;
+    let metadata = fs::symlink_metadata(directory)?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "HackAI background worker path must be a real directory",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn ensure_worker_log(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "HackAI background log path must be a regular file",
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            options.open(path)?.sync_all()?;
+        }
+        Err(error) => return Err(error),
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+fn write_worker_file(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "worker file has no parent"))?;
+    ensure_worker_directory(parent)?;
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "HackAI background worker file must be a regular file",
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let temporary = parent.join(format!(".hackai-worker-{}.tmp", uuid::Uuid::new_v4()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temporary)?;
+    let result = file.write_all(contents).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(error) = result {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    if let Err(error) = state::replace_file(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn remove_legacy_systemd_services(directory: &Path, current: &str) -> io::Result<()> {
@@ -448,16 +624,21 @@ fn remove_legacy_systemd_services(directory: &Path, current: &str) -> io::Result
         let Some(name) = file.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
-        if name == current || !name.starts_with("hackai-") || !name.ends_with(".service") {
+        if name == current || !is_legacy_systemd_service_name(name) {
             continue;
         }
-        if let Ok(contents) = fs::read_to_string(&file)
-            && let Some(project) = systemd_project_path(&contents)
-        {
-            let project = Path::new(&project);
-            if state::is_tracked(project) && state::server_upload_consented(project) {
-                state::register_background_project(project)?;
-            }
+        let Ok(contents) =
+            state::read_regular_file_limited(&file, 1_048_576, "legacy systemd unit")
+                .and_then(|bytes| String::from_utf8(bytes).map_err(io::Error::other))
+        else {
+            continue;
+        };
+        let Some(project) = systemd_project_path(&contents) else {
+            continue;
+        };
+        let project = Path::new(&project);
+        if state::is_tracked(project) && state::server_upload_consented(project) {
+            state::register_background_project(project)?;
         }
         let _ = systemctl_user(&["disable", "--now", name]);
         fs::remove_file(file)?;
@@ -469,7 +650,14 @@ fn systemd_project_path(unit: &str) -> Option<String> {
     let command = unit
         .lines()
         .find_map(|line| line.strip_prefix("ExecStart="))?;
-    let args = command.split_once(" sync ")?.1;
+    let (executable, args) = command.split_once(" sync ")?;
+    let executable = executable
+        .strip_prefix(':')
+        .unwrap_or(executable)
+        .trim_matches('"');
+    if Path::new(executable).file_name()?.to_str()? != "hackai" {
+        return None;
+    }
     let path = args.strip_suffix(" --background")?;
     Some(
         path.trim_matches('"')
@@ -498,7 +686,16 @@ const WINDOWS_INSTALL_TASK: &str = r#"
 $ErrorActionPreference = 'Stop'
 $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
 $name = $env:HACKAI_TASK_NAME + '-' + $identity.User.Value
-$legacy = Get-ScheduledTask -TaskPath '\' -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'HackAI-*' -and $_.TaskName -ne $name }
+$legacy = @()
+foreach ($task in (Get-ScheduledTask -TaskPath '\' -ErrorAction SilentlyContinue)) {
+  if ($task.TaskName -notmatch '^HackAI-[a-f0-9]{16}$' -or
+      $task.Principal.UserId -notin @($identity.Name, $identity.User.Value)) { continue }
+  $oldAction = $task.Actions | Where-Object {
+    $_.Execute -match '(?i)(^|[\\/])hackai(?:\.exe)?$' -and
+    $_.Arguments -match '^\s*sync\s+".+"\s+--background\s*$'
+  }
+  if ($oldAction) { $legacy += $task }
+}
 foreach ($task in $legacy) {
   if ($task.State -eq 'Running') { Stop-ScheduledTask -InputObject $task }
   Unregister-ScheduledTask -InputObject $task -Confirm:$false
@@ -517,7 +714,8 @@ Start-ScheduledTask -TaskName $name -TaskPath '\'
 const WINDOWS_REMOVE_TASK: &str = r#"
 $ErrorActionPreference = 'Stop'
 $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-foreach ($task in (Get-ScheduledTask -TaskPath '\' -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'HackAI-*' })) {
+$name = 'HackAI-Background-' + $sid
+foreach ($task in (Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction SilentlyContinue)) {
   if ($task.State -eq 'Running') { Stop-ScheduledTask -InputObject $task }
   Unregister-ScheduledTask -InputObject $task -Confirm:$false
 }
@@ -536,10 +734,13 @@ fn migrate_windows_projects() -> io::Result<()> {
 $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $current = 'HackAI-Background-' + $sid
 $paths = @()
-foreach ($task in (Get-ScheduledTask -TaskPath '\' -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'HackAI-*' -and $_.TaskName -ne $current })) {
+foreach ($task in (Get-ScheduledTask -TaskPath '\' -ErrorAction SilentlyContinue | Where-Object {
+  $_.TaskName -match '^HackAI-[a-f0-9]{16}$' -and $_.TaskName -ne $current -and
+  $_.Principal.UserId -in @([System.Security.Principal.WindowsIdentity]::GetCurrent().Name, $sid)
+})) {
   foreach ($action in $task.Actions) {
-    if ($action.Arguments -match 'sync\s+"([^"]+)"\s+--background') { $paths += $Matches[1] }
-    elseif ($action.Arguments -match 'sync\s+(\S+)\s+--background') { $paths += $Matches[1] }
+    if ($action.Execute -notmatch '(?i)(^|[\\/])hackai(?:\.exe)?$') { continue }
+    if ($action.Arguments -match '^\s*sync\s+"([^"]+)"\s+--background\s*$') { $paths += $Matches[1] }
   }
 }
 ConvertTo-Json -Compress -InputObject ([pscustomobject]@{ paths = @($paths) })
@@ -631,6 +832,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rejected_credentials_do_not_create_retry_snapshots() {
+        assert!(!should_queue_sync_failure(&io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "HTTP 401",
+        )));
+        assert!(should_queue_sync_failure(&io::Error::other("HTTP 503")));
+    }
+
+    #[test]
     fn concurrent_sync_cannot_take_project_lock() -> io::Result<()> {
         let root = env::temp_dir().join(format!("hackai-sync-{}", uuid::Uuid::new_v4()));
         let first = state::acquire_sync_lock(&root)?;
@@ -647,6 +857,59 @@ mod tests {
     fn windows_worker_uses_shared_device_worker_arguments() {
         assert_eq!(DEVICE_WORKER_ARGUMENTS, "sync --device-worker");
         assert!(WINDOWS_INSTALL_TASK.contains("$env:HACKAI_TASK_ARGUMENTS"));
+        assert!(WINDOWS_INSTALL_TASK.contains("'^HackAI-[a-f0-9]{16}$'"));
+        assert!(WINDOWS_INSTALL_TASK.contains("--background\\s*$"));
+        assert!(WINDOWS_REMOVE_TASK.contains("$name = 'HackAI-Background-' + $sid"));
+        assert!(!WINDOWS_REMOVE_TASK.contains("TaskName -like 'HackAI-*'"));
+        assert!(is_legacy_project_hash("0123456789abcdef"));
+        assert!(!is_legacy_project_hash("my-helper"));
+    }
+
+    #[test]
+    fn legacy_worker_cleanup_only_matches_previous_hackai_names() {
+        assert!(is_legacy_launch_agent_name(
+            "app.hackclub.hackai.0123456789abcdef.plist"
+        ));
+        assert!(!is_legacy_launch_agent_name(
+            "app.hackclub.hackai.user-agent.plist"
+        ));
+        assert!(is_legacy_systemd_service_name(
+            "hackai-0123456789abcdef.service"
+        ));
+        assert!(!is_legacy_systemd_service_name("hackai-backup.service"));
+        assert!(!is_legacy_project_hash("0123456789ABCDEf"));
+    }
+
+    #[test]
+    fn legacy_launch_agent_parser_requires_hackai_background_command() {
+        let valid = r#"<key>ProgramArguments</key><array><string>/Users/me/bin/hackai</string><string>sync</string><string>/Users/me/Repo &amp; Stuff</string><string>--background</string></array>"#;
+        assert_eq!(
+            plist_project_path(valid).as_deref(),
+            Some("/Users/me/Repo & Stuff")
+        );
+        assert!(plist_project_path(
+            "<key>ProgramArguments</key><array><string>/tmp/other</string><string>sync</string><string>/tmp/project</string><string>--background</string></array>"
+        )
+        .is_none());
+        assert!(plist_project_path(
+            "<key>ProgramArguments</key><array><string>/tmp/hackai</string><string>sync</string><string>--device-worker</string></array>"
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn legacy_systemd_parser_requires_hackai_background_command() {
+        let valid = "[Service]\nExecStart=:\"/opt/HackAI bin/hackai\" sync \"/tmp/Project %%n $HOME\" --background\n";
+        assert_eq!(
+            systemd_project_path(valid).as_deref(),
+            Some("/tmp/Project %n $HOME")
+        );
+        assert!(
+            systemd_project_path(
+                "[Service]\nExecStart=/opt/other sync /tmp/project --background\n"
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -655,6 +918,50 @@ mod tests {
         assert!(unit.contains("ExecStart=:\"/opt/HackAI bin/hackai\" sync --device-worker"));
         assert!(systemd_argument(Path::new("/tmp/one\ntwo")).is_err());
         assert!(unit.contains("Restart=on-failure"));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worker_config_writes_replace_links_without_touching_targets() -> io::Result<()> {
+        let root = env::temp_dir().join(format!("hackai-worker-path-{}", uuid::Uuid::new_v4()));
+        let directory = root.join("config");
+        fs::create_dir_all(&directory)?;
+        let outside = root.join("outside");
+        fs::write(&outside, b"keep")?;
+        let config = directory.join("worker.plist");
+        std::os::unix::fs::symlink(&outside, &config)?;
+
+        let error = write_worker_file(&config, b"new config")
+            .err()
+            .ok_or_else(|| io::Error::other("worker config symlink unexpectedly accepted"))?;
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read(&outside)?, b"keep");
+
+        fs::remove_file(&config)?;
+        write_worker_file(&config, b"first")?;
+        write_worker_file(&config, b"second")?;
+        assert_eq!(fs::read(&config)?, b"second");
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worker_logs_reject_symbolic_links() -> io::Result<()> {
+        let root = env::temp_dir().join(format!("hackai-worker-log-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root)?;
+        let outside = root.join("outside");
+        fs::write(&outside, b"keep")?;
+        let log = root.join("worker.log");
+        std::os::unix::fs::symlink(&outside, &log)?;
+
+        let error = ensure_worker_log(&log)
+            .err()
+            .ok_or_else(|| io::Error::other("worker log symlink unexpectedly accepted"))?;
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read(&outside)?, b"keep");
+        fs::remove_dir_all(root)?;
         Ok(())
     }
 }

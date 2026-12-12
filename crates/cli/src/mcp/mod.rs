@@ -11,6 +11,16 @@ fn mcp_error(id: Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
 
+fn request_sync(repo: &Path) -> String {
+    if !crate::state::server_upload_consented(repo) {
+        return "Saved locally. Server sync is disabled for this project.".to_owned();
+    }
+    match crate::state::request_background_sync(repo) {
+        Ok(()) => "Immediate sync requested; the dashboard refreshes when the server accepts the update.".to_owned(),
+        Err(_) => "Saved locally. Immediate sync could not be requested; the next scheduled sync will upload it.".to_owned(),
+    }
+}
+
 pub fn run_mcp() -> io::Result<()> {
     let stdin = io::stdin();
     let mut stdout = io::stdout().lock();
@@ -64,7 +74,7 @@ pub fn run_mcp() -> io::Result<()> {
                     "tools": [
                         {
                             "name": "annotate",
-                            "description": "Record constructive feedback, an evidence-backed advisory annotation, or both. Feedback requires opt-in and syncs in the background. Keep feedback under 50 words and omit prompt text, code, paths, secrets, and quotes. Annotations are advisory and never raise credit.",
+                            "description": "Record constructive feedback, an evidence-backed advisory annotation, or both. Feedback requires opt-in. Each call requests an immediate project sync when server upload is enabled. Keep feedback under 50 words and omit prompt text, code, paths, secrets, and quotes. Annotations are advisory and never raise credit.",
                             "inputSchema": {
                                 "type": "object",
                                 "additionalProperties": false,
@@ -186,7 +196,7 @@ pub fn run_mcp() -> io::Result<()> {
                         match write_user_feedback(&repo, feedback) {
                             Ok(()) => mcp_response(
                                 id,
-                                json!({"content": [{"type": "text", "text": "Feedback recorded locally and will be uploaded by the next background sync."}]}),
+                                json!({"content": [{"type": "text", "text": format!("Feedback recorded locally. {}", request_sync(&repo))}]}),
                             ),
                             Err(error) => mcp_response(
                                 id,
@@ -336,6 +346,9 @@ pub fn run_mcp() -> io::Result<()> {
                                         }
                                     }
                                 }
+                                content.push(json!({
+                                    "type": "text", "text": request_sync(&repo)
+                                }));
                                 mcp_response(
                                     id,
                                     json!({"content": content, "isError": feedback_failed}),

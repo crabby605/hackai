@@ -32,7 +32,7 @@ function bounds(range: Range, customDays: number) {
   return { from: new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1 - days).getTime(), to: end }
 }
 
-export function DashboardUsageOverview({ initial, initialPartial = false, demo = false, syncLabel }: { initial: DashboardUsage; initialPartial?: boolean; demo?: boolean; syncLabel: string }) {
+export function DashboardUsageOverview({ initial, initialPartial = false, demo = false, syncLabel, targetUserId }: { initial: DashboardUsage; initialPartial?: boolean; demo?: boolean; syncLabel: string; targetUserId?: number }) {
   const chartId = useId()
   const [selectedRange, setSelectedRange] = useState<Range>("7d")
   const [customDays, setCustomDays] = useState(21)
@@ -59,6 +59,7 @@ export function DashboardUsageOverview({ initial, initialPartial = false, demo =
       request = controller
       const selected = bounds(selectedRange, customDays)
       const params = new URLSearchParams({ timezone_offset_minutes: String(new Date().getTimezoneOffset()) })
+      if (targetUserId != null) params.set("user_id", String(targetUserId))
       if (selected.from != null && selected.to != null) {
         params.set("from_ms", String(selected.from))
         params.set("to_ms", String(selected.to))
@@ -87,7 +88,7 @@ export function DashboardUsageOverview({ initial, initialPartial = false, demo =
       request?.abort()
       window.removeEventListener(DASHBOARD_SYNC_EVENT, refreshUsage)
     }
-  }, [customDays, demo, selectedRange])
+  }, [customDays, demo, selectedRange, targetUserId])
   const latest = usage.comparison.latest
   const previous = usage.comparison.previous
   const chartData = (() => {

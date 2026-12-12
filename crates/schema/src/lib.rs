@@ -4,6 +4,7 @@
 pub mod routes {
     pub const PAIR: &str = "/api/v1/cli/pairings";
     pub const PAIR_STATUS: &str = "/api/v1/cli/pairings/status";
+    pub const UPLOAD_KEY: &str = "/api/v1/me/upload-key";
     pub const ME: &str = "/api/v1/me";
     pub const MAX_TRANSCRIPT_TURNS: usize = 10_000;
     pub const UPLOAD: &str = "/api/v2/upload";

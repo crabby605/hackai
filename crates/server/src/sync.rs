@@ -5,12 +5,15 @@
 //! events and derived records from local `.git/hackai/` state.
 
 use axum::{
+    body::Bytes,
     extract::State,
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Json, Response},
     routing::post,
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::Row;
 
 use crate::AppState;
@@ -468,6 +471,7 @@ pub struct LocalEventId(pub String);
 pub struct SyncResponse {
     pub api_version: &'static str,
     pub status: &'static str,
+    pub device_verified: bool,
     pub project_id: i64,
     pub user_id: i64,
     pub repository_id: Option<i64>,
@@ -526,7 +530,7 @@ async fn sync_bulk(
     }
     let mut results = Vec::with_capacity(req.batches.len());
     for batch in req.batches {
-        let Json(result) = sync(State(state.clone()), headers.clone(), Json(batch)).await?;
+        let Json(result) = sync_inner(state.clone(), headers.clone(), batch, None).await?;
         results.push(result);
     }
     Ok(Json(BulkSyncResponse {
@@ -540,9 +544,7 @@ async fn sync_legacy(
     headers: HeaderMap,
     Json(req): Json<SyncRequest>,
 ) -> Result<Response, StatusCode> {
-    let mut response = sync(State(state), headers, Json(req))
-        .await?
-        .into_response();
+    let mut response = sync_inner(state, headers, req, None).await?.into_response();
     response
         .headers_mut()
         .insert("deprecation", HeaderValue::from_static("true"));
@@ -562,7 +564,234 @@ async fn sync_legacy(
 async fn sync(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(req): Json<SyncRequest>,
+    body: Bytes,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"))
+    {
+        return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    let req: SyncRequest =
+        serde_json::from_slice(&body).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+    let digest = format!("{:x}", Sha256::digest(&body));
+    let batch = req.batch_id.clone();
+    let Json(result) = sync_inner(state, headers, req, Some(&digest)).await?;
+    let mut response =
+        serde_json::to_value(&result).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if result.device_verified {
+        let claims = serde_json::json!({
+            "type": "hackai-upload-receipt-v1",
+            "status": "received",
+            "account_id": result.user_id.to_string(),
+            "project_id": result.project_id.to_string(),
+            "batch_id": batch,
+            "body_sha256": digest,
+            "received_at_unix_ms": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?.as_millis(),
+        });
+        if let Some(receipt) = sign_upload_receipt(claims).await? {
+            response["upload_receipt"] = receipt;
+        }
+    }
+    Ok(Json(response))
+}
+
+pub(crate) async fn sign_upload_receipt(
+    claims: serde_json::Value,
+) -> Result<Option<serde_json::Value>, StatusCode> {
+    let Ok(url) = std::env::var("HACKAI_RECEIPT_KMS_URL") else {
+        return if signed_uploads_required(
+            std::env::var("HACKAI_REQUIRE_SIGNED_UPLOADS")
+                .ok()
+                .as_deref(),
+        ) {
+            Err(StatusCode::SERVICE_UNAVAILABLE)
+        } else {
+            Ok(None)
+        };
+    };
+    let token =
+        std::env::var("HACKAI_RECEIPT_KMS_TOKEN").map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let key =
+        std::env::var("HACKAI_RECEIPT_KMS_KEY_ID").map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let mut endpoint = reqwest::Url::parse(&url).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if endpoint.scheme() != "https"
+        || endpoint.host_str().is_none()
+        || !endpoint.username().is_empty()
+        || endpoint.password().is_some()
+        || uuid::Uuid::parse_str(&key).is_err()
+    {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    endpoint
+        .path_segments_mut()
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .clear()
+        .extend(["v1", "keys", &key, "sign"]);
+    endpoint.set_query(None);
+    endpoint.set_fragment(None);
+    let message = STANDARD
+        .encode(serde_json::to_vec(&claims).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?);
+    let response = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .post(endpoint)
+        .bearer_auth(token)
+        .json(&serde_json::json!({"message_base64": message}))
+        .send()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .error_for_status()
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    const MAX_KMS_RESPONSE_BYTES: usize = 16_384;
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_KMS_RESPONSE_BYTES as u64)
+    {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let mut response = response;
+    let mut response_bytes = Vec::with_capacity(
+        response
+            .content_length()
+            .unwrap_or(0)
+            .min(MAX_KMS_RESPONSE_BYTES as u64) as usize,
+    );
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    {
+        if response_bytes.len().saturating_add(chunk.len()) > MAX_KMS_RESPONSE_BYTES {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        response_bytes.extend_from_slice(&chunk);
+    }
+    let signed: serde_json::Value =
+        serde_json::from_slice(&response_bytes).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if signed.get("algorithm").and_then(serde_json::Value::as_str) != Some("ML-DSA-65")
+        || signed
+            .get("message_base64")
+            .and_then(serde_json::Value::as_str)
+            != Some(message.as_str())
+    {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let returned_key = signed
+        .get("key_id")
+        .and_then(serde_json::Value::as_str)
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    if returned_key != key {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let signature = signed
+        .get("signature_base64url")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| {
+            value.len() == 4412
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        })
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let version = signed
+        .get("version")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|version| *version > 0)
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(Some(serde_json::json!({
+        "algorithm": "ML-DSA-65", "key_id": key, "key_version": version,
+        "message_base64": message, "signature_base64url": signature,
+    })))
+}
+
+pub(crate) async fn verify_upload_device(
+    state: &AppState,
+    headers: &HeaderMap,
+    user_id: i64,
+    digest: Option<&str>,
+    batch: Option<&str>,
+    endpoint: &str,
+) -> Result<bool, StatusCode> {
+    let required = signed_uploads_required(
+        std::env::var("HACKAI_REQUIRE_SIGNED_UPLOADS")
+            .ok()
+            .as_deref(),
+    );
+    let Some(token) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(str::trim)
+    else {
+        return if required {
+            Err(StatusCode::UNAUTHORIZED)
+        } else {
+            Ok(false)
+        };
+    };
+    let token_hash = Sha256::digest(token.as_bytes());
+    let key = sqlx::query_scalar::<_, Option<Vec<u8>>>(
+        "SELECT upload_public_key FROM api_keys WHERE user_id = $1 AND token_hash = $2 AND revoked_at IS NULL",
+    ).bind(user_id).bind(token_hash.as_slice()).fetch_optional(&state.db).await
+        .map_err(|error| sync_db_error(&error))?.ok_or(StatusCode::UNAUTHORIZED)?;
+    let Some(key) = key else {
+        return if required {
+            Err(StatusCode::UNAUTHORIZED)
+        } else {
+            Ok(false)
+        };
+    };
+    let digest = digest.ok_or(StatusCode::UNAUTHORIZED)?;
+    let signature = headers
+        .get("x-hackai-upload-signature")
+        .and_then(|v| v.to_str().ok())
+        .filter(|value| value.len() == 4412)
+        .and_then(|value| STANDARD.decode(value).ok())
+        .filter(|value| value.len() == 3309)
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let message = device_signature_message(&token_hash, endpoint, digest);
+    aws_lc_rs::signature::UnparsedPublicKey::new(&aws_lc_rs::signature::ML_DSA_65, key)
+        .verify(message.as_bytes(), &signature)
+        .map_err(|_| StatusCode::UNAUTHORIZED)?;
+    let batch = batch
+        .filter(|value| safe_metadata(value, 128))
+        .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+    let claim = sqlx::query_scalar::<_, String>(
+        "INSERT INTO upload_claims (user_id, batch_id, body_sha256) VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, batch_id) DO UPDATE SET body_sha256 = upload_claims.body_sha256
+         WHERE upload_claims.body_sha256 = EXCLUDED.body_sha256 RETURNING body_sha256",
+    )
+    .bind(user_id)
+    .bind(batch)
+    .bind(digest)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|error| sync_db_error(&error))?;
+    claim.map(|_| true).ok_or(StatusCode::CONFLICT)
+}
+
+fn signed_uploads_required(setting: Option<&str>) -> bool {
+    setting != Some("0")
+}
+
+fn device_signature_message(token_hash: &[u8], endpoint: &str, body_hash: &str) -> String {
+    format!(
+        "hackai-upload-v3\nPOST\n{endpoint}\n{}\n{body_hash}",
+        hex::encode(token_hash)
+    )
+}
+
+async fn sync_inner(
+    state: AppState,
+    headers: HeaderMap,
+    mut req: SyncRequest,
+    digest: Option<&str>,
 ) -> Result<Json<SyncResponse>, StatusCode> {
     // Validate the complete request before writing anything. This keeps an
     // invalid child record from being silently skipped while the CLI advances
@@ -601,6 +830,20 @@ async fn sync(
     let user_id: i64 = user_row
         .try_get("id")
         .map_err(|error| sync_db_error(&error))?;
+
+    let upload_claim_id = req.batch_id.as_deref().map(|id| format!("sync:{id}"));
+    let device_verified = verify_upload_device(
+        &state,
+        &headers,
+        user_id,
+        digest,
+        upload_claim_id.as_deref(),
+        hackai_schema::routes::UPLOAD,
+    )
+    .await?;
+    if device_verified {
+        req.batch_id = req.batch_id.map(|id| format!("signed:{id}"));
+    }
 
     if !valid_hardware_hashes(&req.hardware_hashes)
         || !valid_environment_class(&req.environment_class)
@@ -756,6 +999,7 @@ async fn sync(
             return Ok(Json(SyncResponse {
                 api_version: "v2",
                 status: "synced",
+                device_verified,
                 project_id,
                 user_id,
                 repository_id,
@@ -825,6 +1069,7 @@ async fn sync(
             return Ok(Json(SyncResponse {
                 api_version: "v2",
                 status: "synced",
+                device_verified,
                 project_id,
                 user_id,
                 repository_id,
@@ -1186,6 +1431,32 @@ async fn sync(
 
     tx.commit().await.map_err(|error| sync_db_error(&error))?;
 
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_millis() as i64)
+        .unwrap_or_default();
+    let latest_active_session_start = req
+        .episodes
+        .iter()
+        .filter(|episode| {
+            episode.ended_at.0 <= now_ms.saturating_add(60_000)
+                && now_ms.saturating_sub(episode.ended_at.0) <= 15 * 60 * 1000
+        })
+        .max_by_key(|episode| episode.ended_at.0)
+        .map(|episode| episode.started_at.0);
+    if let Some(started_at_ms) = latest_active_session_start {
+        let slack_state = state.clone();
+        tokio::spawn(async move {
+            crate::slack_status::update_after_sync(
+                &slack_state,
+                user_id,
+                project_id,
+                started_at_ms,
+            )
+            .await;
+        });
+    }
+
     state
         .sse_hub
         .publish(
@@ -1203,6 +1474,7 @@ async fn sync(
     Ok(Json(SyncResponse {
         api_version: "v2",
         status: "synced",
+        device_verified,
         project_id,
         user_id,
         repository_id,
@@ -1520,6 +1792,64 @@ fn episode_claims_within_bounds(episode: &LocalEpisode) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_signature_binds_method_route_credential_and_body() {
+        let token_hash = [0xab; 32];
+        let sync = device_signature_message(&token_hash, hackai_schema::routes::UPLOAD, "bodyhash");
+        let evidence =
+            device_signature_message(&token_hash, hackai_schema::routes::EVIDENCE, "bodyhash");
+        assert_eq!(
+            sync,
+            format!(
+                "hackai-upload-v3\nPOST\n{}\n{}\nbodyhash",
+                hackai_schema::routes::UPLOAD,
+                "ab".repeat(32)
+            )
+        );
+        assert_ne!(sync, evidence);
+        assert_ne!(
+            sync,
+            device_signature_message(&[0xac; 32], hackai_schema::routes::UPLOAD, "bodyhash")
+        );
+        assert_ne!(
+            sync,
+            device_signature_message(&token_hash, hackai_schema::routes::UPLOAD, "otherhash")
+        );
+    }
+
+    #[test]
+    fn mldsa_upload_proof_uses_the_expected_wire_sizes() {
+        use aws_lc_rs::signature::{KeyPair, ML_DSA_65, ML_DSA_65_SIGNING, PqdsaKeyPair};
+
+        let key = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING);
+        assert!(key.is_ok());
+        let Ok(key) = key else { return };
+        let public_key = key.public_key();
+        assert_eq!(public_key.as_ref().len(), 1952);
+
+        let message =
+            device_signature_message(&[0xab; 32], hackai_schema::routes::UPLOAD, "bodyhash");
+        let mut signature = vec![0; ML_DSA_65_SIGNING.signature_len()];
+        let signed = key.sign(message.as_bytes(), &mut signature);
+        assert!(signed.is_ok());
+        let Ok(signature_length) = signed else { return };
+        signature.truncate(signature_length);
+        assert_eq!(signature.len(), 3309);
+        assert!(
+            aws_lc_rs::signature::UnparsedPublicKey::new(&ML_DSA_65, public_key.as_ref())
+                .verify(message.as_bytes(), &signature)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn signed_uploads_are_required_unless_explicitly_disabled() {
+        assert!(signed_uploads_required(None));
+        assert!(signed_uploads_required(Some("1")));
+        assert!(signed_uploads_required(Some("true")));
+        assert!(!signed_uploads_required(Some("0")));
+    }
 
     #[test]
     fn banned_hardware_is_deduplicated_for_review() {

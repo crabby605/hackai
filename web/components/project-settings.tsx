@@ -1,22 +1,30 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet"
 
-export function ProjectSettings({ projectId, initialName, initialGitUrl, initialStatsShared }: { projectId: string; initialName: string; initialGitUrl: string | null; initialStatsShared: boolean | null }) {
+type Program = { id: number; name: string; slug: string }
+
+export function ProjectSettings({ projectId, initialName, initialGitUrl, initialStatsShared, yswsProgram, initialYswsProgramId = null, initialYswsOptIn = false }: { projectId: string; initialName: string; initialGitUrl: string | null; initialStatsShared: boolean | null; yswsProgram?: string | null; initialYswsProgramId?: number | null; initialYswsOptIn?: boolean }) {
   const [name, setName] = useState(initialName)
   const [gitUrl, setGitUrl] = useState(initialGitUrl ?? "")
   const initialSharing = initialStatsShared === null ? "profile" : initialStatsShared ? "include" : "exclude"
   const [statsSharing, setStatsSharing] = useState(initialSharing)
+  const [yswsOptIn, setYswsOptIn] = useState(initialYswsOptIn)
+  const [programId, setProgramId] = useState(initialYswsProgramId == null ? "" : String(initialYswsProgramId))
+  const [programs, setPrograms] = useState<Program[]>([])
   const [status, setStatus] = useState("")
   const [saving, setSaving] = useState(false)
+  useEffect(() => {
+    fetch("/api/v1/ysws/program-catalog", { credentials: "include" }).then(response => response.ok ? response.json() : []).then((items: Program[]) => setPrograms(items)).catch(() => setPrograms([]))
+  }, [])
   async function save() {
     setSaving(true)
     setStatus("")
     try {
-      const response = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}`, { method: "PATCH", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, ...(gitUrl !== (initialGitUrl ?? "") ? { git_url: gitUrl } : {}), ...(statsSharing !== initialSharing ? { stats_sharing: statsSharing } : {}) }) })
+      const response = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}`, { method: "PATCH", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, ...(gitUrl !== (initialGitUrl ?? "") ? { git_url: gitUrl } : {}), ...(statsSharing !== initialSharing ? { stats_sharing: statsSharing } : {}), ...(programId !== (initialYswsProgramId == null ? "" : String(initialYswsProgramId)) ? { ysws_program_id: programId ? Number(programId) : null, ysws_review_opt_in: false } : (yswsOptIn !== initialYswsOptIn ? { ysws_review_opt_in: yswsOptIn } : {})) }) })
       if (!response.ok) throw new Error("save failed")
       setStatus("Saved. Refreshing project…")
       window.location.reload()
@@ -31,5 +39,8 @@ export function ProjectSettings({ projectId, initialName, initialGitUrl, initial
         <option value="exclude">Always exclude</option>
       </select>
       <span className="text-muted-foreground">Shares credited time and session count. Always include shares these totals even when your profile is private.</span>
-    </label>{status && <p className="text-sm text-muted-foreground" role="status">{status}</p>}</div><SheetFooter><Button onClick={save} disabled={saving || !name.trim()}>{saving ? "Saving…" : "Save changes"}</Button></SheetFooter></SheetContent></Sheet>
+    </label>
+    <label className="grid gap-2 text-sm font-medium" htmlFor="project-ysws-program">YSWS program<select id="project-ysws-program" className="rounded-md border bg-background px-2 py-2" value={programId} onChange={event => { setProgramId(event.target.value); if (event.target.value !== (initialYswsProgramId == null ? "" : String(initialYswsProgramId))) setYswsOptIn(false) }}><option value="">No program</option>{programs.map(program => <option key={program.id} value={String(program.id)}>{program.name}</option>)}</select><span className="text-xs text-muted-foreground">Choose the program this project is part of. Changing the program clears reviewer assignments; you can opt in again after saving.</span></label>
+    {(programId || yswsProgram) && <label className="flex items-start gap-3 rounded-lg border p-3 text-sm"><input type="checkbox" checked={yswsOptIn} disabled={programId !== (initialYswsProgramId == null ? "" : String(initialYswsProgramId))} onChange={event => setYswsOptIn(event.target.checked)} className="mt-1" /><span><b>Share with {programs.find(program => String(program.id) === programId)?.name ?? yswsProgram} reviewers</b><span className="mt-1 block text-muted-foreground">Share this project’s derived session times and review summaries with reviewers assigned to this project. Prompts, code, file paths, and tool output are not shared. You can turn this off any time.</span></span></label>}
+    {status && <p className="text-sm text-muted-foreground" role="status">{status}</p>}</div><SheetFooter><Button onClick={save} disabled={saving || !name.trim()}>{saving ? "Saving…" : "Save changes"}</Button></SheetFooter></SheetContent></Sheet>
 }

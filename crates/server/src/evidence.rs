@@ -6,9 +6,9 @@
 //! not accept prompt text, code, paths, tool output, or arbitrary JSON metadata.
 
 use axum::{
-    Json,
+    body::Bytes,
     extract::{Path, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::Json as ResponseJson,
     routing::{get, post},
 };
@@ -333,8 +333,19 @@ pub fn routes() -> axum::Router<AppState> {
 async fn ingest_bundle(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(request): Json<EvidenceBundleRequest>,
-) -> Result<ResponseJson<EvidenceBundleResponse>, StatusCode> {
+    body: Bytes,
+) -> Result<ResponseJson<serde_json::Value>, StatusCode> {
+    if !headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"))
+    {
+        return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    let body_sha256 = format!("{:x}", Sha256::digest(&body));
+    let request: EvidenceBundleRequest =
+        serde_json::from_slice(&body).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
     validate_bundle(&request).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
     let sub = crate::auth::extract_current_user(&state.auth, &state.db, &headers)
         .await
@@ -350,6 +361,16 @@ async fn ingest_bundle(
         .ok_or(StatusCode::UNAUTHORIZED)?
         .try_get("id")
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let bundle_claim_id = format!("evidence:{}", request.bundle_id);
+    let device_verified = crate::sync::verify_upload_device(
+        &state,
+        &headers,
+        user_id,
+        Some(&body_sha256),
+        Some(&bundle_claim_id),
+        hackai_schema::routes::EVIDENCE,
+    )
+    .await?;
     let key = receipt_key();
     let records = request
         .events
@@ -395,12 +416,18 @@ async fn ingest_bundle(
             .commit()
             .await
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        return Ok(ResponseJson(EvidenceBundleResponse {
-            status: "already_ingested",
-            bundle_id: request.bundle_id,
-            events_stored: 0,
-            integrity_receipt: existing,
-        }));
+        return evidence_upload_response(
+            EvidenceBundleResponse {
+                status: "already_ingested",
+                bundle_id: request.bundle_id,
+                events_stored: 0,
+                integrity_receipt: existing,
+            },
+            device_verified,
+            user_id,
+            &body_sha256,
+        )
+        .await;
     };
     let bundle_id: i64 = bundle
         .try_get("id")
@@ -414,12 +441,45 @@ async fn ingest_bundle(
         .commit()
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(ResponseJson(EvidenceBundleResponse {
-        status: "ingested",
-        bundle_id: request.bundle_id,
-        events_stored: request.events.len(),
-        integrity_receipt: receipt,
-    }))
+    evidence_upload_response(
+        EvidenceBundleResponse {
+            status: "ingested",
+            bundle_id: request.bundle_id,
+            events_stored: request.events.len(),
+            integrity_receipt: receipt,
+        },
+        device_verified,
+        user_id,
+        &body_sha256,
+    )
+    .await
+}
+
+async fn evidence_upload_response(
+    response: EvidenceBundleResponse,
+    device_verified: bool,
+    user_id: i64,
+    body_sha256: &str,
+) -> Result<ResponseJson<serde_json::Value>, StatusCode> {
+    let claims = serde_json::json!({
+        "type": "hackai-upload-receipt-v1",
+        "record_kind": "evidence_bundle",
+        "status": "received",
+        "account_id": user_id.to_string(),
+        "bundle_id": response.bundle_id.clone(),
+        "body_sha256": body_sha256,
+        "received_at_unix_ms": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .as_millis(),
+    });
+    let mut value =
+        serde_json::to_value(response).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    value["device_verified"] = serde_json::Value::Bool(device_verified);
+    if device_verified && let Some(receipt) = crate::sync::sign_upload_receipt(claims).await? {
+        value["upload_receipt"] = receipt;
+    }
+    Ok(ResponseJson(value))
 }
 
 async fn list_mine(

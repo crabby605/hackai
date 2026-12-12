@@ -21,7 +21,7 @@ import {
 import { Activity, LayoutDashboard, BarChart3, CircleDot, FolderGit2, CircleHelp, LogOut, Settings, ShieldCheck } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
-interface Viewer { display_name: string | null; username: string; email: string | null; country_code: string | null; avatar_url: string | null; is_admin: boolean }
+interface Viewer { display_name: string | null; username: string; email: string | null; country_code: string | null; avatar_url: string | null; is_admin: boolean; is_program_reviewer?: boolean }
 
 function flag(country: string | null | undefined) {
   return country && /^[A-Z]{2}$/.test(country) ? String.fromCodePoint(...[...country].map((letter) => 127397 + letter.charCodeAt(0))) : ""
@@ -32,6 +32,7 @@ const nav: Array<[string, string, LucideIcon]> = [
   ["Projects", "/projects", FolderGit2],
   ["Sessions", "/struggles", CircleDot],
   ["Leaderboard", "/leaderboard", BarChart3],
+  ["Program review", "/program-review", ShieldCheck],
 ]
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
@@ -41,7 +42,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const cookie = cookieStore.get("__Host-hackai_session")?.value ?? cookieStore.get("hackai_session")?.value
   const demo = await isDemoModeEnabled()
   if (demo && !viewer) {
-    viewer = { display_name: "Demo Builder", username: "demo-builder", email: null, country_code: null, avatar_url: null, is_admin: false }
+    viewer = { display_name: "Demo Builder", username: "demo-builder", email: null, country_code: null, avatar_url: null, is_admin: false, is_program_reviewer: false }
   }
   const name = viewer?.display_name ?? viewer?.username
 
@@ -78,7 +79,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
                 <SidebarGroupLabel>Workspace</SidebarGroupLabel>
                 <SidebarGroupContent>
                   <SidebarMenu>
-                    {nav.map(([label, href, Icon]) => <SidebarMenuItem key={href}><WorkspaceNavLink href={href} label={label}><Icon /><span>{label}</span></WorkspaceNavLink></SidebarMenuItem>)}
+                    {nav.filter(([, href]) => href !== "/program-review" || viewer?.is_program_reviewer || viewer?.is_admin).map(([label, href, Icon]) => <SidebarMenuItem key={href}><WorkspaceNavLink href={href} label={label}><Icon /><span>{label}</span></WorkspaceNavLink></SidebarMenuItem>)}
                     {viewer?.is_admin && <SidebarMenuItem><WorkspaceNavLink href="/admin" label="Admin"><ShieldCheck /><span>Admin</span></WorkspaceNavLink></SidebarMenuItem>}
                   </SidebarMenu>
                 </SidebarGroupContent>

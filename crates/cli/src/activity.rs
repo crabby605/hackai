@@ -1,6 +1,6 @@
 use crate::state;
 use rusqlite::{Connection, OptionalExtension};
-use std::{fs, io, path::Path};
+use std::{io, path::Path};
 
 pub const ATTACH_MARGIN_MS: i64 = 300_000;
 
@@ -26,7 +26,8 @@ fn path(root: &Path) -> std::path::PathBuf {
 }
 
 fn open(root: &Path) -> io::Result<Connection> {
-    let db = Connection::open(path(root)).map_err(io::Error::other)?;
+    let db = state::open_state_database(root, "activity.sqlite", true)?
+        .ok_or_else(|| io::Error::other("activity database could not be created"))?;
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS activity (
             id INTEGER PRIMARY KEY,
@@ -108,10 +109,9 @@ pub fn status(root: &Path) -> io::Result<()> {
 }
 
 pub fn completed(root: &Path) -> io::Result<Vec<(String, i64, i64)>> {
-    if !fs::exists(path(root))? {
+    let Some(db) = state::open_state_database(root, "activity.sqlite", false)? else {
         return Ok(Vec::new());
-    }
-    let db = open(root)?;
+    };
     let mut statement = db.prepare(
         "SELECT kind, started_ms, ended_ms FROM activity WHERE ended_ms IS NOT NULL ORDER BY started_ms",
     ).map_err(io::Error::other)?;

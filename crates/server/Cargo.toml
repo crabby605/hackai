@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 [dependencies]
+ring = "0.17"
+aws-lc-rs = "1.19"
 hackai-schema = { path = "../schema" }
 axum = { version = "0.8", features = ["json", "macros"] }
 tokio = { version = "1.43", features = ["macros", "rt-multi-thread", "signal", "sync"] }

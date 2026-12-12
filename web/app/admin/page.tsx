@@ -6,7 +6,7 @@ import { SearchableRows } from "@/components/searchable-rows"
 import { Badge } from "@/components/ui/badge"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 
-type Me = { is_admin: boolean }
+type Me = { is_admin: boolean; is_ultra_admin?: boolean }
 type AdminInsights = {
   users: number; public_profiles: number; projects: number; episodes: number; credited_seconds: number; active_installations: number
   active_users_7d: number; resolution_rate_permille: number; failed_batches: number
@@ -52,13 +52,15 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
         aria-current={active === section ? "page" : undefined}
         className={`rounded-lg border px-4 py-2 text-sm capitalize ${active === section ? "bg-muted font-medium" : "text-muted-foreground hover:bg-muted"}`}
       >{section}</a>)}
+      <a href="/admin/programs" className="rounded-lg border px-4 py-2 text-sm text-muted-foreground hover:bg-muted">YSWS programs</a>
+      <a href="/admin/audit" className="rounded-lg border px-4 py-2 text-sm text-muted-foreground hover:bg-muted">Audit log</a>
     </nav>
     {active === "review" && <>
     <PreInitReview initialItems={preInitReviews ?? []} />
 
     <section className="mt-10"><div className="section-heading"><div><h2>Review queue</h2><p>The 10 highest-priority evidence cases. Findings require human review.</p></div></div><div className="review-table-wrap mt-3"><Table className="review-table"><TableHeader><TableRow><TableHead>Account</TableHead><TableHead>Evidence</TableHead><TableHead>Band</TableHead><TableHead>Priority</TableHead></TableRow></TableHeader><TableBody>{insights?.risky_cases.length ? insights.risky_cases.map((item) => <TableRow key={item.id}><TableCell><a className="underline underline-offset-4" href={`/admin/users/${encodeURIComponent(item.user_id)}`}>{item.display_name ?? item.username}</a></TableCell><TableCell>{item.summary}</TableCell><TableCell><Badge variant="secondary">{item.status}</Badge></TableCell><TableCell>{item.priority}</TableCell></TableRow>) : <TableRow><TableCell colSpan={4} className="admin-empty">No cases require review.</TableCell></TableRow>}</TableBody></Table></div></section>
     </>}
-    {active === "accounts" && <section className="mt-10"><div className="section-heading"><div><h2>Accounts</h2><p>Search an account to inspect its projects and sessions.</p></div></div><div className="mt-3"><AccountsTable accounts={accounts ?? []} /></div></section>}
+    {active === "accounts" && <section className="mt-10"><div className="section-heading"><div><h2>Accounts</h2><p>Search an account to inspect its projects and sessions. Only ultra admins can grant or remove admin access.</p></div></div><div className="mt-3"><AccountsTable accounts={accounts ?? []} canPromoteAdmin={Boolean(me.is_ultra_admin)} /></div></section>}
 
     {active === "analytics" && <>
     <div className="metrics-strip">{metrics.map(([label, value, note]) => <div key={String(label)}><span>{label}</span><strong>{value}</strong><small>{note}</small></div>)}</div>

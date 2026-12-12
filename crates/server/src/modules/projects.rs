@@ -31,6 +31,9 @@ pub struct ProjectSummary {
 pub struct ProjectDetail {
     pub private: bool,
     pub stats_shared: Option<bool>,
+    pub ysws_program: Option<String>,
+    pub ysws_program_id: Option<i64>,
+    pub ysws_review_opt_in: bool,
     pub id: String,
     pub name: String,
     pub total_seconds: i64,
@@ -87,6 +90,16 @@ pub struct UpdateProjectRequest {
     pub stats_sharing: Option<String>,
     pub name: Option<String>,
     pub git_url: Option<String>,
+    pub ysws_review_opt_in: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_nullable_i64")]
+    pub ysws_program_id: Option<Option<i64>>,
+}
+
+fn deserialize_nullable_i64<'de, D>(deserializer: D) -> Result<Option<Option<i64>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<i64>::deserialize(deserializer).map(Some)
 }
 
 pub async fn projects_list(
@@ -259,7 +272,8 @@ pub async fn project_detail(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let project = sqlx::query(
-        "SELECT p.id, p.name, p.private, p.stats_shared, \
+        "SELECT p.id, p.name, p.private, p.stats_shared, p.ysws_review_opt_in, p.ysws_program_id, \
+                 (SELECT name FROM ysws_programs WHERE id = p.ysws_program_id) AS ysws_program, \
                  COALESCE(r.total_seconds, 0)::BIGINT AS total_seconds, \
                  COALESCE(r.human_seconds, 0)::BIGINT AS human_seconds, \
                  COALESCE(r.agent_seconds, 0)::BIGINT AS agent_seconds, \
@@ -318,6 +332,9 @@ pub async fn project_detail(
         stats_shared: project
             .try_get("stats_shared")
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        ysws_program: project.try_get("ysws_program").ok().flatten(),
+        ysws_program_id: project.try_get("ysws_program_id").ok().flatten(),
+        ysws_review_opt_in: project.try_get("ysws_review_opt_in").unwrap_or(false),
         private: project
             .try_get("private")
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
@@ -356,7 +373,8 @@ pub async fn project_detail_by_name(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let project = sqlx::query(
-        "SELECT p.id, p.name, p.private, p.stats_shared, \
+        "SELECT p.id, p.name, p.private, p.stats_shared, p.ysws_review_opt_in, p.ysws_program_id, \
+                 (SELECT name FROM ysws_programs WHERE id = p.ysws_program_id) AS ysws_program, \
                  COALESCE(r.total_seconds, 0)::BIGINT AS total_seconds, \
                  COALESCE(r.human_seconds, 0)::BIGINT AS human_seconds, \
                  COALESCE(r.agent_seconds, 0)::BIGINT AS agent_seconds, \
@@ -416,6 +434,9 @@ pub async fn project_detail_by_name(
         stats_shared: project
             .try_get("stats_shared")
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        ysws_program: project.try_get("ysws_program").ok().flatten(),
+        ysws_program_id: project.try_get("ysws_program_id").ok().flatten(),
+        ysws_review_opt_in: project.try_get("ysws_review_opt_in").unwrap_or(false),
         private: project
             .try_get("private")
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
@@ -620,7 +641,12 @@ pub async fn update_project(
         Some("exclude") => Some(false),
         Some(_) => return Err(StatusCode::BAD_REQUEST),
     };
-    if name.is_none() && git_url.is_none() && body.private.is_none() && body.stats_sharing.is_none()
+    if name.is_none()
+        && git_url.is_none()
+        && body.private.is_none()
+        && body.stats_sharing.is_none()
+        && body.ysws_review_opt_in.is_none()
+        && body.ysws_program_id.is_none()
     {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -630,8 +656,34 @@ pub async fn update_project(
         .begin()
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if let Some(Some(program_id)) = body.ysws_program_id {
+        let valid_program: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM ysws_programs WHERE id = $1)")
+                .bind(program_id)
+                .fetch_one(&mut *transaction)
+                .await
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        if !valid_program {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        sqlx::query("DELETE FROM ysws_project_reviewers WHERE project_id = $1")
+            .bind(id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
+    let next_program = body.ysws_program_id.flatten();
+    if body.ysws_review_opt_in == Some(true)
+        || (body.ysws_program_id.is_some() && next_program.is_some())
+    {
+        let eligible: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM projects WHERE id = $1 AND owner_id = $2 AND ysws_program_id IS NOT NULL AND deleted_at IS NULL)")
+            .bind(id).bind(user_id).fetch_one(&mut *transaction).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        if body.ysws_review_opt_in == Some(true) && !eligible {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+    }
     let updated = sqlx::query(
-        "UPDATE projects SET name = COALESCE($1, name), private = COALESCE($4, private), stats_shared = CASE WHEN $5 THEN $6 ELSE stats_shared END WHERE id = $2 AND owner_id = $3 AND deleted_at IS NULL RETURNING name, private",
+        "UPDATE projects SET name = COALESCE($1, name), private = COALESCE($4, private), stats_shared = CASE WHEN $5 THEN $6 ELSE stats_shared END, ysws_program_id = CASE WHEN $8 THEN $9 ELSE ysws_program_id END, ysws_review_opt_in = CASE WHEN $8 THEN FALSE ELSE COALESCE($7, ysws_review_opt_in) END WHERE id = $2 AND owner_id = $3 AND deleted_at IS NULL RETURNING name, private, ysws_review_opt_in, ysws_program_id",
     )
     .bind(name.as_deref())
     .bind(id)
@@ -639,6 +691,9 @@ pub async fn update_project(
     .bind(body.private)
     .bind(body.stats_sharing.is_some())
     .bind(stats_shared)
+    .bind(body.ysws_review_opt_in)
+    .bind(body.ysws_program_id.is_some())
+    .bind(next_program)
     .fetch_optional(&mut *transaction)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -669,6 +724,8 @@ pub async fn update_project(
         "name": updated.try_get::<String, _>("name").unwrap_or_default(),
         "git_url": git_url,
         "private": updated.try_get::<bool, _>("private").map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        "ysws_review_opt_in": updated.try_get::<bool, _>("ysws_review_opt_in").map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        "ysws_program_id": updated.try_get::<Option<i64>, _>("ysws_program_id").map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
     })))
 }
 
