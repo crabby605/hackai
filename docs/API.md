@@ -34,8 +34,9 @@ All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), s
 | GET | `/api/v1/me` | Session | Current user profile |
 | POST | `/api/v1/me/profile` | Session | Update profile (username, profile_public, country_code) |
 | GET | `/api/v1/me/username-availability/{username}` | Session | Check if username available |
-| GET | `/api/v1/me/api-key` | Session | Check if API key exists (masked) |
-| POST | `/api/v1/me/api-key` | Session | Replace the account's API key (returns plaintext once; revokes previous keys) |
+| GET | `/api/v1/me/api-key` | Session | Check whether an API key exists and whether encrypted recovery is available |
+| POST | `/api/v1/me/api-key/reveal` | Session | Retrieve the current key for copying; response is no-store and requires the session cookie |
+| POST | `/api/v1/me/api-key` | Session | Replace the account's API key (revokes previous keys) |
 | POST | `/api/v1/me/upload-key` | Bearer API key | Enroll an ML-DSA-65 public key to enable signed uploads for this credential |
 | GET | `/api/v1/me/data-export.tar` | Session | Download a self-contained HTML report and JSON archive of the account data used for HackAI dashboards and reviews |
 
@@ -58,6 +59,19 @@ All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), s
 |--------|------|------|-------------|
 | GET | `/api/v1/projects?sort=time_desc` | Session | List projects; sort by time, last worked, or name in either direction |
 | DELETE | `/api/v1/projects/{id}` | Session | Soft-delete project |
+
+### Project disputes
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| GET | `/api/v1/disputes/projects` | Session | Projects the owner, assigned reviewer, or admin can discuss |
+| GET | `/api/v1/disputes` | Session | Recent clarification threads for projects the caller may access |
+| POST | `/api/v1/disputes` | Session | Start a project discussion (body: `{project_id, subject, message}`) |
+| GET | `/api/v1/disputes/{id}/messages` | Session | Read messages for an accessible project thread |
+| POST | `/api/v1/disputes/{id}/messages` | Session | Reply to an accessible project thread (body: `{message}`) |
+| POST | `/api/v1/disputes/{id}/resolve` | Admin or assigned reviewer | Mark a project clarification thread resolved |
+
+Threads are scoped to a project. Access is limited to its owner, an admin, or a reviewer assigned to that project while the owner has enabled sharing. Messages are plain text; no prompts, source code, file paths, or raw harness output are attached automatically. Owner replies ask the reviewer to respond; reviewer or admin replies ask the owner to respond.
 | PATCH | `/api/v1/projects/{id}` | Session | Update project name or Git URL |
 | GET | `/api/v1/projects/{id}/detail` | Session | Project totals and last 60 daily rollups |
 | GET | `/api/v1/projects/{id}/episodes` | Session | Last 100 episodes for project |
@@ -102,7 +116,6 @@ All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), s
 | POST | `/api/v1/admin/pre-init-reviews/{id}/reject` | Admin | Reject a pending session and permanently retain zero credit (body: `{reason}`) |
 | GET | `/api/v1/admin/users` | Admin | List all users (with query: `q`, `limit`) |
 | GET | `/api/v1/admin/users/{id}` | Admin | User detail (projects, recorded activity credit, commit claims/GitHub state, installations, hardware hashes) |
-| POST | `/api/v1/admin/users/{id}/api-key` | Admin session | Issue a replacement user API key for account support; revokes existing keys, returns plaintext once, and records the action in the admin audit log |
 | GET | `/api/v1/admin/users/{id}/understanding` | Admin | Detailed derived session classifications and aggregate staff-only user understanding; never includes raw prompts, replies, code, paths, or tool output |
 | GET | `/api/v1/admin/users/{id}/projects` | Admin | User's projects with rollup stats |
 | GET | `/api/v1/admin/users/{id}/time-export` | Admin | Paginated derived session times for external dashboards |
@@ -126,6 +139,8 @@ Sessions whose start time predates the project’s first successfully received H
 
 Call `GET /api/v1/admin/review/{user_id}?limit=100` with an admin session or
 `Authorization: Bearer <admin-api-key>` from your verification dashboard backend.
+
+API keys are hashed for authentication and stored in an encrypted form only to support later copying by the account owner. Configure `HACKAI_API_KEY_ENCRYPTION_KEY` as a base64-encoded 32-byte AES-256 key in the server's private environment (generate with `openssl rand -base64 32`). Keep this value outside source control and back it up securely. Existing keys issued before encrypted recovery cannot be reconstructed; each account must rotate its key once. The reveal endpoint is owner-only, requires the account owner's browser session, rejects bearer authorization, and sets `Cache-Control: private, no-store`. Admins have no API to read, copy, or rotate another user's API key.
 Use `next_after_id` as `after_id` to fetch the next page. Optionally set
 `project_id` to scope both totals and sessions. The payload intentionally omits
 prompt text, transcript contents, local paths, and raw tool output. Keep the API
@@ -283,7 +298,7 @@ All endpoints require the account session or a bearer API key:
 
 `total_seconds` and `credited_seconds` represent human time that HackAI currently credits. `human_seconds` and `agent_seconds` are provided separately. This API exports HackAI's derived session summaries, not raw Hackatime heartbeat records. Review exports use `schema_version: 1`, `sessions`, and `next_after_id`; pass `after_id` to fetch the next page. Admin program configuration endpoints are under `/api/v1/admin/ysws/*`.
 
-API keys are visible only at issuance: users can replace and copy their own key in Settings, and admins can issue and copy a replacement from an account review. The server stores a hash, so existing keys cannot be retrieved. Replacements revoke the previous key immediately; admin-issued replacements are audit logged. Treat the copied value like a password.
+Users can copy their own API key from Settings. Admins cannot read or issue another user's key. Keys are encrypted for owner-only recovery while a hash is used for authentication. Replacements revoke the previous key immediately. Treat the copied value like a password.
 
 Only ultra admins can grant or remove admin access. Account access and moderation actions are available in the admin audit log: `GET /api/v1/admin/audit-log?limit=100&after_id=...`. Entries identify the actor, target, action, details, timestamp, request IP, and user agent where available. Opening an account review records an `open_user_account` event. Program-review reads are independently recorded in `GET /api/v1/admin/ysws/review-access-log?limit=100&after_id=...` with reviewer, program, project, account, timestamp, IP, and user agent.
 

@@ -142,11 +142,11 @@ export function TurnReview({ turns }: { turns: ReviewTurn[] }) {
               <details>
                 <summary className="cursor-pointer py-1 text-sm">
                   <strong>{groupTurns.length > 1 ? `Turns ${first.turn}–${last.turn}` : `Turn ${first.turn}`}</strong>
-                  {groupTurns.length > 1 && <span className="ml-2 text-muted-foreground">{groupTurns.length} turns with the same direction</span>}
+                  {groupTurns.length > 1 && <span className="ml-2 text-muted-foreground">{groupTurns.length} similar turns</span>}
                   {annotationBadges(groupTurns).map(annotation => <span key={`${annotation.kind}-${annotation.label}`} className="ml-2 inline-flex rounded border border-violet-400/40 px-2 py-0.5 text-xs text-violet-200">{annotation.kind === "advisory" ? "Annotation" : "Feedback"}{annotation.label ? ` · ${annotation.label}` : ""}</span>)}
                 </summary>
                 <div className="space-y-2 pb-2 pt-1 text-sm">
-                  <p><strong>Direction</strong> {first.user_summary}</p>
+                  <p><strong>You</strong> {first.user_summary}</p>
                   {repeatedValues(groupTurns, "agent_summary").map(item => <p key={`agent-${item.first}`}><strong>Agent</strong> {item.value}{item.first !== item.last && <span className="text-muted-foreground"> · Turns {item.first}–{item.last}</span>}</p>)}
                   {repeatedValues(groupTurns, "impact").map(item => <p key={`impact-${item.first}`}><strong>Impact</strong> {item.value}{item.first !== item.last && <span className="text-muted-foreground"> · Turns {item.first}–{item.last}</span>}</p>)}
                   {repeatedValues(groupTurns, "next_step").map(item => <p key={`next-${item.first}`}><strong>Next step</strong> {item.value}{item.first !== item.last && <span className="text-muted-foreground"> · Turns {item.first}–{item.last}</span>}</p>)}

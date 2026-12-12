@@ -1902,62 +1902,6 @@
         ]
       }
     },
-    "/api/v1/admin/users/{id}/api-key": {
-      "post": {
-        "summary": "Issue a replacement API key for account support; the plaintext is returned once and the action is audit logged",
-        "security": [
-          {
-            "SessionCookie": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Replacement API key",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "api_key": {
-                      "type": "string"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "api_key"
-                  ]
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "description": "Forbidden (not admin)"
-          },
-          "404": {
-            "description": "User not found"
-          }
-        },
-        "tags": [
-          "admin"
-        ]
-      }
-    },
     "/api/v1/admin/users/{id}/projects": {
       "get": {
         "summary": "User's projects with rollup stats",

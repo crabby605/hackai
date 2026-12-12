@@ -18,7 +18,7 @@ import {
   SidebarMenuItem,
   SidebarSeparator,
 } from "@/components/ui/sidebar";
-import { Activity, LayoutDashboard, BarChart3, CircleDot, FolderGit2, CircleHelp, LogOut, Settings, ShieldCheck } from "lucide-react";
+import { Activity, LayoutDashboard, BarChart3, CircleDot, FolderGit2, CircleHelp, LogOut, Settings, ShieldCheck, MessageSquareText } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 interface Viewer { display_name: string | null; username: string; email: string | null; country_code: string | null; avatar_url: string | null; is_admin: boolean; is_program_reviewer?: boolean }
@@ -31,6 +31,7 @@ const nav: Array<[string, string, LucideIcon]> = [
   ["Overview", "/dashboard", LayoutDashboard],
   ["Projects", "/projects", FolderGit2],
   ["Sessions", "/struggles", CircleDot],
+  ["Disputes", "/disputes", MessageSquareText],
   ["Leaderboard", "/leaderboard", BarChart3],
   ["Program review", "/program-review", ShieldCheck],
 ]

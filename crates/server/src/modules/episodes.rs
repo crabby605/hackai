@@ -262,7 +262,7 @@ async fn session_improvement(
     .flatten();
 
     let rows = sqlx::query(
-        "SELECT turn_index, event_id, user_act, fullcaps, new_information, prompt_length_bucket, answers_question, agent_state, verification, files_changed_bucket, tool_errors \
+        "SELECT turn_index, event_id, user_act, fullcaps, new_information, answers_question, agent_state, verification, files_changed_bucket, tool_errors \
          FROM derived_session_transcript_turns WHERE episode_id = $1 ORDER BY turn_index ASC",
     )
     .bind(id)
@@ -368,7 +368,6 @@ async fn session_improvement(
             let new_information: String = row.try_get("new_information").unwrap_or_default();
             let user_act: String = row.try_get("user_act").unwrap_or_default();
             let fullcaps: bool = row.try_get("fullcaps").unwrap_or(false);
-            let prompt_length_bucket: i16 = row.try_get("prompt_length_bucket").unwrap_or_default();
             let answers_question: bool = row.try_get("answers_question").unwrap_or(false);
             let agent_state: String = row.try_get("agent_state").unwrap_or_default();
             let verification: String = row.try_get("verification").unwrap_or_default();
@@ -381,26 +380,14 @@ async fn session_improvement(
             ImprovementTurn {
                 turn: row.try_get::<i32, _>("turn_index").unwrap_or(0) + 1,
                 annotations: annotations_by_event.remove(&event_id).unwrap_or_default(),
-                user_summary: user_copy(
-                    &user_act,
-                    fullcaps,
-                    &new_information,
-                    prompt_length_bucket,
+                user_summary: user_copy(&user_act, fullcaps, &new_information),
+                agent_summary: agent_copy(
+                    &agent_state,
+                    &verification,
+                    row.try_get::<i16, _>("files_changed_bucket")
+                        .unwrap_or_default(),
+                    row.try_get::<i16, _>("tool_errors").unwrap_or_default(),
                 ),
-                agent_summary: {
-                    let mut summary = agent_copy(&agent_state, &verification).to_owned();
-                    let writes = row
-                        .try_get::<i16, _>("files_changed_bucket")
-                        .unwrap_or_default();
-                    let errors = row.try_get::<i16, _>("tool_errors").unwrap_or_default();
-                    if writes > 0 || errors > 0 {
-                        summary.push_str(&format!(
-                            " The trace recorded {} write actions and {} tool errors.",
-                            writes, errors
-                        ));
-                    }
-                    summary
-                },
                 impact,
                 next_step,
             }
@@ -457,63 +444,71 @@ async fn session_improvement(
     }))
 }
 
-fn user_copy(
-    user_act: &str,
-    fullcaps: bool,
-    new_information: &str,
-    prompt_length_bucket: i16,
-) -> String {
+fn user_copy(user_act: &str, fullcaps: bool, new_information: &str) -> String {
     let mut action = if fullcaps && new_information != "high" {
         "You made an urgent request".to_owned()
     } else {
         match user_act {
-            "specify" => "You gave the agent a concrete task or constraint".to_owned(),
-            "report_failure" => "You reported a failure".to_owned(),
-            "steer" | "decide" => "You gave the session a clear direction".to_owned(),
-            "approve" => "You reviewed the result and moved the work forward".to_owned(),
-            "ask_to_understand" => "You asked to understand the work".to_owned(),
-            "nudge" => "You asked the agent to continue or retry".to_owned(),
-            "reject_or_revert" => "You rejected or reverted a result".to_owned(),
-            "interrupt" => "You interrupted the current work".to_owned(),
-            "meta" => "You gave process guidance".to_owned(),
-            _ => "You added another instruction to the collaboration".to_owned(),
+            "specify" => "You described a feature or requirement".to_owned(),
+            "report_failure" => "You showed the agent something that failed".to_owned(),
+            "steer" => "You redirected how the feature should work".to_owned(),
+            "decide" => "You made a decision about the implementation".to_owned(),
+            "approve" => "You reviewed the change and asked to continue".to_owned(),
+            "ask_to_understand" => "You asked how the change works".to_owned(),
+            "nudge" => "You asked the agent to continue or try again".to_owned(),
+            "reject_or_revert" => "You rejected a change or asked to undo it".to_owned(),
+            "interrupt" => "You stopped the current work".to_owned(),
+            "meta" => "You clarified how you wanted the work handled".to_owned(),
+            _ => "You added a request to the session".to_owned(),
         }
     };
-    let information = match new_information {
-        "high" => "substantial context",
-        "medium" => "useful context",
-        "low" => "some context",
-        _ => "little new context",
+    action.push('.');
+    let context = match new_information {
+        "high" => Some(" The request included detailed context."),
+        "medium" => Some(" The request included some context."),
+        "low" => Some(" The request included a little context."),
+        _ => None,
     };
-    let size = match prompt_length_bucket {
-        0 => "unavailable",
-        1 => "very short",
-        2 => "short",
-        3 => "detailed",
-        _ => "long",
-    };
-    action.push_str(&format!(
-        ". The prompt contained {information} and was {size}."
-    ));
+    if let Some(context) = context {
+        action.push_str(context);
+    }
     action
 }
 
-fn agent_copy(agent_state: &str, verification: &str) -> &'static str {
+fn agent_copy(agent_state: &str, verification: &str, writes: i16, errors: i16) -> String {
     if verification == "green" {
-        return "The agent produced a result that was verified.";
+        return "The agent made a change, and a recorded check passed.".to_owned();
     }
     if verification == "red" || agent_state == "edited_red" {
-        return "The agent made a change, but the result was still failing.";
+        return "The agent made a change, but a recorded check still failed.".to_owned();
     }
-    match agent_state {
+    let action = match agent_state {
         "awaiting_response" => "No agent response has been recorded yet.",
-        "planned" => "The agent formed a plan for the next step.",
-        "explained" => "The agent explained its reasoning or result.",
-        "looping" => "The agent repeated an unproductive path.",
-        "tool_error" => "The agent encountered a tool error.",
-        "blocked" => "The agent could not continue without more input.",
-        _ => "The agent continued the task, without a recorded verification yet.",
-    }
+        "planned" => "The agent planned how to build the requested change.",
+        "explained" => "The agent explained the requested change or its result.",
+        "looping" => "The agent repeated an approach without making progress.",
+        "tool_error" => "The agent hit a tool error while working on the change.",
+        "blocked" => "The agent needed more information before it could build the change.",
+        "edited_green" => {
+            "The agent built or updated the requested change; no check result was recorded."
+        }
+        "edited_unverified" => "The agent edited the project, but the change was not verified.",
+        "claimed_done_unverified" => "The agent said the work was done, but no check was recorded.",
+        "edited_red" => "The agent made a change, but the check still failed.",
+        _ => "The agent continued working on the request; no verification was recorded.",
+    };
+    let files = match writes {
+        1 => " Recorded edits touched one file.",
+        2..=3 => " Recorded edits touched two or three files.",
+        4.. => " Recorded edits touched four or more files.",
+        _ => "",
+    };
+    let error_note = if errors > 0 {
+        " A tool error was also recorded."
+    } else {
+        ""
+    };
+    format!("{action}{files}{error_note}")
 }
 
 fn improvement_copy(
@@ -524,30 +519,30 @@ fn improvement_copy(
 ) -> (&'static str, &'static str) {
     if verification == "red" || agent_state == "edited_red" {
         return (
-            "This turn ended with a failing or incomplete result.",
-            "Ask for the remaining failure to be addressed, then rerun the check.",
+            "The change still has a failing check.",
+            "Fix the reported failure, then rerun the check.",
         );
     }
     if agent_state == "looping" || agent_state == "tool_error" {
         return (
-            "This turn hit a recovery loop or tool failure.",
-            "Share the latest error or choose a different debugging direction.",
+            "The agent hit a tool error or repeated an approach without progress.",
+            "Use the latest error to choose the next debugging step.",
         );
     }
     if verification == "green" {
         return (
-            "This turn reached a verified result.",
-            "Keep the concrete context that helped make verification possible.",
+            "The change passed a recorded check.",
+            "Keep the check result with the change so progress stays verifiable.",
         );
     }
     if new_information == "high" || answers_question {
         return (
-            "This turn added useful direction to the session.",
-            "Continue giving the specific observation, expectation, or decision.",
+            "Your request or clarification gave the agent useful context for the change.",
+            "Add a concrete example or expected result if the implementation needs more detail.",
         );
     }
     (
-        "This turn kept the session moving, but its outcome was not verified.",
-        "Close the loop with a concrete check or a clearer next decision.",
+        "The session moved forward, but this change has no recorded check yet.",
+        "Run a relevant check or say what still needs to change.",
     )
 }

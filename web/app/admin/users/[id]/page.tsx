@@ -12,7 +12,6 @@ import { Card, CardContent } from "@/components/ui/card"
 import { cn } from "@/lib/utils"
 import { DashboardUsageOverview } from "@/components/dashboard-usage-overview"
 import type { DashboardUsage } from "@/app/lib/dashboard-usage"
-import { AdminApiKeyControl } from "./api-key-control"
 
 type RiskReview = { tier: string; review_score?: number; admin_decision?: string | null; admin_decision_by?: number | null; admin_decided_at?: string | null; findings: { code: string; reviewer_guidance: string }[] }
 type Me = { is_admin: boolean }
@@ -91,7 +90,6 @@ export default async function AccountReview({ params, searchParams }: { params: 
       {workspace ? <DashboardUsageOverview initial={workspace} syncLabel="Read-only admin view" targetUserId={Number(id)} /> : <p className="text-sm text-muted-foreground">Workspace activity is unavailable.</p>}
     </>}
     {active === "overview" && <>
-    <AdminApiKeyControl userId={id} username={account.username} />
     <h2 className="mt-6">Integrity review</h2>
     <Card size="sm"><CardContent>
       {risk?.review_score == null ? <p>Review score unavailable.</p> : <>

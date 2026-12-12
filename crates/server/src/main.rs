@@ -7,12 +7,15 @@ const _: &str = include_str!("../migrations/0054_pre_initialization_review.sql")
 const _: &str = include_str!("../migrations/0058_ysws_program_reviewers.sql");
 const _: &str = include_str!("../migrations/0059_ultra_admin.sql");
 const _: &str = include_str!("../migrations/0060_slack_status.sql");
+const _: &str = include_str!("../migrations/0061_recoverable_api_keys.sql");
+const _: &str = include_str!("../migrations/0062_project_disputes.sql");
 
 mod admin;
 mod annotations;
 mod auth;
 mod cli;
 mod coach;
+mod disputes;
 mod evidence;
 mod exports;
 mod ingest;
@@ -112,6 +115,7 @@ async fn main() -> Result<(), BoxError> {
         .merge(exports::routes())
         .merge(policy::routes())
         .merge(admin::routes())
+        .merge(disputes::routes())
         .merge(ysws::routes())
         .merge(slack_status::routes())
         .merge(coach::routes())

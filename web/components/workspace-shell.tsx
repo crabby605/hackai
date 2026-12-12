@@ -8,6 +8,7 @@ const pageTitles: Array<[string, string]> = [
   ["/dashboard", "Overview"],
   ["/projects", "Projects"],
   ["/struggles", "Sessions"],
+  ["/disputes", "Disputes"],
   ["/leaderboard", "Leaderboard"],
   ["/settings", "Settings"],
   ["/help", "Get help"],

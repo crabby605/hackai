@@ -15,6 +15,10 @@ use axum::{
 };
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as base64_engine;
+use ring::{
+    aead,
+    rand::{SecureRandom, SystemRandom},
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
@@ -41,6 +45,7 @@ pub fn routes() -> axum::Router<AppState> {
             get(username_availability),
         )
         .route("/api/v1/me/api-key", get(api_key).post(rotate_api_key))
+        .route("/api/v1/me/api-key/reveal", post(reveal_api_key))
 }
 
 /// Bind a client-generated upload verification key to the exact bearer token
@@ -126,6 +131,58 @@ pub(crate) fn issue_token() -> (String, Vec<u8>) {
     let token = format!("hak_{}", base64_engine.encode(digest.as_slice()));
     let token_hash = Sha256::digest(token.as_bytes());
     (token, token_hash.as_slice().to_vec())
+}
+
+fn api_key_encryption_key() -> Result<aead::LessSafeKey, StatusCode> {
+    let encoded = std::env::var("HACKAI_API_KEY_ENCRYPTION_KEY")
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let bytes = base64_engine
+        .decode(encoded)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let key = aead::UnboundKey::new(&aead::AES_256_GCM, &bytes)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(aead::LessSafeKey::new(key))
+}
+
+pub(crate) fn encrypt_api_token(token: &str) -> Result<(Vec<u8>, Vec<u8>), StatusCode> {
+    let key = api_key_encryption_key()?;
+    let mut nonce_bytes = [0_u8; 12];
+    SystemRandom::new()
+        .fill(&mut nonce_bytes)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let nonce = aead::Nonce::assume_unique_for_key(nonce_bytes);
+    let mut ciphertext = token.as_bytes().to_vec();
+    key.seal_in_place_append_tag(
+        nonce,
+        aead::Aad::from(b"hackai-api-key-v1"),
+        &mut ciphertext,
+    )
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok((ciphertext, nonce_bytes.to_vec()))
+}
+
+pub(crate) fn decrypt_api_token(
+    ciphertext: Vec<u8>,
+    nonce_bytes: Vec<u8>,
+    expected_hash: Vec<u8>,
+) -> Result<String, StatusCode> {
+    let nonce = <&[u8; 12]>::try_from(nonce_bytes.as_slice())
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let key = api_key_encryption_key()?;
+    let mut plaintext = ciphertext;
+    let bytes = key
+        .open_in_place(
+            aead::Nonce::assume_unique_for_key(*nonce),
+            aead::Aad::from(b"hackai-api-key-v1"),
+            &mut plaintext,
+        )
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let token = std::str::from_utf8(bytes).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let actual_hash = Sha256::digest(token.as_bytes());
+    if actual_hash.as_slice() != expected_hash.as_slice() {
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    Ok(token.to_owned())
 }
 
 /// Short, unambiguous user code derived from the device code (no rand dependency).
@@ -227,6 +284,7 @@ async fn complete_pairing(
     }
 
     let (token, token_hash) = issue_token();
+    let (token_ciphertext, token_nonce) = encrypt_api_token(&token)?;
 
     // Keep the durable hash, plus a short-lived handoff value for the polling
     // CLI. pairing_status atomically clears the handoff on first consumption.
@@ -260,11 +318,13 @@ async fn complete_pairing(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     sqlx::query(
-        "INSERT INTO api_keys (user_id, token_hash, upload_public_key) VALUES ($1, $2, $3)",
+        "INSERT INTO api_keys (user_id, token_hash, upload_public_key, token_ciphertext, token_nonce) VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(user_id)
     .bind(token_hash.as_slice())
     .bind(upload_key)
+    .bind(token_ciphertext)
+    .bind(token_nonce)
     .execute(&mut *tx)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -383,7 +443,9 @@ async fn api_key(
         .await
         .ok_or(StatusCode::UNAUTHORIZED)?;
     let row = sqlx::query(
-        "SELECT k.created_at, (k.upload_public_key IS NOT NULL) AS upload_signing FROM api_keys k JOIN users u ON u.id = k.user_id
+        "SELECT k.created_at, (k.upload_public_key IS NOT NULL) AS upload_signing,
+                (k.token_ciphertext IS NOT NULL AND k.token_nonce IS NOT NULL) AS recoverable
+         FROM api_keys k JOIN users u ON u.id = k.user_id
          WHERE u.auth_subject = $1 AND k.revoked_at IS NULL
          ORDER BY k.created_at DESC LIMIT 1",
     )
@@ -395,18 +457,63 @@ async fn api_key(
         .as_ref()
         .and_then(|row| row.try_get::<bool, _>("upload_signing").ok())
         .unwrap_or(false);
+    let recoverable = row
+        .as_ref()
+        .and_then(|row| row.try_get::<bool, _>("recoverable").ok())
+        .unwrap_or(false);
     Ok(Json(serde_json::json!({
         "has_key": row.is_some(),
         "masked": if row.is_some() { "••••••••••" } else { "" },
         "upload_signing": upload_signing,
+        "recoverable": recoverable,
     })))
+}
+
+async fn reveal_api_key(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<impl axum::response::IntoResponse, StatusCode> {
+    if headers.contains_key(axum::http::header::AUTHORIZATION) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let sub = crate::auth::extract_current_user(&state.auth, &state.db, &headers)
+        .await
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let row = sqlx::query(
+        "SELECT k.token_hash, k.token_ciphertext, k.token_nonce FROM api_keys k
+         JOIN users u ON u.id = k.user_id
+         WHERE u.auth_subject = $1 AND k.revoked_at IS NULL
+         ORDER BY k.created_at DESC LIMIT 1",
+    )
+    .bind(sub)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(StatusCode::NOT_FOUND)?;
+    let ciphertext: Option<Vec<u8>> = row
+        .try_get("token_ciphertext")
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let nonce: Option<Vec<u8>> = row
+        .try_get("token_nonce")
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let (Some(ciphertext), Some(nonce)) = (ciphertext, nonce) else {
+        return Err(StatusCode::CONFLICT);
+    };
+    let token_hash: Vec<u8> = row
+        .try_get("token_hash")
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let token = decrypt_api_token(ciphertext, nonce, token_hash)?;
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+        Json(serde_json::json!({"api_key":token})),
+    ))
 }
 
 /// Revoke all active keys and return one new plaintext key exactly once.
 async fn rotate_api_key(
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> Result<Json<serde_json::Value>, StatusCode> {
+) -> Result<impl axum::response::IntoResponse, StatusCode> {
     if headers.contains_key(axum::http::header::AUTHORIZATION) {
         return Err(StatusCode::UNAUTHORIZED);
     }
@@ -420,6 +527,7 @@ async fn rotate_api_key(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::UNAUTHORIZED)?;
     let (token, token_hash) = issue_token();
+    let (token_ciphertext, token_nonce) = encrypt_api_token(&token)?;
     let mut tx = state
         .db
         .begin()
@@ -430,21 +538,26 @@ async fn rotate_api_key(
         .execute(&mut *tx)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    sqlx::query("INSERT INTO api_keys (user_id, token_hash) VALUES ($1, $2)")
+    sqlx::query("INSERT INTO api_keys (user_id, token_hash, token_ciphertext, token_nonce) VALUES ($1, $2, $3, $4)")
         .bind(user_id)
         .bind(token_hash.as_slice())
+        .bind(token_ciphertext)
+        .bind(token_nonce)
         .execute(&mut *tx)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     tx.commit()
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(serde_json::json!({
-        "api_key": token,
-        "masked": mask_token(&token),
-        "upload_signing": false,
-        "message": "Run hackai login to enroll a local upload signing key.",
-    })))
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+        Json(serde_json::json!({
+            "api_key": token,
+            "masked": mask_token(&token),
+            "upload_signing": false,
+            "message": "Run hackai login to enroll a local upload signing key.",
+        })),
+    ))
 }
 
 /// Profile of the currently authenticated user. Protected by the session cookie;
