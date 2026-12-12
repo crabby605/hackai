@@ -178,6 +178,10 @@ pub fn routes() -> axum::Router<AppState> {
         )
         .route("/api/v1/admin/users/{id}", get(get_user_review))
         .route(
+            "/api/v1/admin/users/{id}/api-key",
+            post(rotate_user_api_key),
+        )
+        .route(
             "/api/v1/admin/users/{id}/understanding",
             get(user_understanding),
         )
@@ -806,6 +810,60 @@ async fn require_admin(state: &AppState, headers: &HeaderMap) -> Result<i64, Sta
     }
     row.try_get("id")
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+/// Admins can issue a replacement CLI key for an account during support. The
+/// plaintext is returned once and the operation is recorded in the audit log.
+async fn rotate_user_api_key(
+    State(state): State<AppState>,
+    Path(target_user_id): Path<i64>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if headers.contains_key(axum::http::header::AUTHORIZATION) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let admin_id = require_admin(&state, &headers).await?;
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)")
+        .bind(target_user_id)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if !exists {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let (token, token_hash) = crate::cli::issue_token();
+    let mut tx = state
+        .db
+        .begin()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    sqlx::query("UPDATE api_keys SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL")
+        .bind(target_user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    sqlx::query("INSERT INTO api_keys (user_id, token_hash) VALUES ($1, $2)")
+        .bind(target_user_id)
+        .bind(token_hash.as_slice())
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    tx.commit()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    audit_mutation(
+        &state,
+        admin_id,
+        "rotate_user_api_key",
+        target_user_id,
+        &headers,
+        serde_json::json!({"reason":"admin_account_support"}),
+    )
+    .await?;
+    Ok(Json(serde_json::json!({
+        "api_key": token,
+        "message": "New API key issued once; previous active keys were revoked.",
+    })))
 }
 
 async fn audit_mutation(

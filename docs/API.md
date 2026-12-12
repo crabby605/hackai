@@ -35,7 +35,7 @@ All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), s
 | POST | `/api/v1/me/profile` | Session | Update profile (username, profile_public, country_code) |
 | GET | `/api/v1/me/username-availability/{username}` | Session | Check if username available |
 | GET | `/api/v1/me/api-key` | Session | Check if API key exists (masked) |
-| POST | `/api/v1/me/api-key` | Session | Rotate API key (returns new plaintext key once) |
+| POST | `/api/v1/me/api-key` | Session | Replace the account's API key (returns plaintext once; revokes previous keys) |
 | POST | `/api/v1/me/upload-key` | Bearer API key | Enroll an ML-DSA-65 public key to enable signed uploads for this credential |
 | GET | `/api/v1/me/data-export.tar` | Session | Download a self-contained HTML report and JSON archive of the account data used for HackAI dashboards and reviews |
 
@@ -102,6 +102,7 @@ All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), s
 | POST | `/api/v1/admin/pre-init-reviews/{id}/reject` | Admin | Reject a pending session and permanently retain zero credit (body: `{reason}`) |
 | GET | `/api/v1/admin/users` | Admin | List all users (with query: `q`, `limit`) |
 | GET | `/api/v1/admin/users/{id}` | Admin | User detail (projects, recorded activity credit, commit claims/GitHub state, installations, hardware hashes) |
+| POST | `/api/v1/admin/users/{id}/api-key` | Admin session | Issue a replacement user API key for account support; revokes existing keys, returns plaintext once, and records the action in the admin audit log |
 | GET | `/api/v1/admin/users/{id}/understanding` | Admin | Detailed derived session classifications and aggregate staff-only user understanding; never includes raw prompts, replies, code, paths, or tool output |
 | GET | `/api/v1/admin/users/{id}/projects` | Admin | User's projects with rollup stats |
 | GET | `/api/v1/admin/users/{id}/time-export` | Admin | Paginated derived session times for external dashboards |
@@ -268,7 +269,7 @@ Errors use appropriate HTTP statuses; most status-only failures have an empty bo
 
 ## YSWS program review
 
-Projects can be linked to a configured YSWS program in project settings or by an admin. Linking a project does not share it with reviewers. The owner must separately opt in to share derived session summaries; prompts, source code, file paths, and tool output are not exposed by these endpoints. Reviewers are assigned to individual projects and cannot use these endpoints to inspect other projects or account-wide data. Admins can configure programs and assignments at `/admin/programs`.
+Projects can be linked to a configured YSWS program in project settings or by an admin. Linking a project does not share it with reviewers. The owner must separately opt in to share derived session summaries; prompts, source code, file paths, and tool output are not exposed by these endpoints. Reviewers are assigned to individual projects and cannot use these endpoints to inspect other projects or account-wide data. The general account review export at `/api/v1/admin/review/{user_id}` is admin-only. Admins can configure programs and assignments at `/admin/programs`.
 
 All endpoints require the account session or a bearer API key:
 
@@ -281,6 +282,8 @@ All endpoints require the account session or a bearer API key:
 | GET | `/api/v1/ysws/programs/{slug}/users/{username-or-slack-id}/review` | Assigned reviewer or admin; paginated derived session summaries |
 
 `total_seconds` and `credited_seconds` represent human time that HackAI currently credits. `human_seconds` and `agent_seconds` are provided separately. This API exports HackAI's derived session summaries, not raw Hackatime heartbeat records. Review exports use `schema_version: 1`, `sessions`, and `next_after_id`; pass `after_id` to fetch the next page. Admin program configuration endpoints are under `/api/v1/admin/ysws/*`.
+
+API keys are visible only at issuance: users can replace and copy their own key in Settings, and admins can issue and copy a replacement from an account review. The server stores a hash, so existing keys cannot be retrieved. Replacements revoke the previous key immediately; admin-issued replacements are audit logged. Treat the copied value like a password.
 
 Only ultra admins can grant or remove admin access. Account access and moderation actions are available in the admin audit log: `GET /api/v1/admin/audit-log?limit=100&after_id=...`. Entries identify the actor, target, action, details, timestamp, request IP, and user agent where available. Opening an account review records an `open_user_account` event. Program-review reads are independently recorded in `GET /api/v1/admin/ysws/review-access-log?limit=100&after_id=...` with reviewer, program, project, account, timestamp, IP, and user agent.
 

@@ -22,7 +22,7 @@ export function SlackStatusSettings() {
     setPending(false)
   }
   return <section className="settings-page settings-api-key">
-    <div className="section-heading"><div><h2>Slack status</h2><p>With your permission, HackAI can show which project you’re working on and when the latest session began.</p></div></div>
+    <div className="section-heading"><div><h2>Slack status</h2><p>With your permission, HackAI can show which project you’re working on and how long the current session has been active.</p></div></div>
     {!state ? <p className="text-sm text-muted-foreground">Loading connection…</p> : !state.available ? <p className="text-sm text-muted-foreground">Slack status connection is not configured on this server yet.</p> : state.connected ? <div className="flex flex-wrap items-center gap-3"><span className="text-sm">Connected · status refreshes after project syncs and expires after two hours.</span><Button variant="outline" disabled={pending} onClick={() => void disconnect()}>{pending ? "Disconnecting…" : "Disconnect Slack"}</Button></div> : <div className="flex flex-wrap items-center gap-3"><p className="max-w-2xl text-sm text-muted-foreground">Slack will ask you to authorize HackAI to update your personal status. Your Slack token is encrypted on the server, used only for your status, and removed when you disconnect.</p><Button render={<a href="/api/v1/me/slack/connect" />}>Connect Slack</Button></div>}
     {message && <p className="mt-3 text-sm" role="status">{message}</p>}
   </section>
