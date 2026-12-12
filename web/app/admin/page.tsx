@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation"
-import { getJson } from "@/app/lib/api"
+import { getJson, getJsonResult } from "@/app/lib/api"
 import AccountsTable, { type Account } from "./accounts-table"
 import { PreInitReview, type PreInitEpisode } from "./pre-init-review"
 import { SearchableRows } from "@/components/searchable-rows"
@@ -24,11 +24,11 @@ function duration(seconds: number) {
 
 export default async function AdminPage({ searchParams }: { searchParams: Promise<{ view?: string }> }) {
   const me = await getJson<Me>("/api/v1/me")
-  if (!me?.is_admin) notFound()
+  if (!me?.is_admin && !me?.is_ultra_admin) notFound()
   const { view } = await searchParams
   const active = view === "accounts" || view === "analytics" ? view : "review"
-  const [accounts, insights, activity, sources, preInitReviews] = await Promise.all([
-    active === "accounts" ? getJson<Account[]>("/api/v1/admin/users") : null,
+  const [accountResult, insights, activity, sources, preInitReviews] = await Promise.all([
+    active === "accounts" ? getJsonResult<Account[]>("/api/v1/admin/users") : null,
     getJson<AdminInsights>("/api/v1/admin/insights"),
     active === "analytics" ? getJson<Activity[]>("/api/v1/admin/activity?limit=10") : null,
     active === "analytics" ? getJson<{ source: string; visits: number }[]>("/api/v1/admin/stats-card-sources") : null,
@@ -60,7 +60,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
 
     <section className="mt-10"><div className="section-heading"><div><h2>Review queue</h2><p>The 10 highest-priority evidence cases. Findings require human review.</p></div></div><div className="review-table-wrap mt-3"><Table className="review-table"><TableHeader><TableRow><TableHead>Account</TableHead><TableHead>Evidence</TableHead><TableHead>Band</TableHead><TableHead>Priority</TableHead></TableRow></TableHeader><TableBody>{insights?.risky_cases.length ? insights.risky_cases.map((item) => <TableRow key={item.id}><TableCell><a className="underline underline-offset-4" href={`/admin/users/${encodeURIComponent(item.user_id)}`}>{item.display_name ?? item.username}</a></TableCell><TableCell>{item.summary}</TableCell><TableCell><Badge variant="secondary">{item.status}</Badge></TableCell><TableCell>{item.priority}</TableCell></TableRow>) : <TableRow><TableCell colSpan={4} className="admin-empty">No cases require review.</TableCell></TableRow>}</TableBody></Table></div></section>
     </>}
-    {active === "accounts" && <section className="mt-10"><div className="section-heading"><div><h2>Accounts</h2><p>Search an account to inspect its projects and sessions. Only ultra admins can grant or remove admin access.</p></div></div><div className="mt-3"><AccountsTable accounts={accounts ?? []} canPromoteAdmin={Boolean(me.is_ultra_admin)} /></div></section>}
+    {active === "accounts" && <section className="mt-10"><div className="section-heading"><div><h2>Accounts</h2><p>Search an account to inspect its projects and sessions. Only ultra admins can grant or remove admin access.</p></div></div><div className="mt-3"><AccountsTable accounts={accountResult?.ok ? accountResult.data : []} unavailable={accountResult && !accountResult.ok ? accountResult.status ?? 0 : null} canPromoteAdmin={Boolean(me.is_ultra_admin)} /></div></section>}
 
     {active === "analytics" && <>
     <div className="metrics-strip">{metrics.map(([label, value, note]) => <div key={String(label)}><span>{label}</span><strong>{value}</strong><small>{note}</small></div>)}</div>

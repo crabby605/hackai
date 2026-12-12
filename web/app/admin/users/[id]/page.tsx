@@ -3,7 +3,7 @@ import { ProjectFeedback, type ProjectFeedbackItem } from "@/components/project-
 import { ReviewTime, ReviewTimes } from "./review-time"
 import { HardwareBan } from "./hardware-ban"
 import { notFound } from "next/navigation"
-import { getJson } from "@/app/lib/api"
+import { getJson, getJsonResult } from "@/app/lib/api"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import { buttonVariants } from "@/components/ui/button"
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion"
@@ -14,7 +14,7 @@ import { DashboardUsageOverview } from "@/components/dashboard-usage-overview"
 import type { DashboardUsage } from "@/app/lib/dashboard-usage"
 
 type RiskReview = { tier: string; review_score?: number; admin_decision?: string | null; admin_decision_by?: number | null; admin_decided_at?: string | null; findings: { code: string; reviewer_guidance: string }[] }
-type Me = { is_admin: boolean }
+type Me = { is_admin: boolean; is_ultra_admin?: boolean }
 type Project = { id: string; name: string; episodes: number; credited_seconds: number }
 type Episode = {
   id: string; batch_id: string; project_id: string; harness: string | null; started_at: number; ended_at: number
@@ -58,19 +58,26 @@ function Cell({ label, children }: { label: string; children: React.ReactNode })
 
 export default async function AccountReview({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ view?: string }> }) {
   const me = await getJson<Me>("/api/v1/me")
-  if (!me?.is_admin) notFound()
+  if (!me?.is_admin && !me?.is_ultra_admin) notFound()
   const { id } = await params
   const { view } = await searchParams
   const active = view === "sessions" || view === "evidence" || view === "workspace" ? view : "overview"
-  const [account, bundles, understanding, risk, feedback, workspace] = await Promise.all([
-    getJson<Account>(`/api/v1/admin/users/${encodeURIComponent(id)}`),
+  const [accountResult, bundles, understanding, risk, feedback, workspace] = await Promise.all([
+    getJsonResult<Account>(`/api/v1/admin/users/${encodeURIComponent(id)}`),
     active === "evidence" ? getJson<EvidenceBundle[]>(`/api/v1/admin/users/${encodeURIComponent(id)}/evidence-bundles`) : null,
     active === "sessions" ? getJson<AdminUnderstanding>(`/api/v1/admin/users/${encodeURIComponent(id)}/understanding`) : null,
     active === "overview" ? getJson<RiskReview>(`/api/v1/admin/users/${encodeURIComponent(id)}/risk-findings`) : null,
     active === "sessions" ? getJson<ProjectFeedbackItem[]>(`/api/v1/admin/users/${encodeURIComponent(id)}/feedback`) : null,
     active === "workspace" ? getJson<DashboardUsage>(`/api/v1/dashboard/usage?user_id=${encodeURIComponent(id)}&from_ms=${Date.now() - 7 * 86_400_000}&to_ms=${Date.now()}`) : null,
   ])
-  if (!account) notFound()
+  if (!accountResult.ok) {
+    if (accountResult.status === 404) notFound()
+    return <section className="dashboard mx-auto w-full max-w-[1440px] px-4">
+      <a className={cn(buttonVariants({ variant: "outline" }))} href="/admin?view=accounts">← All accounts</a>
+      <div className="state-card mt-8"><p className="eyebrow">Account review</p><h1>Could not open<br /><em>this account.</em></h1><p>The account review request failed{accountResult.status ? ` (HTTP ${accountResult.status})` : " because the server could not be reached"}. Try again in a moment.</p><a className={cn(buttonVariants())} href={`/admin/users/${encodeURIComponent(id)}`}>Try again <span>→</span></a></div>
+    </section>
+  }
+  const account = accountResult.data
 
   return <section className="dashboard mx-auto w-full min-w-0 max-w-[1440px] overflow-x-hidden px-4">
     <a className={cn(buttonVariants({ variant: "outline" }))} href="/admin">← All accounts</a>

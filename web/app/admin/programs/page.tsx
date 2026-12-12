@@ -3,14 +3,14 @@ import { getJson } from "@/app/lib/api"
 import { ProgramManager } from "./manager"
 
 type ProgramData = {
-  programs: { id: number; slug: string; name: string }[]
+  programs: { id: number; slug: string; name: string; available?: boolean }[]
   projects: { id: number; name: string; owner_id: number; username: string; ysws_program_id: number | null; ysws_review_opt_in: boolean; reviewers: { id: number; username: string }[] }[]
   users: { id: number; username: string }[]
 }
 
 export default async function AdminProgramsPage() {
-  const me = await getJson<{ is_admin: boolean }>("/api/v1/me")
-  if (!me?.is_admin) notFound()
+  const me = await getJson<{ is_admin: boolean; is_ultra_admin?: boolean }>("/api/v1/me")
+  if (!me?.is_admin && !me?.is_ultra_admin) notFound()
   const initial = await getJson<ProgramData>("/api/v1/admin/ysws/programs")
   return <section className="dashboard mx-auto w-full max-w-[1440px] px-4">
     <p className="eyebrow">Admin tools</p>

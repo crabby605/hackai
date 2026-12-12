@@ -1,11 +1,12 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Check, MessageSquareText, Plus, Send } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Textarea } from "@/components/ui/textarea"
 
 export type Dispute = {
@@ -37,7 +38,9 @@ function localDate(value: string) {
 export function DisputesChat({ initialDisputes, projects, unavailable }: { initialDisputes: Dispute[]; projects: DisputeProject[]; unavailable: boolean }) {
   const [items, setItems] = useState(initialDisputes)
   const [selectedId, setSelectedId] = useState<number | null>(initialDisputes[0]?.id ?? null)
-  const [messages, setMessages] = useState<Message[]>([])
+  const [thread, setThread] = useState<{ id: number; messages: Message[]; failed: boolean } | null>(null)
+  const messageRequest = useRef<AbortController | null>(null)
+  const messages = thread?.id === selectedId ? thread?.messages ?? [] : []
   const [draft, setDraft] = useState("")
   const [subject, setSubject] = useState("")
   const [opening, setOpening] = useState(false)
@@ -55,18 +58,25 @@ export function DisputesChat({ initialDisputes, projects, unavailable }: { initi
   }, [])
 
   const refreshMessages = useCallback(async (id: number) => {
+    messageRequest.current?.abort()
+    const controller = new AbortController()
+    messageRequest.current = controller
     try {
-      const response = await fetch(`/api/v1/disputes/${id}/messages`, { credentials: "include", cache: "no-store" })
-      if (response.ok) setMessages(await response.json() as Message[])
-    } catch { /* Keep the current messages visible during brief network loss. */ }
+      const response = await fetch(`/api/v1/disputes/${id}/messages`, { credentials: "include", cache: "no-store", signal: controller.signal })
+      if (!response.ok) throw new Error("Could not load conversation")
+      const messages = await response.json() as Message[]
+      if (!controller.signal.aborted) setThread({ id, messages, failed: false })
+    } catch {
+      if (!controller.signal.aborted) setThread({ id, messages: [], failed: true })
+    }
   }, [])
 
   useEffect(() => { const timer = window.setInterval(() => { void refreshItems() }, 15000); return () => window.clearInterval(timer) }, [refreshItems])
   useEffect(() => {
-    if (!selectedId) { setMessages([]); return }
+    if (!selectedId) return
     void refreshMessages(selectedId)
     const timer = window.setInterval(() => { void refreshMessages(selectedId) }, 10000)
-    return () => window.clearInterval(timer)
+    return () => { window.clearInterval(timer); messageRequest.current?.abort() }
   }, [selectedId, refreshMessages])
 
   async function createDispute(event: React.FormEvent<HTMLFormElement>) {
@@ -106,7 +116,7 @@ export function DisputesChat({ initialDisputes, projects, unavailable }: { initi
   }
 
   return <div className="grid min-h-[min(72vh,760px)] gap-4 lg:grid-cols-[minmax(17rem,0.36fr)_minmax(0,1fr)]">
-    <Card className="flex min-h-[420px] flex-col overflow-hidden">
+    <Card className="flex min-h-[420px] min-w-0 flex-col overflow-hidden rounded-3xl">
       <CardHeader className="flex flex-row items-center justify-between gap-2 border-b px-4 py-3">
         <CardTitle className="text-base">Project threads</CardTitle>
         <Button type="button" size="sm" onClick={() => { setError(""); setOpening(value => !value) }} disabled={!projects.length}><Plus /> New</Button>
@@ -122,7 +132,7 @@ export function DisputesChat({ initialDisputes, projects, unavailable }: { initi
         <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={() => setOpening(false)}>Cancel</Button><Button type="submit" disabled={busy}>{busy ? "Sending…" : "Start discussion"}</Button></div>
       </form>}
       <div className="min-h-0 flex-1 overflow-y-auto">
-        {items.map(item => <button key={item.id} type="button" onClick={() => setSelectedId(item.id)} className={`block w-full border-b p-4 text-left transition-colors hover:bg-muted/60 ${selectedId === item.id ? "bg-muted/50" : ""}`}>
+        {items.map(item => <button key={item.id} type="button" disabled={busy} onClick={() => { if (selectedId !== item.id) { setNewMessage(""); setError(""); setSelectedId(item.id) } }} aria-pressed={selectedId === item.id} className={`mx-2 my-1 block w-[calc(100%-1rem)] rounded-2xl p-4 text-left motion-safe:transition-colors hover:bg-muted/60 focus-visible:outline-2 focus-visible:outline-ring ${selectedId === item.id ? "bg-primary/10 ring-1 ring-inset ring-primary/30" : ""}`}>
           <div className="flex items-start justify-between gap-2"><span className="min-w-0 truncate font-semibold">{item.project_name}</span><Badge variant={item.status === "resolved" ? "secondary" : "outline"}>{statusLabel(item.status, item.is_owner)}</Badge></div>
           <span className="mt-1 block truncate text-sm">{item.subject}</span>
           <span className="mt-1 block truncate text-xs text-muted-foreground">{item.latest_message ?? "No messages yet"}</span>
@@ -132,7 +142,7 @@ export function DisputesChat({ initialDisputes, projects, unavailable }: { initi
       </div>
     </Card>
 
-    <Card className="flex min-h-[420px] flex-col overflow-hidden">
+    <Card className="flex min-h-[420px] min-w-0 flex-col overflow-hidden rounded-3xl">
       {selected ? <>
         <CardHeader className="flex flex-row items-start justify-between gap-3 border-b px-5 py-4">
           <div className="min-w-0"><p className="text-xs text-muted-foreground">{selected.project_name}{selected.program_name ? ` · ${selected.program_name}` : ""}</p><CardTitle className="mt-1 text-lg">{selected.subject}</CardTitle><p className="mt-1 text-xs text-muted-foreground">Project owner @{selected.owner_username}</p></div>
@@ -145,7 +155,11 @@ export function DisputesChat({ initialDisputes, projects, unavailable }: { initi
               <p className="m-0 whitespace-pre-wrap break-words text-sm leading-relaxed">{message.body}</p>
             </div>
           </div>)}
-          {!messages.length && <div className="flex h-full min-h-40 flex-col items-center justify-center text-center text-sm text-muted-foreground"><MessageSquareText className="mb-2 size-6" /><p>Loading conversation…</p></div>}
+          {thread?.id !== selectedId && <div role="status" aria-label="Loading conversation" className="grid gap-4 motion-reduce:[&>*]:animate-none">
+            <Skeleton className="h-16 w-2/3 rounded-3xl" />
+            <Skeleton className="ml-auto h-12 w-1/2 rounded-3xl" />
+          </div>}
+          {thread?.id === selectedId && !messages.length && <div className="flex h-full min-h-40 flex-col items-center justify-center text-center text-sm text-muted-foreground"><MessageSquareText className="mb-2 size-6" /><p>{thread.failed ? "Couldn’t load this conversation. Retrying shortly." : "No messages yet."}</p></div>}
         </div>
         <form onSubmit={sendMessage} className="flex items-end gap-2 border-t p-3 sm:p-4">
           <Textarea value={newMessage} onChange={event => setNewMessage(event.target.value)} placeholder="Reply to this project thread…" maxLength={5000} rows={2} className="min-h-12 resize-y" aria-label="Reply" required />

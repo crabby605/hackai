@@ -15,10 +15,24 @@ export function ProjectSettings({ projectId, initialName, initialGitUrl, initial
   const [yswsOptIn, setYswsOptIn] = useState(initialYswsOptIn)
   const [programId, setProgramId] = useState(initialYswsProgramId == null ? "" : String(initialYswsProgramId))
   const [programs, setPrograms] = useState<Program[]>([])
+  const [catalogState, setCatalogState] = useState<"loading" | "ready" | "unavailable">("loading")
   const [status, setStatus] = useState("")
   const [saving, setSaving] = useState(false)
   useEffect(() => {
-    fetch("/api/v1/ysws/program-catalog", { credentials: "include" }).then(response => response.ok ? response.json() : []).then((items: Program[]) => setPrograms(items)).catch(() => setPrograms([]))
+    const controller = new AbortController()
+    void fetch("/api/v1/ysws/program-catalog", { credentials: "include", signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw new Error("Catalog unavailable")
+        const items: Program[] = await response.json()
+        if (!controller.signal.aborted) {
+          setPrograms(items)
+          setCatalogState("ready")
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setCatalogState("unavailable")
+      })
+    return () => controller.abort()
   }, [])
   async function save() {
     setSaving(true)
@@ -40,7 +54,7 @@ export function ProjectSettings({ projectId, initialName, initialGitUrl, initial
       </select>
       <span className="text-muted-foreground">Shares credited time and session count. Always include shares these totals even when your profile is private.</span>
     </label>
-    <label className="grid gap-2 text-sm font-medium" htmlFor="project-ysws-program">YSWS program<select id="project-ysws-program" className="rounded-md border bg-background px-2 py-2" value={programId} onChange={event => { setProgramId(event.target.value); if (event.target.value !== (initialYswsProgramId == null ? "" : String(initialYswsProgramId))) setYswsOptIn(false) }}><option value="">No program</option>{programs.map(program => <option key={program.id} value={String(program.id)}>{program.name}</option>)}</select><span className="text-xs text-muted-foreground">Choose the program this project is part of. Changing the program clears reviewer assignments; you can opt in again after saving.</span></label>
+    <label className="grid gap-2 text-sm font-medium" htmlFor="project-ysws-program">YSWS program<select id="project-ysws-program" disabled={catalogState !== "ready"} className="rounded-md border bg-background px-2 py-2" value={programId} onChange={event => { setProgramId(event.target.value); if (event.target.value !== (initialYswsProgramId == null ? "" : String(initialYswsProgramId))) setYswsOptIn(false) }}><option value="">No program</option>{initialYswsProgramId != null && !programs.some(program => program.id === initialYswsProgramId) && <option value={initialYswsProgramId}>{yswsProgram ?? "Current program"}</option>}{programs.map(program => <option key={program.id} value={String(program.id)}>{program.name}</option>)}</select><span className="text-xs text-muted-foreground">{catalogState === "loading" ? "Loading programs…" : catalogState === "unavailable" ? "The program directory is unavailable. Reload the page to try again." : "Changing programs clears reviewer assignments. You can opt in again after saving."}</span></label>
     {(programId || yswsProgram) && <label className="flex items-start gap-3 rounded-lg border p-3 text-sm"><input type="checkbox" checked={yswsOptIn} disabled={programId !== (initialYswsProgramId == null ? "" : String(initialYswsProgramId))} onChange={event => setYswsOptIn(event.target.checked)} className="mt-1" /><span><b>Share with {programs.find(program => String(program.id) === programId)?.name ?? yswsProgram} reviewers</b><span className="mt-1 block text-muted-foreground">Share this project’s derived session times and review summaries with reviewers assigned to this project. Prompts, code, file paths, and tool output are not shared. You can turn this off any time.</span></span></label>}
     {status && <p className="text-sm text-muted-foreground" role="status">{status}</p>}</div><SheetFooter><Button onClick={save} disabled={saving || !name.trim()}>{saving ? "Saving…" : "Save changes"}</Button></SheetFooter></SheetContent></Sheet>
 }

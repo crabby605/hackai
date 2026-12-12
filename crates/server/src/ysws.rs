@@ -11,14 +11,9 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
+use std::time::Duration;
 
 use crate::AppState;
-
-#[derive(Deserialize)]
-struct NewProgram {
-    slug: String,
-    name: String,
-}
 
 #[derive(Deserialize)]
 struct ProgramProject {
@@ -30,6 +25,11 @@ struct ReviewQuery {
     project_id: Option<i64>,
     after_id: Option<i64>,
     limit: Option<u32>,
+}
+
+#[derive(Deserialize, Default)]
+struct CatalogQuery {
+    refresh: Option<bool>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -120,13 +120,197 @@ pub fn routes() -> axum::Router<crate::AppState> {
         .route("/api/v1/ysws/programs/{slug}/projects", get(program_projects))
         .route("/api/v1/ysws/programs/{slug}/users/{user_id}/stats", get(program_stats))
         .route("/api/v1/ysws/programs/{slug}/users/{user_id}/review", get(program_review))
-        .route("/api/v1/admin/ysws/programs", get(admin_programs).post(create_program))
+        .route("/api/v1/admin/ysws/programs", get(admin_programs))
         .route("/api/v1/admin/projects/{project_id}/ysws-program", put(set_project_program))
         .route(
             "/api/v1/admin/ysws/programs/{program_id}/projects/{project_id}/reviewers/{reviewer_id}",
             put(assign_reviewer).delete(remove_reviewer),
         )
         .route("/api/v1/admin/ysws/review-access-log", get(review_access_log))
+}
+
+const PROGRAM_CATALOG_URL: &str = "https://events-api.hackclub.dev/api/programs";
+
+async fn catalog_fallback(state: &AppState, error: StatusCode) -> Result<(), StatusCode> {
+    let has_cached_programs: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM ysws_programs WHERE source_id IS NOT NULL)",
+    )
+    .fetch_one(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if has_cached_programs {
+        Ok(())
+    } else {
+        Err(error)
+    }
+}
+
+async fn refresh_program_catalog(state: &AppState, force: bool) -> Result<(), StatusCode> {
+    let fresh: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM ysws_program_catalog_sync WHERE id = 1 AND synced_at > now() - interval '5 minutes')",
+    )
+    .fetch_one(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if fresh && !force {
+        return Ok(());
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let response = client
+        .get(PROGRAM_CATALOG_URL)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .send()
+        .await;
+    let response = match response {
+        Ok(response) => response,
+        Err(_) => return catalog_fallback(state, StatusCode::SERVICE_UNAVAILABLE).await,
+    };
+    if !response.status().is_success() {
+        return catalog_fallback(state, StatusCode::SERVICE_UNAVAILABLE).await;
+    }
+    let payload: serde_json::Value = match response.json().await {
+        Ok(payload) => payload,
+        Err(_) => return catalog_fallback(state, StatusCode::BAD_GATEWAY).await,
+    };
+    let programs = payload
+        .get("data")
+        .and_then(serde_json::Value::as_array)
+        .filter(|items| items.len() <= 2_000)
+        .ok_or(StatusCode::BAD_GATEWAY);
+    let programs = match programs {
+        Ok(programs) => programs,
+        Err(error) => return catalog_fallback(state, error).await,
+    };
+    if programs.is_empty() {
+        return catalog_fallback(state, StatusCode::BAD_GATEWAY).await;
+    }
+
+    let mut transaction = state
+        .db
+        .begin()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    sqlx::query("UPDATE ysws_programs SET is_listed = FALSE WHERE source_id IS NOT NULL")
+        .execute(&mut *transaction)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    for item in programs {
+        let source_id = item
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|id| !id.is_empty() && id.len() <= 128)
+            .ok_or(StatusCode::BAD_GATEWAY)?;
+        let name = item
+            .get("Name")
+            .or_else(|| item.get("name"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty() && name.len() <= 120)
+            .ok_or(StatusCode::BAD_GATEWAY)?;
+        let mut slug = catalog_slug(name);
+        if slug.is_empty() {
+            slug = "program".to_owned();
+        }
+        if slug.len() > 64 {
+            slug.truncate(64);
+        }
+        let occupied: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM ysws_programs WHERE slug = $1 AND source_id IS NOT NULL AND source_id <> $2)",
+        )
+        .bind(&slug)
+        .bind(source_id)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        if occupied {
+            let suffix = source_id
+                .chars()
+                .filter(char::is_ascii_alphanumeric)
+                .rev()
+                .take(8)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect::<String>();
+            let suffix = if suffix.is_empty() {
+                "program"
+            } else {
+                &suffix
+            };
+            slug.truncate(64usize.saturating_sub(suffix.len() + 1));
+            slug.push('-');
+            slug.push_str(suffix);
+        }
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM ysws_programs WHERE source_id = $1)")
+                .bind(source_id)
+                .fetch_one(&mut *transaction)
+                .await
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        if exists {
+            sqlx::query(
+                "UPDATE ysws_programs SET name = $2, is_listed = TRUE WHERE source_id = $1",
+            )
+            .bind(source_id)
+            .bind(name)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        } else {
+            let adopted = sqlx::query(
+                "UPDATE ysws_programs SET source_id = $1, name = $3, is_listed = TRUE WHERE slug = $2 AND source_id IS NULL",
+            )
+            .bind(source_id)
+            .bind(&slug)
+            .bind(name)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .rows_affected()
+                > 0;
+            if !adopted {
+                sqlx::query(
+                    "INSERT INTO ysws_programs (source_id, slug, name) VALUES ($1, $2, $3)
+                 ON CONFLICT (source_id) WHERE source_id IS NOT NULL DO NOTHING",
+                )
+                .bind(source_id)
+                .bind(slug)
+                .bind(name)
+                .execute(&mut *transaction)
+                .await
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            }
+        }
+    }
+    sqlx::query(
+        "INSERT INTO ysws_program_catalog_sync (id, synced_at) VALUES (1, now())
+         ON CONFLICT (id) DO UPDATE SET synced_at = EXCLUDED.synced_at",
+    )
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    transaction
+        .commit()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(())
+}
+
+fn catalog_slug(name: &str) -> String {
+    let mut slug = String::with_capacity(name.len());
+    for character in name.chars().flat_map(char::to_lowercase) {
+        if character.is_ascii_alphanumeric() {
+            slug.push(character);
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    slug.trim_matches('-').to_owned()
 }
 
 async fn audit_admin_action(
@@ -290,8 +474,9 @@ async fn program_catalog(
     headers: HeaderMap,
 ) -> Result<Json<Vec<ProgramSummary>>, StatusCode> {
     actor(&state, &headers).await?;
+    refresh_program_catalog(&state, false).await?;
     let rows = sqlx::query_as::<_, ProgramSummary>(
-        "SELECT id, slug, name FROM ysws_programs ORDER BY name, id",
+        "SELECT id, slug, name FROM ysws_programs WHERE source_id IS NOT NULL AND is_listed ORDER BY name, id",
     )
     .fetch_all(&state.db)
     .await
@@ -512,12 +697,20 @@ async fn program_review(
 async fn admin_programs(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(query): Query<CatalogQuery>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     require_admin(&state, &headers).await?;
-    let rows = sqlx::query("SELECT id, slug, name FROM ysws_programs ORDER BY name, id")
-        .fetch_all(&state.db)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    refresh_program_catalog(&state, query.refresh.unwrap_or(false)).await?;
+    let rows = sqlx::query(
+        "SELECT y.id, y.slug, y.name, (y.source_id IS NOT NULL AND y.is_listed) AS available
+         FROM ysws_programs y
+         WHERE (y.source_id IS NOT NULL AND y.is_listed)
+            OR EXISTS (SELECT 1 FROM projects p WHERE p.ysws_program_id = y.id AND p.deleted_at IS NULL)
+         ORDER BY y.name, y.id",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let programs = rows
         .into_iter()
         .map(|row| {
@@ -525,6 +718,7 @@ async fn admin_programs(
                 "id": row.try_get::<i64, _>("id").unwrap_or_default(),
                 "slug": row.try_get::<String, _>("slug").unwrap_or_default(),
                 "name": row.try_get::<String, _>("name").unwrap_or_default(),
+                "available": row.try_get::<bool, _>("available").unwrap_or(false),
             })
         })
         .collect::<Vec<_>>();
@@ -556,60 +750,19 @@ async fn admin_programs(
             })
         })
         .collect::<Vec<_>>();
-    Ok(Json(
-        serde_json::json!({"programs": programs, "projects": projects, "users": users}),
-    ))
-}
-
-async fn create_program(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(body): Json<NewProgram>,
-) -> Result<impl IntoResponse, StatusCode> {
-    let admin_id = require_admin(&state, &headers).await?;
-    let slug = body.slug.trim().to_ascii_lowercase();
-    let name = body.name.trim();
-    if slug.is_empty()
-        || slug.len() > 64
-        || !slug
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        || name.is_empty()
-        || name.len() > 120
-    {
-        return Err(StatusCode::UNPROCESSABLE_ENTITY);
-    }
-    let row = sqlx::query(
-        "INSERT INTO ysws_programs (slug, name) VALUES ($1, $2) RETURNING id, slug, name",
+    let synced_at: Option<String> = sqlx::query_scalar(
+        "SELECT to_char(synced_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') FROM ysws_program_catalog_sync WHERE id = 1",
     )
-    .bind(slug)
-    .bind(name)
-    .fetch_one(&state.db)
+    .fetch_optional(&state.db)
     .await
-    .map_err(|e| {
-        if e.as_database_error()
-            .is_some_and(|db| db.is_unique_violation())
-        {
-            StatusCode::CONFLICT
-        } else {
-            StatusCode::INTERNAL_SERVER_ERROR
-        }
-    })?;
-    let program = serde_json::json!({
-        "id": row.try_get::<i64, _>("id").map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
-        "slug": row.try_get::<String, _>("slug").map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
-        "name": row.try_get::<String, _>("name").map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
-    });
-    audit_admin_action(
-        &state,
-        admin_id,
-        None,
-        "create_ysws_program",
-        program.clone(),
-        &headers,
-    )
-    .await?;
-    Ok((StatusCode::CREATED, Json(program)))
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(serde_json::json!({
+        "programs": programs,
+        "projects": projects,
+        "users": users,
+        "catalog_synced_at": synced_at,
+        "catalog_source": PROGRAM_CATALOG_URL,
+    })))
 }
 
 async fn set_project_program(
@@ -621,7 +774,7 @@ async fn set_project_program(
     let admin_id = require_admin(&state, &headers).await?;
     if let Some(program_id) = body.program_id {
         let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM ysws_programs WHERE id = $1)")
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM ysws_programs WHERE id = $1 AND source_id IS NOT NULL AND is_listed)")
                 .bind(program_id)
                 .fetch_one(&state.db)
                 .await
@@ -763,4 +916,20 @@ async fn review_access_log(
         [(axum::http::header::CACHE_CONTROL, "private, no-store")],
         Json(serde_json::json!({"entries":entries,"next_after_id":next_after_id})),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::catalog_slug;
+
+    #[test]
+    fn catalog_slug_normalizes_ascii_names() {
+        assert_eq!(catalog_slug("Summer of Making"), "summer-of-making");
+        assert_eq!(
+            catalog_slug("  --Hack Club: Arcade 2026!-- "),
+            "hack-club-arcade-2026"
+        );
+        assert_eq!(catalog_slug("Athena___Award"), "athena-award");
+        assert_eq!(catalog_slug("🚀🎉"), "");
+    }
 }

@@ -284,19 +284,19 @@ Errors use appropriate HTTP statuses; most status-only failures have an empty bo
 
 ## YSWS program review
 
-Projects can be linked to a configured YSWS program in project settings or by an admin. Linking a project does not share it with reviewers. The owner must separately opt in to share derived session summaries; prompts, source code, file paths, and tool output are not exposed by these endpoints. Reviewers are assigned to individual projects and cannot use these endpoints to inspect other projects or account-wide data. The general account review export at `/api/v1/admin/review/{user_id}` is admin-only. Admins can configure programs and assignments at `/admin/programs`.
+Projects can be linked to a program from Hack Club’s shared YSWS Programs API in project settings or by an admin. The server refreshes the public catalog every five minutes and keeps a local cache so existing project IDs and reviewer assignments remain stable if the upstream API is unavailable. Admins can force a refresh at `/admin/programs`. Linking a project does not share it with reviewers. The owner must separately opt in to share derived session summaries; prompts, source code, file paths, and tool output are not exposed by these endpoints. Reviewers are assigned to individual projects and cannot use these endpoints to inspect other projects or account-wide data. The general account review export at `/api/v1/admin/review/{user_id}` is admin-only.
 
 All endpoints require the account session or a bearer API key:
 
 | Method | Endpoint | Access |
 |---|---|---|
-| GET | `/api/v1/ysws/program-catalog` | Signed-in user; list programs to select for an owned project |
+| GET | `/api/v1/ysws/program-catalog` | Signed-in user; list current programs to select for an owned project; refreshes from the shared directory when cache is older than five minutes |
 | GET | `/api/v1/ysws/programs` | Assigned reviewer or admin; programs with accessible projects |
 | GET | `/api/v1/ysws/programs/{slug}/projects` | Assigned reviewer or admin; opted-in projects only |
 | GET | `/api/v1/ysws/programs/{slug}/users/{username-or-slack-id}/stats` | Assigned reviewer or admin; Hackatime-shaped `data.total_seconds` and project totals |
 | GET | `/api/v1/ysws/programs/{slug}/users/{username-or-slack-id}/review` | Assigned reviewer or admin; paginated derived session summaries |
 
-`total_seconds` and `credited_seconds` represent human time that HackAI currently credits. `human_seconds` and `agent_seconds` are provided separately. This API exports HackAI's derived session summaries, not raw Hackatime heartbeat records. Review exports use `schema_version: 1`, `sessions`, and `next_after_id`; pass `after_id` to fetch the next page. Admin program configuration endpoints are under `/api/v1/admin/ysws/*`.
+`total_seconds` and `credited_seconds` represent human time that HackAI currently credits. `human_seconds` and `agent_seconds` are provided separately. This API exports HackAI's derived session summaries, not raw Hackatime heartbeat records. Review exports use `schema_version: 1`, `sessions`, and `next_after_id`; pass `after_id` to fetch the next page. Admin program assignments and reviewer scopes are managed at `/admin/programs`; program records themselves come from the shared Hack Club catalog and are not created locally.
 
 Users can copy their own API key from Settings. Admins cannot read or issue another user's key. Keys are encrypted for owner-only recovery while a hash is used for authentication. Replacements revoke the previous key immediately. Treat the copied value like a password.
 

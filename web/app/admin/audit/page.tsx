@@ -3,7 +3,7 @@ import { getJson } from "@/app/lib/api"
 import { SearchableRows } from "@/components/searchable-rows"
 import { TableCell } from "@/components/ui/table"
 
-type Me = { is_admin: boolean }
+type Me = { is_admin: boolean; is_ultra_admin?: boolean }
 type Entry = { id: number; action: string; details: Record<string, unknown> | null; ip_address: string | null; user_agent: string | null; created_at: string; actor_username: string | null; target_username: string | null }
 type ReviewEntry = { id: number; accessed_at: string; ip_address: string | null; user_agent: string | null; reviewer: string; subject: string; program: string; project: string | null }
 
@@ -16,7 +16,7 @@ export default async function AdminAuditPage({ searchParams }: { searchParams: P
     getJson<{ entries: Entry[]; next_after_id: number | null }>(`/api/v1/admin/audit-log?limit=200${cursor ? `&after_id=${cursor}` : ""}`),
     getJson<{ entries: ReviewEntry[]; next_after_id: number | null }>(`/api/v1/admin/ysws/review-access-log?limit=200${reviewCursor ? `&after_id=${reviewCursor}` : ""}`),
   ])
-  if (!me?.is_admin) notFound()
+  if (!me?.is_admin && !me?.is_ultra_admin) notFound()
   const entries = result?.entries ?? []
   return <section className="dashboard">
     <div className="dashboard-heading"><div><p className="eyebrow">Admin</p><h1>Audit log</h1><p>Account access, role changes, bans, and other moderation actions. Includes request IP and browser user agent where available.</p></div></div>

@@ -658,7 +658,7 @@ pub async fn update_project(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if let Some(Some(program_id)) = body.ysws_program_id {
         let valid_program: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM ysws_programs WHERE id = $1)")
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM ysws_programs WHERE id = $1 AND source_id IS NOT NULL AND is_listed)")
                 .bind(program_id)
                 .fetch_one(&mut *transaction)
                 .await
@@ -666,11 +666,6 @@ pub async fn update_project(
         if !valid_program {
             return Err(StatusCode::BAD_REQUEST);
         }
-        sqlx::query("DELETE FROM ysws_project_reviewers WHERE project_id = $1")
-            .bind(id)
-            .execute(&mut *transaction)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
     let next_program = body.ysws_program_id.flatten();
     if body.ysws_review_opt_in == Some(true)
@@ -698,6 +693,14 @@ pub async fn update_project(
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .ok_or(StatusCode::NOT_FOUND)?;
+
+    if body.ysws_program_id.is_some() {
+        sqlx::query("DELETE FROM ysws_project_reviewers WHERE project_id = $1")
+            .bind(id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
 
     if let Some(remote_url) = git_url.as_deref() {
         let result = sqlx::query("UPDATE repositories SET remote_url = $1 WHERE project_id = $2")

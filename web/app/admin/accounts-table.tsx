@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button"
 
 export type Account = { id: string | number; username: string; display_name: string | null; country_code: string | null; profile_public: boolean | number; leaderboard_opt_out: boolean | number; is_admin: boolean | number; is_ultra_admin?: boolean; ysws_programs?: string[]; projects?: number; episodes?: number; credited_seconds?: number }
 
-export default function AccountsTable({ accounts, canPromoteAdmin }: { accounts: Account[]; canPromoteAdmin: boolean }) {
+export default function AccountsTable({ accounts, unavailable, canPromoteAdmin }: { accounts: Account[]; unavailable: number | null; canPromoteAdmin: boolean }) {
   const [page, setPage] = useState(0)
   const [size, setSize] = useState(10)
   const [query, setQuery] = useState("")
@@ -22,6 +22,7 @@ export default function AccountsTable({ accounts, canPromoteAdmin }: { accounts:
   }, [accounts, query])
 
   return <>
+    {unavailable !== null && <p className="mb-3 rounded-lg border border-destructive/40 px-4 py-3 text-sm text-destructive" role="alert">The account list could not be loaded{unavailable ? ` (HTTP ${unavailable})` : " because the API could not be reached"}. Reload this page to retry.</p>}
     <div className="admin-search-row">
       <label className="admin-search-label" htmlFor="account-search">Search accounts</label>
       <Input id="account-search" className="admin-search" type="search" value={query} onChange={(event) => { setPage(0); setQuery(event.target.value) }} placeholder="Name, username, or country" autoComplete="off" />

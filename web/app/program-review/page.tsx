@@ -2,13 +2,13 @@ import { notFound, redirect } from "next/navigation"
 import { getJson } from "@/app/lib/api"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 
-type Me = { is_admin: boolean; is_program_reviewer?: boolean }
+type Me = { is_admin: boolean; is_ultra_admin?: boolean; is_program_reviewer?: boolean }
 type Program = { id: number; slug: string; name: string }
 
 export default async function ProgramReviewHome() {
   const me = await getJson<Me>("/api/v1/me")
   if (!me) redirect("/login")
-  if (!me.is_admin && !me.is_program_reviewer) notFound()
+  if (!me.is_admin && !me.is_ultra_admin && !me.is_program_reviewer) notFound()
   const programs = await getJson<Program[]>("/api/v1/ysws/programs") ?? []
   return <section className="dashboard"><div className="dashboard-heading"><div><p className="eyebrow">Workspace / Reviews</p><h1>Program reviews</h1><p>Only projects assigned to you and explicitly shared by their owners appear here.</p></div></div>
     <div className="mt-6 grid gap-3 md:grid-cols-2">{programs.map(program => <a key={program.id} href={`/program-review/${encodeURIComponent(program.slug)}`}><Card className="h-full transition-colors hover:bg-muted/40"><CardHeader><CardTitle>{program.name}</CardTitle></CardHeader><CardContent><span className="text-sm text-muted-foreground">Open assigned projects →</span></CardContent></Card></a>)}</div>

@@ -3,7 +3,7 @@ import { getJson } from "@/app/lib/api"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 
-type Me = { is_admin: boolean; is_program_reviewer?: boolean }
+type Me = { is_admin: boolean; is_ultra_admin?: boolean; is_program_reviewer?: boolean }
 type Review = { user: { username: string }; program: { name: string }; totals: { session_count: number; credited_seconds: number; human_seconds: number; agent_seconds: number }; sessions: { id: number; project_id: number; project_name: string; harness: string | null; started_at_ms: number; ended_at_ms: number; credited_seconds: number; human_seconds: number; agent_seconds: number }[]; next_after_id: number | null }
 const duration = (seconds: number) => `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`
 
@@ -11,7 +11,7 @@ export default async function ProjectReviewPage({ params }: { params: Promise<{ 
   const { slug, user_id } = await params
   const me = await getJson<Me>("/api/v1/me")
   if (!me) redirect("/login")
-  if (!me.is_admin && !me.is_program_reviewer) notFound()
+  if (!me.is_admin && !me.is_ultra_admin && !me.is_program_reviewer) notFound()
   const review = await getJson<Review>(`/api/v1/ysws/programs/${encodeURIComponent(slug)}/users/${encodeURIComponent(user_id)}/review?limit=100`)
   if (!review) notFound()
   const totals = [["Credited time", review.totals.credited_seconds], ["Human activity", review.totals.human_seconds], ["Agent runtime", review.totals.agent_seconds]] as const

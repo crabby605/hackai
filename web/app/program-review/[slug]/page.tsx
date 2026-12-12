@@ -4,7 +4,7 @@ import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 
-type Me = { is_admin: boolean; is_program_reviewer?: boolean }
+type Me = { is_admin: boolean; is_ultra_admin?: boolean; is_program_reviewer?: boolean }
 type Project = { id: number; name: string; owner_id: number; username: string; episodes: number; human_seconds: number; agent_seconds: number; credited_seconds: number }
 type Response = { program: { name: string; slug: string }; projects: Project[] }
 const duration = (seconds: number) => `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`
@@ -13,7 +13,7 @@ export default async function ProgramProjectsPage({ params }: { params: Promise<
   const { slug } = await params
   const me = await getJson<Me>("/api/v1/me")
   if (!me) redirect("/login")
-  if (!me.is_admin && !me.is_program_reviewer) notFound()
+  if (!me.is_admin && !me.is_ultra_admin && !me.is_program_reviewer) notFound()
   const data = await getJson<Response>(`/api/v1/ysws/programs/${encodeURIComponent(slug)}/projects`)
   if (!data) notFound()
   return <section className="dashboard"><p className="eyebrow"><a href="/program-review">Program reviews</a> / {data.program.name}</p><div className="dashboard-heading"><div><h1>{data.program.name}</h1><p>{data.projects.length} shared, assigned project{data.projects.length === 1 ? "" : "s"}</p></div></div>

@@ -9,11 +9,13 @@ const browser = await chromium.launch({
 const base = process.env.UI_BASE_URL || "http://127.0.0.1:3001"
 try {
   for (const width of [375, 768, 1440]) {
-    const page = await browser.newPage({ viewport: { width, height: 900 } })
     const errors = []
-    page.on("pageerror", error => errors.push(error.message))
-    for (const path of ["/", "/login", "/downloads", "/dashboard", "/projects", "/settings"]) {
-      await page.goto(`${base}${path}`)
+    for (const path of ["/", "/login", "/downloads", "/dashboard", "/projects", "/struggles", "/help", "/disputes"]) {
+      const page = await browser.newPage({ viewport: { width, height: 900 } })
+      page.on("pageerror", error => errors.push(error.message))
+      const response = await page.goto(`${base}${path}`)
+      assert.equal(response?.status(), 200, `${path} did not load`)
+      assert.equal(new URL(page.url()).pathname, path, `${path} unexpectedly redirected`)
       await page.locator("body").waitFor()
       await page.evaluate(() => document.fonts.ready)
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${path} overflows at ${width}px`)
@@ -44,10 +46,14 @@ try {
           await page.getByRole("dialog").waitFor({ state: "hidden" })
         }
       }
+      await page.close()
     }
+    const signedOut = await browser.newPage({ viewport: { width, height: 900 } })
+    await signedOut.goto(`${base}/settings`)
+    await signedOut.waitForURL("**/login")
+    await signedOut.close()
     assert.deepEqual(errors, [], `Browser errors at ${width}px`)
     console.log(`PASS: pages, overflow, buttons, navigation at ${width}px`)
-    await page.close()
   }
 } finally {
   await browser.close()
