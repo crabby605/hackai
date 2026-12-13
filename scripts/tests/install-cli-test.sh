@@ -114,7 +114,11 @@ if download_file https://github.com/redirect-evil "$TEST_DIR/redirected" 4096; t
     exit 1
 fi
 [[ ! -e "$TEST_DIR/redirected" ]]
-[[ "$(wc -l < "$INSTALL_TEST_REQUESTS" | tr -d ' ')" -eq 2 ]]
+request_count=$(wc -l < "$INSTALL_TEST_REQUESTS" | tr -d ' ')
+if [[ "$request_count" -ne 4 ]]; then
+    echo "expected 4 installer download requests, got $request_count" >&2
+    exit 1
+fi
 if allowed_download_url http://127.0.0.1/metadata \
     || allowed_download_url https://github.com.example/release \
     || allowed_download_url https://github.com:8443/release \
