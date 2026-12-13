@@ -1553,6 +1553,16 @@ async fn sync_inner(
                 .map_err(|error| sync_db_error(&error))?;
         }
         for (turn_index, turn) in episode.transcript_turns.iter().enumerate() {
+            let user_act = hackai_schema::transcript_code::encode_user_act(&turn.user_act)
+                .ok_or(StatusCode::BAD_REQUEST)?;
+            let new_information =
+                hackai_schema::transcript_code::encode_new_information(&turn.new_information)
+                    .ok_or(StatusCode::BAD_REQUEST)?;
+            let agent_state = hackai_schema::transcript_code::encode_agent_state(&turn.agent_state)
+                .ok_or(StatusCode::BAD_REQUEST)?;
+            let verification =
+                hackai_schema::transcript_code::encode_verification(turn.verification.as_str())
+                    .ok_or(StatusCode::BAD_REQUEST)?;
             sqlx::query(
                 "INSERT INTO derived_session_transcript_turns \
                  (episode_id, turn_index, event_id, user_act, act_confidence_permille, \
@@ -1563,14 +1573,14 @@ async fn sync_inner(
             .bind(episode_id)
             .bind(i32::try_from(turn_index).map_err(|_| StatusCode::BAD_REQUEST)?)
             .bind(&turn.event_id)
-            .bind(&turn.user_act)
+            .bind(i16::from(user_act))
             .bind(i32::from(turn.act_confidence_permille))
-            .bind(&turn.new_information)
+            .bind(i16::from(new_information))
             .bind(i16::from(turn.prompt_length_bucket))
             .bind(turn.fullcaps)
             .bind(turn.answers_question)
-            .bind(&turn.agent_state)
-            .bind(turn.verification.as_str())
+            .bind(i16::from(agent_state))
+            .bind(i16::from(verification))
             .bind(i16::from(turn.files_changed_bucket))
             .bind(i16::from(turn.tool_errors))
             .bind(serde_json::json!(turn.reason_codes))

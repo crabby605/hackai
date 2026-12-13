@@ -365,12 +365,24 @@ async fn session_improvement(
         .into_iter()
         .map(|row| {
             let event_id: String = row.try_get("event_id").unwrap_or_default();
-            let new_information: String = row.try_get("new_information").unwrap_or_default();
-            let user_act: String = row.try_get("user_act").unwrap_or_default();
+            let new_information = transcript_label(
+                row.try_get::<i16, _>("new_information").unwrap_or_default(),
+                hackai_schema::transcript_code::decode_new_information,
+            );
+            let user_act = transcript_label(
+                row.try_get::<i16, _>("user_act").unwrap_or_default(),
+                hackai_schema::transcript_code::decode_user_act,
+            );
             let fullcaps: bool = row.try_get("fullcaps").unwrap_or(false);
             let answers_question: bool = row.try_get("answers_question").unwrap_or(false);
-            let agent_state: String = row.try_get("agent_state").unwrap_or_default();
-            let verification: String = row.try_get("verification").unwrap_or_default();
+            let agent_state = transcript_label(
+                row.try_get::<i16, _>("agent_state").unwrap_or_default(),
+                hackai_schema::transcript_code::decode_agent_state,
+            );
+            let verification = transcript_label(
+                row.try_get::<i16, _>("verification").unwrap_or_default(),
+                hackai_schema::transcript_code::decode_verification,
+            );
             let (impact, next_step) = improvement_copy(
                 &new_information,
                 answers_question,
@@ -442,6 +454,14 @@ async fn session_improvement(
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
         turns,
     }))
+}
+
+fn transcript_label(code: i16, decode: fn(u8) -> Option<&'static str>) -> String {
+    u8::try_from(code)
+        .ok()
+        .and_then(decode)
+        .unwrap_or("unknown")
+        .to_owned()
 }
 
 fn user_copy(user_act: &str, fullcaps: bool, new_information: &str) -> String {

@@ -536,9 +536,18 @@ async fn user_understanding(
     let turns: Vec<serde_json::Value> = rows
         .into_iter()
         .map(|row| {
-            let information = row.try_get::<String, _>("new_information").unwrap_or_default();
-            let agent_state = row.try_get::<String, _>("agent_state").unwrap_or_default();
-            let verification = row.try_get::<String, _>("verification").unwrap_or_default();
+            let information = transcript_label(
+                row.try_get::<i16, _>("new_information").unwrap_or_default(),
+                hackai_schema::transcript_code::decode_new_information,
+            );
+            let agent_state = transcript_label(
+                row.try_get::<i16, _>("agent_state").unwrap_or_default(),
+                hackai_schema::transcript_code::decode_agent_state,
+            );
+            let verification = transcript_label(
+                row.try_get::<i16, _>("verification").unwrap_or_default(),
+                hackai_schema::transcript_code::decode_verification,
+            );
             high_information += i64::from(information == "high");
             verified_green += i64::from(verification == "green");
             verification_red += i64::from(verification == "red");
@@ -547,7 +556,10 @@ async fn user_understanding(
                 "episode_id": row.try_get::<i64, _>("episode_id").unwrap_or_default().to_string(),
                 "turn": row.try_get::<i32, _>("turn_index").unwrap_or_default() + 1,
                 "event_id": row.try_get::<String, _>("event_id").unwrap_or_default(),
-                "user_act": row.try_get::<String, _>("user_act").unwrap_or_default(),
+                "user_act": transcript_label(
+                    row.try_get::<i16, _>("user_act").unwrap_or_default(),
+                    hackai_schema::transcript_code::decode_user_act,
+                ),
                 "act_confidence_permille": row.try_get::<i32, _>("act_confidence_permille").unwrap_or_default(),
                 "new_information": information,
                 "prompt_length_bucket": row.try_get::<i16, _>("prompt_length_bucket").unwrap_or_default(),
@@ -573,6 +585,14 @@ async fn user_understanding(
         },
         "turns": turns,
     })))
+}
+
+fn transcript_label(code: i16, decode: fn(u8) -> Option<&'static str>) -> String {
+    u8::try_from(code)
+        .ok()
+        .and_then(decode)
+        .unwrap_or("unknown")
+        .to_owned()
 }
 
 async fn insights(

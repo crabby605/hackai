@@ -282,7 +282,9 @@ are cleared by the migration and must be paired again.
 (`"steer"`, `"edited_green"`, `"green"`, `"high"`) or the stable numeric wire
 code (`3`, `4`, `0`, `3`). The code tables are `hackai_schema::transcript_code`;
 append new codes, never renumber existing ones. Servers decode codes to labels
-before storage, so dashboard APIs keep returning text.
+for dashboard and export responses, while storing the four fixed vocabularies
+as compact `SMALLINT` codes in the database. Existing text rows are converted
+by migration `0066_compact_transcript_codes.sql`; reason codes remain strings.
 
 ---
 
