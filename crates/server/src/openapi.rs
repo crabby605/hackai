@@ -92,6 +92,13 @@ mod tests {
     }
 
     #[test]
+    fn trackertracker_well_known_endpoint_is_documented() {
+        assert!(OPENAPI_JSON.contains("/.well-known/trackertracker.json"));
+        assert!(OPENAPI_JSON.contains("hours_total"));
+        assert!(OPENAPI_JSON.contains("hours_week"));
+    }
+
+    #[test]
     fn api_key_route_is_declared_once_with_both_methods() {
         assert_eq!(OPENAPI_JSON.matches("\"/api/v1/me/api-key\"").count(), 1);
         assert!(OPENAPI_JSON.contains("\"has_key\""));

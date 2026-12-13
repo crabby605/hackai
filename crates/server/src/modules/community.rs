@@ -5,7 +5,7 @@
 
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::Json,
     routing::{get, post},
 };
@@ -28,6 +28,71 @@ pub struct HealthStatus {
     pub version: String,
     pub uptime_seconds: u64,
     pub components: serde_json::Value,
+}
+
+#[derive(Serialize)]
+pub struct TrackerTrackerStats {
+    pub trackertracker: u8,
+    pub hours_total: f64,
+    pub hours_week: f64,
+    pub users: i64,
+    pub updated_at: String,
+}
+
+fn credited_hours(seconds: i64) -> f64 {
+    (seconds.max(0) as f64 / 360.0).round() / 10.0
+}
+
+pub async fn trackertracker_stats(
+    State(state): State<AppState>,
+) -> Result<(HeaderMap, Json<TrackerTrackerStats>), StatusCode> {
+    let row = sqlx::query(
+        "SELECT
+            COALESCE(SUM(LEAST(a.credited_seconds, a.human_seconds)), 0)::BIGINT AS total_seconds,
+            COALESCE(SUM(LEAST(a.credited_seconds, a.human_seconds))
+                FILTER (WHERE a.day >= CURRENT_DATE - 6), 0)::BIGINT AS week_seconds,
+            COUNT(DISTINCT a.user_id)
+                FILTER (WHERE LEAST(a.credited_seconds, a.human_seconds) > 0)::BIGINT AS users,
+            to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS updated_at
+         FROM project_activity_days a
+         LEFT JOIN projects p ON p.id = a.project_id
+         WHERE a.project_id IS NULL OR p.deleted_at IS NULL",
+    )
+    .fetch_one(&state.db)
+    .await
+    .map_err(|error| {
+        eprintln!("TrackerTracker stats query failed: {error}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    let total_seconds = row
+        .try_get::<i64, _>("total_seconds")
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let week_seconds = row
+        .try_get::<i64, _>("week_seconds")
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let users = row
+        .try_get::<i64, _>("users")
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let updated_at = row
+        .try_get::<String, _>("updated_at")
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=600"),
+    );
+    Ok((
+        headers,
+        Json(TrackerTrackerStats {
+            trackertracker: 1,
+            hours_total: credited_hours(total_seconds),
+            hours_week: credited_hours(week_seconds),
+            users,
+            updated_at,
+        }),
+    ))
 }
 
 pub async fn health(State(state): State<AppState>) -> Result<Json<HealthStatus>, StatusCode> {
@@ -236,7 +301,22 @@ pub fn routes() -> axum::Router<AppState> {
             post(record_stats_card_referral),
         )
         .route("/api/v1/health", get(health))
+        .route("/api/v1/public/trackertracker", get(trackertracker_stats))
         .route("/api/v1/leaderboard", get(leaderboard))
         .route("/api/v1/users/{username}", get(public_profile))
         .route("/api/v1/users/{username}/stats", get(public_stats))
+}
+
+#[cfg(test)]
+mod trackertracker_tests {
+    use super::credited_hours;
+
+    #[test]
+    fn trackertracker_hours_are_non_negative_and_rounded_to_tenths() {
+        assert_eq!(credited_hours(-3600), 0.0);
+        assert_eq!(credited_hours(0), 0.0);
+        assert_eq!(credited_hours(1800), 0.5);
+        assert_eq!(credited_hours(3599), 1.0);
+        assert_eq!(credited_hours(5400), 1.5);
+    }
 }

@@ -32,6 +32,7 @@ const nextConfig = {
       { source: "/auth/:path*", destination: `${apiUrl}/auth/:path*` },
       { source: "/callback", destination: `${apiUrl}/callback` },
       { source: "/healthz", destination: `${apiUrl}/healthz` },
+      { source: "/.well-known/trackertracker.json", destination: `${apiUrl}/api/v1/public/trackertracker` },
       ...(!hasLocalDevApiToken ? [{ source: "/api/:path*", destination: `${apiUrl}/api/:path*` }] : []),
     ]
   },

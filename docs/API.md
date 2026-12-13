@@ -26,6 +26,9 @@ All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), s
 | GET | `/callback`, `/auth/callback` | Public | OIDC callback, sets session cookie |
 | GET | `/healthz` | Public | Health check (plain text "ok") |
 | GET | `/api/v1/health` | Public | Detailed health status (version, components, uptime) |
+| GET | `/.well-known/trackertracker.json` | Public | Anonymous totals of credited human time for the TrackerTracker leaderboard |
+
+The TrackerTracker document reports total credited human hours, the last seven days, and the number of contributing accounts. It omits project names, account identifiers, agent runtime, and time awaiting authenticity review. The response is cached for ten minutes.
 
 ### User
 

@@ -148,6 +148,42 @@
         }
       }
     },
+    "/.well-known/trackertracker.json": {
+      "get": {
+        "tags": [
+          "leaderboard"
+        ],
+        "summary": "Anonymous credited-time totals for TrackerTracker",
+        "description": "Returns aggregate credited human hours only. Agent runtime, pending authenticity-review time, project names, and account identifiers are excluded. Cached for ten minutes.",
+        "responses": {
+          "200": {
+            "description": "TrackerTracker aggregate statistics",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["trackertracker", "hours_total", "hours_week", "users", "updated_at"],
+                  "properties": {
+                    "trackertracker": { "type": "integer", "enum": [1] },
+                    "hours_total": { "type": "number", "minimum": 0 },
+                    "hours_week": { "type": "number", "minimum": 0 },
+                    "users": { "type": "integer", "minimum": 0 },
+                    "updated_at": { "type": "string", "format": "date-time" }
+                  }
+                },
+                "example": {
+                  "trackertracker": 1,
+                  "hours_total": 123.4,
+                  "hours_week": 18.5,
+                  "users": 12,
+                  "updated_at": "2026-12-14T09:30:00Z"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/auth/login": {
       "get": {
         "tags": [
