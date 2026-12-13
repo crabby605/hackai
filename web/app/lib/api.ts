@@ -58,6 +58,8 @@ export async function getJsonResult<T>(path: string): Promise<ApiResult<T>> {
   const session = await getCookieSession()
 
   const reqHeaders: Record<string, string> = { "Content-Type": "application/json" }
+  const devToken = process.env.NODE_ENV === "development" ? process.env.HACKAI_DEV_API_TOKEN : undefined
+  if (devToken) reqHeaders.Authorization = `Bearer ${devToken}`
   if (session) reqHeaders.Cookie = `${session.name}=${session.value}`
   try {
     const headerStore = await headers()

@@ -18,14 +18,48 @@ fn backoff_seconds(attempts: u32) -> u64 {
     60_u64.saturating_mul(1_u64 << shift).min(3_600)
 }
 
+fn partition_queue_results(
+    results: std::collections::HashMap<String, state::QueueResult>,
+    overflow_ids: &std::collections::HashSet<String>,
+) -> (
+    std::collections::HashMap<String, state::QueueResult>,
+    std::collections::HashMap<String, state::QueueResult>,
+) {
+    results
+        .into_iter()
+        .partition(|(id, _)| !overflow_ids.contains(id))
+}
+
 pub fn process_queue(root: &Path, api_token: &str, server_url: &str) -> io::Result<()> {
     let active_root = root.canonicalize()?;
     let destination = state::queue_destination(server_url, api_token);
-    let bound = state::bind_unbound_queue(root, &destination)?;
-    if bound > 0 {
-        println!("Bound {bound} offline snapshot(s) to the signed-in account for upload.");
+    let (mut queue, overflow_only) = match state::read_queue(root) {
+        Ok(_) => {
+            let bound = state::bind_unbound_queue(root, &destination)?;
+            if bound > 0 {
+                println!("Bound {bound} offline snapshot(s) to the signed-in account for upload.");
+            }
+            (state::read_queue(root)?, false)
+        }
+        Err(error)
+            if error.kind() == io::ErrorKind::InvalidData
+                && error.to_string().contains("exceeds the size limit") =>
+        {
+            eprintln!(
+                "The older queue file exceeds its safe read limit and remains untouched; processing separately saved retries."
+            );
+            (state::read_overflow_queue(root)?, true)
+        }
+        Err(error) => return Err(error),
+    };
+    let mut overflow_ids = std::collections::HashSet::new();
+    if !overflow_only {
+        let overflow_queue = state::read_overflow_queue(root)?;
+        overflow_ids.extend(overflow_queue.iter().map(|item| item.id.clone()));
+        queue.extend(overflow_queue);
+    } else {
+        overflow_ids.extend(queue.iter().map(|item| item.id.clone()));
     }
-    let queue = state::read_queue(root)?;
     if queue.is_empty() {
         println!("Queue is empty.");
         return Ok(());
@@ -101,7 +135,16 @@ pub fn process_queue(root: &Path, api_token: &str, server_url: &str) -> io::Resu
         };
         results.insert(item.id, result);
     }
-    let remaining = state::apply_queue_results(root, &results)?;
+    let (primary_results, overflow_results) = partition_queue_results(results, &overflow_ids);
+    let mut remaining = if overflow_only {
+        Vec::new()
+    } else {
+        state::apply_queue_results(root, &primary_results)?
+    };
+    remaining.extend(state::apply_overflow_queue_results(
+        root,
+        &overflow_results,
+    )?);
     if skipped_scope > 0 {
         eprintln!(
             "Held {skipped_scope} queued snapshot(s) whose saved project path does not match this folder."
@@ -130,8 +173,30 @@ pub fn process_queue(root: &Path, api_token: &str, server_url: &str) -> io::Resu
 
 #[cfg(test)]
 mod tests {
-    use super::{backoff_seconds, queue_item_belongs_to_root};
+    use super::{backoff_seconds, partition_queue_results, queue_item_belongs_to_root};
+    use crate::state::QueueResult;
+    use std::collections::{HashMap, HashSet};
     use std::fs;
+
+    #[test]
+    fn primary_queue_successes_are_applied_to_the_primary_queue() {
+        let results = HashMap::from([
+            ("primary".to_owned(), QueueResult::Uploaded),
+            ("overflow".to_owned(), QueueResult::Uploaded),
+        ]);
+        let overflow_ids = HashSet::from(["overflow".to_owned()]);
+
+        let (primary, overflow) = partition_queue_results(results, &overflow_ids);
+
+        assert!(matches!(
+            primary.get("primary"),
+            Some(QueueResult::Uploaded)
+        ));
+        assert!(matches!(
+            overflow.get("overflow"),
+            Some(QueueResult::Uploaded)
+        ));
+    }
 
     #[test]
     fn retries_back_off_and_cap_without_discarding_work() {

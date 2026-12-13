@@ -3,6 +3,7 @@
 // origin, never the public site URL, otherwise /api requests recurse through
 // the edge proxy.
 const apiUrl = process.env.INTERNAL_API_URL || "http://127.0.0.1:3000"
+const hasLocalDevApiToken = process.env.NODE_ENV === "development" && Boolean(process.env.HACKAI_DEV_API_TOKEN)
 
 const nextConfig = {
   reactStrictMode: true,
@@ -25,7 +26,7 @@ const nextConfig = {
       { source: "/auth/:path*", destination: `${apiUrl}/auth/:path*` },
       { source: "/callback", destination: `${apiUrl}/callback` },
       { source: "/healthz", destination: `${apiUrl}/healthz` },
-      { source: "/api/:path*", destination: `${apiUrl}/api/:path*` },
+      ...(!hasLocalDevApiToken ? [{ source: "/api/:path*", destination: `${apiUrl}/api/:path*` }] : []),
     ]
   },
 }

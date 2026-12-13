@@ -9,6 +9,7 @@
 /ml/*.local.jsonl
 web/.dev.vars
 web/.next/
+web/.next-*/
 .next/
 .DS_Store
 web/node_modules/

@@ -8,20 +8,22 @@ HackAI works across multiple agent tools, but integration depth varies. “Nativ
 |---|---|---|
 | Claude Code | Native hooks + local history import | Prompt and tool signals; local transcript collection. |
 | Codex | Native hooks + local history import | Prompt and tool signals; rollout history is matched to the current project. |
-| Cursor | Native hooks | Prompt, tool, subagent, and session events; no automatic history import. |
-| GitHub Copilot CLI | Native project hooks | `hackai track` installs prompt, tool, and session lifecycle hooks; history still requires `hackai ingest copilot <file>`. |
+| Cursor | Native hooks + MCP + project rules | Prompt, tool, subagent, and session events; due checkpoint notices are surfaced by its hook, and annotation guidance plus HackAI MCP are installed. No automatic history import. |
+| GitHub Copilot CLI | Native project hooks + MCP + instructions | `hackai track` installs prompt, transformed-prompt, tool, and session lifecycle hooks; due annotation checkpoints are added to transformed model context. History still requires `hackai ingest copilot <file>`. |
 | OpenCode | Native plugin + MCP + local database import | Session events and local history. |
-| Amp | Workspace plugin plus MCP configuration | `hackai track` installs `.amp/plugins/hackai.ts` for live prompts, tool results, and turn boundaries, and adds the HackAI MCP server to `.amp/settings.json`. Reload Amp configuration after tracking. When you opt into previous-session parsing, HackAI lists and exports Amp threads through the signed-in Amp CLI and imports only those matching this repository. `hackai collect --backfill` repeats this on demand. Text is processed locally and only derived events are stored. |
-| Gemini CLI | MCP + local history import | Local session history is collected; available live signals depend on MCP calls. |
+| Amp | Workspace plugin plus MCP configuration | `hackai track` installs `.amp/plugins/hackai.ts` for live prompts, tool results, turn boundaries, and supported checkpoint-context injection; it adds HackAI MCP to `.amp/settings.json`. Reload Amp configuration after tracking. Backfill is opt-in during `track` or can be repeated with `hackai collect --backfill`. Text is processed locally and only derived events are stored. |
+| Gemini CLI | BeforeAgent hook + MCP + local history import | The hook injects due opt-in annotation checkpoints before a turn; MCP and local history import provide the other features. |
 | Antigravity | Native hooks | Prompt/tool lifecycle events; no automatic history import. |
-| Cline | Native workspace hooks on macOS/Linux | `hackai track` installs prompt, tool, and task lifecycle hooks; enable Hooks in Cline settings if disabled. Cline's documented hook runner does not support Windows. |
-| Roo Code | MCP tools for annotations and stats | MCP calls only; no session capture or history importer. |
+| Cline | Native workspace hooks on macOS/Linux + project rules | `hackai track` installs prompt, tool, and task lifecycle hooks plus annotation guidance; enable Hooks in Cline settings if disabled. Cline's documented hook runner does not support Windows. |
+| Roo Code | MCP tools + project rules | HackAI MCP and annotation guidance are installed; the agent must call the tool. No session capture or history importer. |
 | Zed | Transcript import only | `hackai ingest z-code <file>` for supported JSONL records; no native Zed hook or automatic history collector. |
-| Windsurf | Native hooks | Prompt and code-edit events. |
+| Windsurf | Native hooks + MCP + project rules | Prompt and code-edit events; due checkpoint notices are shown in hook output. HackAI MCP and annotation guidance are installed. |
 | Other tools | Limited transcript adapters and local event interfaces | Aider wrapper/history import, Qwen Code and Kimi Code transcript import; formats must match the parser. |
 | T3 Code | T3 environment MCP adapter + supported underlying agents | `hackai track` merges the HackAI MCP server into `~/.t3/userdata/settings.json`. T3 Code receives HackAI's MCP tools; prompt and tool lifecycle capture still depends on the underlying agent adapter. |
 | Remote / SSH agents | Supported on the remote computer | Install HackAI on that computer, authenticate there with `hackai login` or its own `.hackai.cfg` API key, then use `hackai track` and `hackai sync` as usual. Its hooks collect remote activity and sync it to the same account. No local relay or port forward is needed. |
 | ACP | Stdio agent proxy | Configure the ACP client to launch `hackai acp proxy --repo <project> -- <agent-command> [args...]`. HackAI relays ACP frames and records prompt features and lifecycle/tool markers locally; raw prompt blocks and tool payloads are not retained. ACP has no shared client configuration format, so this launch command must be set in the ACP client's own agent settings. No remote ACP transport. |
+
+When annotation feedback is enabled, all live prompt adapters advance the same project-local checkpoint counter. Claude Code, Codex, Gemini CLI, OpenCode, Antigravity, Cline, Amp, and Copilot CLI can receive the reminder in model context. Cursor and Windsurf show due reminders through their hook output. The Aider wrapper and ACP proxy show due reminders in terminal output. HackAI installs annotation guidance and MCP configuration for MCP-capable harnesses; T3 Code and Roo Code still rely on the agent choosing to call the tool. Transcript-only imports such as Zed, Qwen Code, and Kimi Code cannot generate a live checkpoint.
 
 ## Product capabilities
 

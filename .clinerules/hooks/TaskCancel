@@ -1,0 +1,2 @@
+#!/bin/sh
+exec hackai harness hook --repo . --harness cline --event interrupt

@@ -251,22 +251,31 @@ pub fn resolve_server_url(config: &LocalConfig) -> io::Result<String> {
 /// Environment credentials apply to the selected server. Stored credentials
 /// apply only to the server where they were saved.
 pub fn read_account_config(root: &Path) -> io::Result<LocalConfig> {
-    let mut config = read_local_config(root)?;
-    if config.api_key.is_none()
-        && let Some(home) = dirs::home_dir()
-        && home != root
-    {
+    let config = read_local_config(root)?;
+    if let Some(home) = dirs::home_dir().filter(|home| home != root) {
         let fallback = read_local_config(&home)?;
-        let fallback_url =
-            normalize_server_url(fallback.server_url.as_deref().unwrap_or(DEFAULT_SERVER))?;
-        if config.server_url.is_none() {
-            config.server_url = fallback.server_url;
-            config.api_key = fallback.api_key;
-        } else if resolve_server_url(&config)? == fallback_url {
-            config.api_key = fallback.api_key;
-        }
+        return merge_account_config(config, fallback);
     }
     Ok(config)
+}
+
+fn merge_account_config(mut project: LocalConfig, account: LocalConfig) -> io::Result<LocalConfig> {
+    let account_url =
+        normalize_server_url(account.server_url.as_deref().unwrap_or(DEFAULT_SERVER))?;
+    if account.api_key.is_some() && resolve_server_url(&project)? == account_url {
+        // Prefer one account credential for every project on this device.
+        // A blank home key is an intentional logout marker and suppresses
+        // older project-local keys for that same server.
+        project.api_key = account.api_key;
+        if project.server_url.is_none() {
+            project.server_url = account.server_url;
+        }
+    }
+    Ok(project)
+}
+
+pub fn account_config_root(fallback: &Path) -> PathBuf {
+    dirs::home_dir().unwrap_or_else(|| fallback.to_path_buf())
 }
 
 pub fn resolve_credentials(root: &Path) -> io::Result<(String, String)> {
@@ -283,23 +292,6 @@ pub fn resolve_credentials(root: &Path) -> io::Result<(String, String)> {
         environment_key.as_deref(),
     )?;
     Ok((server_url, token))
-}
-
-/// Return the saved account credential identity without applying environment
-/// overrides. This is used only to clean up the previous local signing key
-/// after a replacement credential has been committed successfully.
-pub fn saved_account_credential_identity(root: &Path) -> io::Result<Option<(String, String)>> {
-    let config = read_account_config(root)?;
-    let Some(token) = config
-        .api_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|key| !key.is_empty())
-    else {
-        return Ok(None);
-    };
-    let server = normalize_server_url(config.server_url.as_deref().unwrap_or(DEFAULT_SERVER))?;
-    Ok(Some((server, validate_api_key(token, false)?.to_owned())))
 }
 
 fn select_api_key(
@@ -454,8 +446,11 @@ fn api_request_inner(
     if !status.is_success() {
         let detail = api_error_detail(&value).unwrap_or_else(|| "no error details".to_owned());
         let hint = match status.as_u16() {
+            401 if normalized == hackai_schema::routes::UPLOAD => {
+                " The upload was rejected. Your account token may still be valid; run `hackai sync` again to refresh the local signing-key registration."
+            }
             401 => {
-                " The server rejected this key. If it was rotated or revoked, update .hackai.cfg or run `hackai login`."
+                " The server rejected this API key. HackAI has left your saved key and local activity untouched. Check that this CLI is pointed at the account and server shown in Settings; sign in again only if you intentionally replaced the key."
             }
             404 => " Check the server URL and whether its proxy routes this API path.",
             _ => "",
@@ -466,13 +461,18 @@ fn api_request_inner(
                 .filter(|_| status.as_u16() == 429)
                 .map_or_else(String::new, |seconds| format!(" Try again in {seconds}s."))
         );
-        let kind = match status.as_u16() {
-            401 | 403 => io::ErrorKind::PermissionDenied,
-            _ => io::ErrorKind::Other,
-        };
+        let kind = api_error_kind(status);
         return Err(io::Error::new(kind, message));
     }
     Ok(value)
+}
+
+fn api_error_kind(status: reqwest::StatusCode) -> io::ErrorKind {
+    match status.as_u16() {
+        401 | 403 => io::ErrorKind::PermissionDenied,
+        400 | 404 | 405 | 409 | 410 | 413 | 415 | 422 => io::ErrorKind::InvalidData,
+        _ => io::ErrorKind::Other,
+    }
 }
 
 fn api_error_detail(value: &Value) -> Option<String> {
@@ -493,6 +493,16 @@ fn api_error_detail(value: &Value) -> Option<String> {
 pub fn build_sync_payload(
     repo_root: &Path,
 ) -> io::Result<(SyncPayload, crate::state::EventLogCursors)> {
+    build_sync_payload_with(repo_root, true)
+}
+
+/// `compact_codes` selects the numeric transcript wire format. Servers that do
+/// not understand the codes reject the batch; the caller falls back to labels
+/// once and remembers that choice for the server.
+pub fn build_sync_payload_with(
+    repo_root: &Path,
+    compact_codes: bool,
+) -> io::Result<(SyncPayload, crate::state::EventLogCursors)> {
     let snapshot_at_ms = crate::state::clock_millis()?;
     let cursors = crate::state::read_event_log_cursors(repo_root)?;
     let (prompt_events, prompt_offset) =
@@ -509,7 +519,10 @@ pub fn build_sync_payload(
     let remote_url = git_remote_url(repo_root).unwrap_or_default();
     let head_sha = git_head_sha(repo_root).unwrap_or_default();
     let annotations = read_local_annotations(repo_root)?;
-    let episodes = read_local_episodes(repo_root)?;
+    let mut episodes = read_local_episodes(repo_root)?;
+    if compact_codes && std::env::var_os("HACKAI_TRANSCRIPT_LABELS").is_none() {
+        compact_transcript_turns(&mut episodes);
+    }
     let prompt_metrics = read_prompt_metrics(repo_root);
     let week_ago_millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -564,6 +577,47 @@ pub fn build_sync_payload(
         },
         new_cursors,
     ))
+}
+
+/// Replace the categorical transcript labels with their stable numeric wire
+/// codes. The vocabulary is fixed at classification time, so this is a pure
+/// size win; servers and the dashboard map the codes back to sentences.
+fn compact_transcript_turns(episodes: &mut [Value]) {
+    for episode in episodes {
+        let Some(turns) = episode
+            .get_mut("transcript_turns")
+            .and_then(Value::as_array_mut)
+        else {
+            continue;
+        };
+        for turn in turns {
+            let Some(object) = turn.as_object_mut() else {
+                continue;
+            };
+            for (field, encode) in [
+                (
+                    "user_act",
+                    hackai_schema::transcript_code::encode_user_act as fn(&str) -> Option<u8>,
+                ),
+                (
+                    "agent_state",
+                    hackai_schema::transcript_code::encode_agent_state,
+                ),
+                (
+                    "new_information",
+                    hackai_schema::transcript_code::encode_new_information,
+                ),
+                (
+                    "verification",
+                    hackai_schema::transcript_code::encode_verification,
+                ),
+            ] {
+                if let Some(code) = object.get(field).and_then(Value::as_str).and_then(encode) {
+                    object.insert(field.to_owned(), Value::from(code));
+                }
+            }
+        }
+    }
 }
 
 fn strip_local_prompt_features(mut event: Value) -> Value {
@@ -639,7 +693,7 @@ fn hardware_hashes() -> BTreeMap<String, String> {
         .collect()
 }
 
-fn environment_class() -> String {
+pub(crate) fn environment_class() -> String {
     #[cfg(target_os = "linux")]
     {
         if std::env::var_os("WSL_INTEROP").is_some()
@@ -911,6 +965,11 @@ fn send_sync_batch(server_url: &str, token: &str, payload: &SyncPayload) -> io::
             )));
         }
     }
+    if body.get("upload_receipt_status").and_then(Value::as_str) == Some("pending") {
+        return Err(io::Error::other(
+            "server accepted this batch but could not issue its signed upload receipt; the same batch is retained for retry",
+        ));
+    }
     if let Some(receipt) = body.get("upload_receipt")
         && let Err(error) = save_upload_receipt(server_url, receipt)
     {
@@ -951,6 +1010,15 @@ pub fn upload_evidence_bundle(server_url: &str, token: &str, bundle: Value) -> i
         if response.get("bundle_id") != Some(&bundle_id) || !acknowledged {
             return Err(io::Error::other(
                 "server did not acknowledge the evidence bundle",
+            ));
+        }
+        if response
+            .get("upload_receipt_status")
+            .and_then(Value::as_str)
+            == Some("pending")
+        {
+            return Err(io::Error::other(
+                "server accepted this evidence batch but could not issue its signed upload receipt; retry the same bundle after the server signer is available",
             ));
         }
         total_events = total_events.saturating_add(count.unwrap_or_default());
@@ -1347,9 +1415,16 @@ fn ensure_upload_key_directory(directory: &Path) -> io::Result<()> {
 }
 
 pub async fn api_cli_pair(server_url: &str, signing_key: &[u8]) -> io::Result<Value> {
+    let device_name = match std::env::consts::OS {
+        "macos" => "HackAI CLI (macOS)",
+        "windows" => "HackAI CLI (Windows)",
+        "linux" => "HackAI CLI (Linux)",
+        _ => "HackAI CLI",
+    };
     let client = user_api_client(Duration::from_secs(15))?;
     let resp = client
         .post(api_url(server_url, routes::PAIR)?)
+        .header("x-hackai-device-name", device_name)
         .header(
             "x-hackai-upload-key",
             STANDARD.encode(parse_upload_key(signing_key)?.public_key().as_ref()),
@@ -1540,6 +1615,37 @@ mod sync_tests {
     use std::collections::HashSet;
 
     #[test]
+    fn http_errors_distinguish_rejections_from_retryable_failures() {
+        for status in [400, 404, 405, 409, 410, 413, 415, 422] {
+            assert_eq!(
+                api_error_kind(
+                    reqwest::StatusCode::from_u16(status)
+                        .unwrap_or(reqwest::StatusCode::INTERNAL_SERVER_ERROR)
+                ),
+                io::ErrorKind::InvalidData
+            );
+        }
+        for status in [401, 403] {
+            assert_eq!(
+                api_error_kind(
+                    reqwest::StatusCode::from_u16(status)
+                        .unwrap_or(reqwest::StatusCode::INTERNAL_SERVER_ERROR)
+                ),
+                io::ErrorKind::PermissionDenied
+            );
+        }
+        for status in [408, 425, 429, 500, 502, 503, 504] {
+            assert_eq!(
+                api_error_kind(
+                    reqwest::StatusCode::from_u16(status)
+                        .unwrap_or(reqwest::StatusCode::INTERNAL_SERVER_ERROR)
+                ),
+                io::ErrorKind::Other
+            );
+        }
+    }
+
+    #[test]
     fn api_keys_reject_config_injection_and_header_controls() {
         assert!(matches!(
             validate_api_key(" token-123 ", false),
@@ -1550,6 +1656,51 @@ mod sync_tests {
         assert!(validate_api_key("token\rvalue", false).is_err());
         assert!(validate_api_key("token value", false).is_err());
         assert!(validate_api_key(&"x".repeat(MAX_API_KEY_BYTES + 1), false).is_err());
+    }
+
+    #[test]
+    fn home_account_key_wins_for_same_server_without_revoking_project_key() -> io::Result<()> {
+        let project = LocalConfig {
+            server_url: Some("https://hackai.example".to_owned()),
+            api_key: Some("old-project-key".to_owned()),
+        };
+        let account = LocalConfig {
+            server_url: Some("https://hackai.example/".to_owned()),
+            api_key: Some("shared-account-key".to_owned()),
+        };
+        let merged = merge_account_config(project, account)?;
+        assert_eq!(merged.api_key.as_deref(), Some("shared-account-key"));
+        Ok(())
+    }
+
+    #[test]
+    fn home_logout_marker_suppresses_project_key_without_revoking_it() -> io::Result<()> {
+        let project = LocalConfig {
+            server_url: Some("https://hackai.example".to_owned()),
+            api_key: Some("still-valid-project-key".to_owned()),
+        };
+        let account = LocalConfig {
+            server_url: Some("https://hackai.example".to_owned()),
+            api_key: Some(String::new()),
+        };
+        let merged = merge_account_config(project, account)?;
+        assert_eq!(merged.api_key.as_deref(), Some(""));
+        Ok(())
+    }
+
+    #[test]
+    fn account_key_does_not_replace_another_server_credential() -> io::Result<()> {
+        let project = LocalConfig {
+            server_url: Some("https://project.example".to_owned()),
+            api_key: Some("project-key".to_owned()),
+        };
+        let account = LocalConfig {
+            server_url: Some("https://account.example".to_owned()),
+            api_key: Some("account-key".to_owned()),
+        };
+        let merged = merge_account_config(project, account)?;
+        assert_eq!(merged.api_key.as_deref(), Some("project-key"));
+        Ok(())
     }
 
     #[test]
@@ -1908,6 +2059,33 @@ mod sync_tests {
             assert!(serde_json::to_vec(&batch).map_err(io::Error::other)?.len() <= 1024);
         }
         Ok(())
+    }
+
+    #[test]
+    fn transcript_turns_use_numeric_wire_codes() {
+        let mut episodes = vec![json!({
+            "session": "session-1",
+            "transcript_turns": [{
+                "event_id": "turn-one",
+                "user_act": "steer",
+                "act_confidence_permille": 500,
+                "new_information": "high",
+                "prompt_length_bucket": 2,
+                "fullcaps": false,
+                "answers_question": false,
+                "agent_state": "edited_green",
+                "verification": "green",
+                "files_changed_bucket": 0,
+                "tool_errors": 0
+            }]
+        })];
+        compact_transcript_turns(&mut episodes);
+        let turn = &episodes[0]["transcript_turns"][0];
+        assert_eq!(turn["user_act"], json!(3));
+        assert_eq!(turn["new_information"], json!(3));
+        assert_eq!(turn["agent_state"], json!(4));
+        assert_eq!(turn["verification"], json!(0));
+        assert_eq!(turn["event_id"], json!("turn-one"));
     }
 
     #[test]

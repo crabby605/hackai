@@ -36,8 +36,9 @@ All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), s
 | GET | `/api/v1/me/username-availability/{username}` | Session | Check if username available |
 | GET | `/api/v1/me/api-key` | Session | Check whether an API key exists and whether encrypted recovery is available |
 | POST | `/api/v1/me/api-key/reveal` | Session | Retrieve the current key for copying; response is no-store and requires the session cookie |
-| POST | `/api/v1/me/api-key` | Session | Replace the account's API key (revokes previous keys) |
+| POST | `/api/v1/me/api-key` | Session | Create an additional API key; existing keys remain active |
 | POST | `/api/v1/me/upload-key` | Bearer API key | Enroll an ML-DSA-65 public key to enable signed uploads for this credential |
+| GET | `/api/v1/me/devices` | Session | List this account's active CLI/API credentials and last use |
 | GET | `/api/v1/me/data-export.tar` | Session | Download a self-contained HTML report and JSON archive of the account data used for HackAI dashboards and reviews |
 
 ### Dashboard
@@ -66,7 +67,7 @@ All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), s
 |--------|------|------|-------------|
 | GET | `/api/v1/disputes/projects` | Session | Projects the owner, assigned reviewer, or admin can discuss |
 | GET | `/api/v1/disputes` | Session | Recent clarification threads for projects the caller may access |
-| POST | `/api/v1/disputes` | Session | Start a project discussion (body: `{project_id, subject, message}`) |
+| POST | `/api/v1/disputes` | Admin | Raise a time or data discrepancy for a project (body: `{project_id, subject, message}`) |
 | GET | `/api/v1/disputes/{id}/messages` | Session | Read messages for an accessible project thread |
 | POST | `/api/v1/disputes/{id}/messages` | Session | Reply to an accessible project thread (body: `{message}`) |
 | POST | `/api/v1/disputes/{id}/resolve` | Admin or assigned reviewer | Mark a project clarification thread resolved |
@@ -140,7 +141,7 @@ Sessions whose start time predates the project’s first successfully received H
 Call `GET /api/v1/admin/review/{user_id}?limit=100` with an admin session or
 `Authorization: Bearer <admin-api-key>` from your verification dashboard backend.
 
-API keys are hashed for authentication and stored in an encrypted form only to support later copying by the account owner. Configure `HACKAI_API_KEY_ENCRYPTION_KEY` as a base64-encoded 32-byte AES-256 key in the server's private environment (generate with `openssl rand -base64 32`). Keep this value outside source control and back it up securely. Existing keys issued before encrypted recovery cannot be reconstructed; each account must rotate its key once. The reveal endpoint is owner-only, requires the account owner's browser session, rejects bearer authorization, and sets `Cache-Control: private, no-store`. Admins have no API to read, copy, or rotate another user's API key.
+API keys are hashed for authentication and stored in an encrypted form only to support later copying by the account owner. Configure `HACKAI_API_KEY_ENCRYPTION_KEY` as a base64-encoded 32-byte AES-256 key in the server's private environment (generate with `openssl rand -base64 32`). Keep this value outside source control and back it up securely. Existing keys issued before encrypted recovery cannot be reconstructed; an account owner can create an additional key if needed. Creating or pairing a key never revokes existing keys. The reveal endpoint is owner-only, requires the account owner's browser session, rejects bearer authorization, and sets `Cache-Control: private, no-store`. Admins have no API to read, copy, or rotate another user's API key.
 Use `next_after_id` as `after_id` to fetch the next page. Optionally set
 `project_id` to scope both totals and sessions. The payload intentionally omits
 prompt text, transcript contents, local paths, and raw tool output. Keep the API
@@ -186,15 +187,21 @@ the standard Base64 encoding of a raw 1952-byte ML-DSA-65 public key. Browser
 approval binds that key to the issued credential and `GET /api/v1/me/api-key`
 reports whether the active credential has upload signing enrolled. A client
 holds the private key locally and signs the exact request bytes sent to
-`/api/v2/upload` or `/api/v1/evidence-bundles`. `X-HackAI-Upload-Signature` is standard Base64 over the UTF-8
+`/api/v2/upload`, `/api/v2/upload/bulk`, or `/api/v1/evidence-bundles`. `X-HackAI-Upload-Signature` is standard Base64 over the UTF-8
 message `hackai-upload-v3\n<HTTP method>\n<API path>\n<token SHA-256 hex>\n<body SHA-256 hex>`. The method and route are part of the signature, so a signature cannot be replayed against another API route. ML-DSA-65 signatures are 3309 bytes before Base64 encoding. A signed batch
 ID is required; reusing it with changed bytes returns `409`. Signed uploads are
 required by default. Operators can temporarily set
 `HACKAI_REQUIRE_SIGNED_UPLOADS=0` to allow legacy unsigned credentials during a
-migration. Required-signature mode also requires the configured CF-SoftKMS
-signer to return a server receipt. Bulk and deprecated v1 upload routes do not
-accept enrolled signed credentials. See the CLI guide for the receipt format
-and limitations.
+migration. Required-signature mode also uses the configured CF-SoftKMS signer
+for server receipts. If data is committed but receipt signing is unavailable,
+`/api/v2/upload` returns the normal sync acknowledgement with
+`upload_receipt_status: "pending"` and a generic `upload_receipt_error`; the
+CLI retains that same idempotent batch and retries it. This avoids reporting a
+committed upload as an ambiguous HTTP failure. A bulk request signs the exact
+bulk request body and the `/api/v2/upload/bulk` path; each member batch keeps
+the usual validation and idempotency. Deprecated v1 upload routes sign their
+exact request path and body. See the CLI guide for the receipt format and
+limitations.
 
 `device_verified: true` means the request was signed by the private key paired
 with that API credential. It does not prove the activity source, physical
@@ -251,11 +258,31 @@ are cleared by the migration and must be paired again.
       "agent_edit_seconds": 7200,
       "resolved": true,
       "credited_seconds": 5400,
-      "buckets": [{"evidence_ids": ["evt-1", "evt-2"]}]
+      "buckets": [{"evidence_ids": ["evt-1", "evt-2"]}],
+      "transcript_turns": [{
+        "event_id": "evt-1",
+        "user_act": 3,
+        "act_confidence_permille": 500,
+        "new_information": 3,
+        "prompt_length_bucket": 2,
+        "fullcaps": false,
+        "answers_question": false,
+        "agent_state": 4,
+        "verification": 0,
+        "files_changed_bucket": 0,
+        "tool_errors": 0,
+        "reason_codes": ["EXPLANATION_EMITTED"]
+      }]
     }
   ]
 }
 ```
+
+`transcript_turns` categorical fields accept either the snake_case label
+(`"steer"`, `"edited_green"`, `"green"`, `"high"`) or the stable numeric wire
+code (`3`, `4`, `0`, `3`). The code tables are `hackai_schema::transcript_code`;
+append new codes, never renumber existing ones. Servers decode codes to labels
+before storage, so dashboard APIs keep returning text.
 
 ---
 
@@ -298,7 +325,7 @@ All endpoints require the account session or a bearer API key:
 
 `total_seconds` and `credited_seconds` represent human time that HackAI currently credits. `human_seconds` and `agent_seconds` are provided separately. This API exports HackAI's derived session summaries, not raw Hackatime heartbeat records. Review exports use `schema_version: 1`, `sessions`, and `next_after_id`; pass `after_id` to fetch the next page. Admin program assignments and reviewer scopes are managed at `/admin/programs`; program records themselves come from the shared Hack Club catalog and are not created locally.
 
-Users can copy their own API key from Settings. Admins cannot read or issue another user's key. Keys are encrypted for owner-only recovery while a hash is used for authentication. Replacements revoke the previous key immediately. Treat the copied value like a password.
+Users can copy their own API key from Settings. Admins cannot read or issue another user's key. Keys are encrypted for owner-only recovery while a hash is used for authentication. Creating a key or signing into another computer leaves all existing keys active. HackAI does not remotely revoke API keys or sign out selected devices. `hackai logout` removes credentials only from that computer and never changes server-side keys. Treat copied values like passwords.
 
 Only ultra admins can grant or remove admin access. Account access and moderation actions are available in the admin audit log: `GET /api/v1/admin/audit-log?limit=100&after_id=...`. Entries identify the actor, target, action, details, timestamp, request IP, and user agent where available. Opening an account review records an `open_user_account` event. Program-review reads are independently recorded in `GET /api/v1/admin/ysws/review-access-log?limit=100&after_id=...` with reviewer, program, project, account, timestamp, IP, and user agent.
 

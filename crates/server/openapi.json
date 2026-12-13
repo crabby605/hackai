@@ -413,7 +413,7 @@
         "tags": [
           "user"
         ],
-        "summary": "Replace API key (returns new plaintext key once; revokes previous keys)",
+        "summary": "Create an additional API key (existing keys remain active)",
         "security": [
           {
             "SessionCookie": []
@@ -3201,6 +3201,27 @@
           }
         }
       }
+    },
+    "/api/v1/me/devices": {
+      "get": {
+        "tags": [
+          "user"
+        ],
+        "summary": "List signed-in devices and API keys",
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Active device credentials"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -4400,6 +4421,23 @@
           "github_gate_reason": {
             "type": "string",
             "nullable": true
+          },
+          "upload_receipt_status": {
+            "type": "string",
+            "enum": [
+              "pending"
+            ],
+            "description": "Present when this batch was committed but the server receipt signer was unavailable."
+          },
+          "upload_receipt_error": {
+            "type": "string",
+            "enum": [
+              "server receipt signer unavailable"
+            ]
+          },
+          "upload_receipt": {
+            "type": "object",
+            "description": "Post-quantum signed receipt for the accepted request body."
           }
         }
       },

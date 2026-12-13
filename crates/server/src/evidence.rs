@@ -476,8 +476,20 @@ async fn evidence_upload_response(
     let mut value =
         serde_json::to_value(response).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     value["device_verified"] = serde_json::Value::Bool(device_verified);
-    if device_verified && let Some(receipt) = crate::sync::sign_upload_receipt(claims).await? {
-        value["upload_receipt"] = receipt;
+    if device_verified {
+        match crate::sync::sign_upload_receipt(claims).await {
+            Ok(Some(receipt)) => value["upload_receipt"] = receipt,
+            Ok(None) => {}
+            Err(status) => {
+                eprintln!(
+                    "evidence bundle committed but receipt signing is unavailable (HTTP {})",
+                    status.as_u16()
+                );
+                value["upload_receipt_status"] = serde_json::json!("pending");
+                value["upload_receipt_error"] =
+                    serde_json::json!("server receipt signer unavailable");
+            }
+        }
     }
     Ok(ResponseJson(value))
 }

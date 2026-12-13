@@ -42,8 +42,12 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   // Production HTTPS uses the __Host cookie; local HTTP uses this fallback.
   const cookie = cookieStore.get("__Host-hackai_session")?.value ?? cookieStore.get("hackai_session")?.value
   const demo = await isDemoModeEnabled()
+  // `hackai dev` can authenticate server-side from ~/.hackai.cfg without a
+  // browser cookie. Treat that verified local API identity like a session so
+  // the workspace shell and navigation stay visible during real-data preview.
+  const localApiPreview = process.env.NODE_ENV === "development" && Boolean(process.env.HACKAI_DEV_API_TOKEN)
   if (demo && !viewer) {
-    viewer = { display_name: "Demo Builder", username: "demo-builder", email: null, country_code: null, avatar_url: null, is_admin: false, is_program_reviewer: false }
+    viewer = { display_name: "Demo Admin", username: "demo-admin", email: null, country_code: null, avatar_url: null, is_admin: true, is_program_reviewer: false }
   }
   const name = viewer?.display_name ?? viewer?.username
 
@@ -51,7 +55,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   // The sidebar is only meaningful once a session exists.
   // A stale/invalid cookie must not expose workspace navigation on public or
   // auth pages. Only a verified API viewer gets the sidebar.
-  if ((!cookie || !viewer) && !demo) {
+  if (!viewer || (!cookie && !demo && !localApiPreview)) {
     return (
       <html lang="en" className={cn("dark font-sans")}>
         <body className="public-shell">{children}</body>
@@ -62,7 +66,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   return (
     <html lang="en" className={cn("dark font-sans")}>
       <body>
-        <WorkspaceShell hasSession={Boolean(cookie && viewer)} sidebar={
+        <WorkspaceShell hasSession={Boolean((cookie || localApiPreview) && viewer)} sidebar={
           <Sidebar className="workspace-sidebar" collapsible="icon">
             <SidebarHeader>
               <SidebarMenu>

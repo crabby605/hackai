@@ -33,7 +33,15 @@
     "**/*.ts",
     "**/*.tsx",
     ".next/types/**/*.ts",
-    ".next/dev/types/**/*.ts"
+    ".next/dev/types/**/*.ts",
+    ".next-e2e-demo/types/**/*.ts",
+    ".next-e2e-demo/dev/types/**/*.ts",
+    ".next-transport-e2e/types/**/*.ts",
+    ".next-transport-e2e/dev/types/**/*.ts",
+    ".next-admin-error-check/types/**/*.ts",
+    ".next-admin-error-check/dev/types/**/*.ts",
+    ".next-final-check/types/**/*.ts",
+    ".next-final-check/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

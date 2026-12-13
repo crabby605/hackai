@@ -2,7 +2,7 @@ import nextVitals from "eslint-config-next/core-web-vitals"
 
 export default [
   {
-    ignores: [".next/**", ".open-next/**", "node_modules/**", "next-env.d.ts"],
+    ignores: [".next/**", ".next-*/**", ".open-next/**", "node_modules/**", "next-env.d.ts"],
   },
   ...nextVitals,
   {

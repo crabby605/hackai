@@ -4,6 +4,15 @@ This is the human-readable record of changes that affect users, deployments,
 data collection, or the public API. Add an entry here in the same change that
 ships it; do not rely on commit history as release notes.
 
+## 0.4.7
+
+### Fixed
+
+- Successful uploads from the primary offline queue are now removed from that
+  queue instead of being misrouted to overflow cleanup and retried forever.
+- Receipt signing retries transient Cloudflare edge blocks, throttling, and
+  server errors, and logs safe request diagnostics for persistent failures.
+
 ## Unreleased
 
 ### Fixed

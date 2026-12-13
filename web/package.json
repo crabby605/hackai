@@ -3,10 +3,11 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev --webpack -p 3001",
-    "dev:demo": "HACKAI_DEMO_MODE=1 next dev --webpack -p 3001 --hostname 127.0.0.1",
+    "dev": "bun --env-file=../.env --env-file=.env.development.local scripts/dev.mjs",
+    "dev:demo": "HACKAI_DEMO_MODE=1 bun --env-file=../.env run next dev --webpack -p 3001 --hostname 127.0.0.1",
     "build": "next build --webpack",
     "start": "next start",
+    "test": "node --test tests/*.test.mjs",
     "lint": "eslint .",
     "typecheck": "next typegen --webpack && tsc --noEmit"
   },

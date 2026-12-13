@@ -11,6 +11,7 @@ import { DashboardUsageOverview } from "@/components/dashboard-usage-overview"
 import { DashboardLiveUpdates } from "@/components/dashboard-live-updates"
 import { TechnologyMark } from "@/components/technology-mark"
 import type { DashboardEpisode, DashboardUsage } from "@/app/lib/dashboard-usage"
+import { weightedHackerScore } from "@/app/lib/dashboard-data.mjs"
 import { DashboardSessionList } from "@/components/dashboard-session-list"
 import { LocalizedDateTime } from "@/components/localized-date-time"
 import { getDemoUsage } from "@/app/lib/demo-sessions"
@@ -44,6 +45,12 @@ function formatDuration(seconds: number): string {
   const hours = Math.floor(value / 3600)
   const minutes = Math.floor((value % 3600) / 60)
   return hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`
+}
+
+function compactCount(value: number): string {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(value >= 10_000_000 ? 0 : 1)}M`
+  if (value >= 1_000) return `${(value / 1_000).toFixed(value >= 10_000 ? 0 : 1)}K`
+  return value.toLocaleString()
 }
 
 export default async function DashboardPage() {
@@ -140,6 +147,7 @@ export default async function DashboardPage() {
     title: episode.session_titles?.[0] ?? `Session ${episode.id}`,
     harness: episode.harness ?? "Other",
     started_at: episode.started_at,
+    attempts: episode.attempts,
     human_seconds: episode.human_seconds,
     agent_seconds: episode.agent_seconds,
     credited_seconds: Math.min(episode.credited_seconds, episode.human_seconds),
@@ -157,24 +165,25 @@ export default async function DashboardPage() {
   const projectIds = new Map((projects ?? []).map(project => [project.name, project.id]))
   const fallbackProjects = [...episodeSessions.reduce((totals, session) => {
     if (session.project === "Unassigned project") return totals
-    const current = totals.get(session.project) ?? { id: projectIds.get(session.project), name: session.project, credited_seconds: 0, session_count: 0, score_total: 0, score_count: 0 }
+    const current = totals.get(session.project) ?? { id: projectIds.get(session.project), name: session.project, credited_seconds: 0, session_count: 0, score_total: 0, score_weight: 0 }
     current.credited_seconds += session.credited_seconds
     current.session_count += 1
-    if (session.hacker_score_permille != null) {
-      current.score_total += session.hacker_score_permille
-      current.score_count += 1
+    if (session.hacker_score_permille != null && (session.hacker_score_permille !== 0 || session.attempts > 0 || session.human_seconds > 0)) {
+      const weight = Math.max(session.attempts, 1)
+      current.score_total += session.hacker_score_permille * weight
+      current.score_weight += weight
     }
     totals.set(session.project, current)
     return totals
-  }, new Map<string, { id?: number; name: string; credited_seconds: number; session_count: number; score_total: number; score_count: number }>()).values()]
-    .map(project => ({ id: project.id, name: project.name, credited_seconds: project.credited_seconds, session_count: project.session_count, hacker_score_permille: project.score_count ? Math.round(project.score_total / project.score_count) : null, main_language: null, auxiliary_languages: [] }))
+  }, new Map<string, { id?: number; name: string; credited_seconds: number; session_count: number; score_total: number; score_weight: number }>()).values()]
+    .map(project => ({ id: project.id, name: project.name, credited_seconds: project.credited_seconds, session_count: project.session_count, hacker_score_permille: project.score_weight ? Math.round(project.score_total / project.score_weight) : null, main_language: null, auxiliary_languages: [] }))
   const usageForView: DashboardUsage = usage ?? {
     human_seconds: recordedHumanSeconds,
     agent_seconds: recordedAgentSeconds,
     credited_seconds: allEpisodes.reduce((sum, episode) => sum + Math.min(episode.credited_seconds, episode.human_seconds), 0),
     session_count: allEpisodes.length,
     prompt_count: allEpisodes.reduce((sum, episode) => sum + episode.attempts, 0),
-    hacker_score_permille: allEpisodes.length ? Math.round(allEpisodes.reduce((sum, episode) => sum + (episode.pesdo_score_permille ?? 0), 0) / allEpisodes.length) : null,
+    hacker_score_permille: weightedHackerScore(allEpisodes),
     main_language: null,
     auxiliary_languages: [],
     days: [],
@@ -185,10 +194,33 @@ export default async function DashboardPage() {
     comparison: { latest: null, previous: null },
   }
   const syncLabel = snapshot?.last_sync_at ? "Synced" : "Waiting for sync"
+  const inputTokens = Math.max(0, snapshot?.input_tokens ?? 0)
+  const outputTokens = Math.max(0, snapshot?.output_tokens ?? 0)
+  const totalTokens = inputTokens + outputTokens
+  const approximateWords = Math.round(totalTokens * 0.75)
+  const approximatePages = Math.round(approximateWords / 500)
 
   return <section className="dashboard">
     <DashboardLiveUpdates enabled={!usingDemo} />
     <DashboardUsageOverview initial={usageForView} initialPartial={usage == null} demo={usingDemo} syncLabel={syncLabel} />
+
+    <Card className="ml-auto mt-3 w-full max-w-sm" aria-labelledby="token-usage-heading">
+      <CardHeader className="pb-2">
+        <CardTitle id="token-usage-heading" className="text-base">Model usage</CardTitle>
+        <p className="text-xs text-muted-foreground">All time · supported harnesses</p>
+      </CardHeader>
+      <CardContent className="space-y-2">
+        {totalTokens > 0 ? <>
+          <p className="text-2xl font-normal tabular-nums">{compactCount(totalTokens)} <span className="text-sm text-muted-foreground">tokens</span></p>
+          <dl className="grid grid-cols-2 gap-2 text-xs">
+            <div><dt className="text-muted-foreground">Input</dt><dd className="tabular-nums">{compactCount(inputTokens)}</dd></div>
+            <div><dt className="text-muted-foreground">Output</dt><dd className="tabular-nums">{compactCount(outputTokens)}</dd></div>
+          </dl>
+          <p className="text-xs text-muted-foreground">About {compactCount(approximateWords)} words · {compactCount(approximatePages)} pages of text, very roughly.</p>
+        </> : <p className="text-sm text-muted-foreground">No token totals have been reported by your connected harnesses yet.</p>}
+        {snapshot?.total_agent_seconds != null && snapshot.total_agent_seconds > 0 && <p className="border-t pt-2 text-xs text-muted-foreground">Agent runtime · {Math.round(snapshot.total_agent_seconds / 3600)} hr</p>}
+      </CardContent>
+    </Card>
 
     <div className="dashboard-grid">
       <section className="dashboard-section" aria-labelledby="recent-heading">

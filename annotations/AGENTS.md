@@ -12,4 +12,5 @@ signals are not evidence and never affect credit.
 
 On a post-commit, red-to-green-loop, long-run, or session-end nudge, emit the
 fixed checkpoint in `SKILL.md` only after the current user task. At most one
-checkpoint per 20 minutes or configured turn floor; never interrupt the user.
+checkpoint after both the configured turn floor and the 20-minute cooldown;
+never interrupt the user.

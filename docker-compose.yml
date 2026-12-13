@@ -38,6 +38,9 @@ services:
       HC_AUTH_REDIRECT_URI: https://${DOMAIN}/callback
       HACKAI_PUBLIC_URL: https://${DOMAIN}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      HACKAI_RECEIPT_KMS_URL: ${HACKAI_RECEIPT_KMS_URL:-}
+      HACKAI_RECEIPT_KMS_KEY_ID: ${HACKAI_RECEIPT_KMS_KEY_ID:-}
+      HACKAI_RECEIPT_KMS_TOKEN: ${HACKAI_RECEIPT_KMS_TOKEN:-}
     depends_on:
       migrate:
         condition: service_completed_successfully

@@ -15,9 +15,10 @@ use std::{
 };
 use uuid::Uuid;
 
-const HARNESSES: [&str; 10] = [
+const HARNESSES: [&str; 11] = [
     "codex",
     "claude-code",
+    "gemini",
     "opencode",
     "antigravity",
     "aider",
@@ -75,6 +76,7 @@ fn install_adapters_for_scope(
 ) -> io::Result<AdapterInstallReport> {
     install_codex(repo)?;
     install_claude(repo)?;
+    install_gemini(repo)?;
     install_antigravity(repo)?;
     install_opencode_plugin(repo)?;
     install_cursor(repo)?;
@@ -84,7 +86,7 @@ fn install_adapters_for_scope(
     if project_scope {
         install_cline(repo)?;
     }
-    install_mcp_configs(repo)?;
+    install_mcp_configs(repo, !project_scope)?;
     let t3_mcp_setup_error = install_t3_mcp_config().err().map(|error| error.to_string());
     install_tracking_commands(repo)?;
     Ok(AdapterInstallReport { t3_mcp_setup_error })
@@ -183,13 +185,72 @@ pub(crate) fn install_skill(root: &Path, scope: InstallScope, policy: &str) -> i
     for directory in skill_roots {
         write_managed_file(root, &directory.join("SKILL.md"), policy.as_bytes())?;
     }
+
+    // These harnesses load project rules/instructions rather than Agent Skills.
+    // Keep a distinct managed file per harness and preserve user-authored files.
+    let body = policy
+        .split_once("\n---\n")
+        .map_or(policy, |(_, body)| body.trim_start());
+    let rule_targets = match scope {
+        InstallScope::Project => vec![
+            (
+                root.join(".cursor/rules/hackai-annotate.mdc"),
+                "---\ndescription: HackAI annotation checkpoints\nalwaysApply: true\n---\n",
+            ),
+            (
+                root.join(".windsurf/rules/hackai-annotate.md"),
+                "---\ntrigger: always_on\ndescription: HackAI annotation checkpoints\n---\n",
+            ),
+            (
+                root.join(".github/instructions/hackai-annotate.instructions.md"),
+                "---\napplyTo: \"**\"\n---\n",
+            ),
+            (root.join(".clinerules/hackai-annotate.md"), ""),
+            (root.join(".roo/rules/hackai-annotate.md"), ""),
+        ],
+        InstallScope::Global => vec![
+            (
+                root.join(".cursor/rules/hackai-annotate.mdc"),
+                "---\ndescription: HackAI annotation checkpoints\nalwaysApply: true\n---\n",
+            ),
+            (
+                root.join(".copilot/instructions/hackai-annotate.instructions.md"),
+                "---\napplyTo: \"**\"\n---\n",
+            ),
+        ],
+    };
+    for (path, frontmatter) in rule_targets {
+        let contents = format!(
+            "<!-- Managed by HackAI; local edits are preserved. -->\n{frontmatter}{body}\n"
+        );
+        write_additive_managed_file(root, &path, contents.as_bytes())?;
+    }
     Ok(())
 }
 
-fn install_mcp_configs(root: &Path) -> io::Result<()> {
+fn write_additive_managed_file(root: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    match write_new_file(root, path, bytes) {
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
+        Err(error) => return Err(error),
+    }
+    ensure_regular_existing_file(path)?;
+    let existing = read_text_limited(root, path, 1_048_576)?;
+    if existing.starts_with("<!-- Managed by HackAI; local edits are preserved. -->\n") {
+        write_managed_file(root, path, bytes)?;
+    }
+    Ok(())
+}
+
+fn install_mcp_configs(root: &Path, global: bool) -> io::Result<()> {
     merge_json(
         root,
         root.join(".mcp.json"),
+        json!({"mcpServers": {"hackai": {"command": "hackai", "args": ["mcp"]}}}),
+    )?;
+    merge_json(
+        root,
+        root.join(".cursor/mcp.json"),
         json!({"mcpServers": {"hackai": {"command": "hackai", "args": ["mcp"]}}}),
     )?;
     merge_json(
@@ -212,11 +273,26 @@ fn install_mcp_configs(root: &Path) -> io::Result<()> {
         root.join(".amp/settings.json"),
         json!({"amp.mcpServers": {"hackai": {"command": "hackai", "args": ["mcp"]}}}),
     )?;
-    merge_json(
-        root,
-        root.join("opencode.json"),
-        json!({"mcp": {"hackai": {"type": "local", "command": ["hackai", "mcp"], "enabled": true}}}),
-    )?;
+    if global {
+        merge_json(
+            root,
+            root.join(".copilot/mcp-config.json"),
+            json!({"mcpServers": {"hackai": {"command": "hackai", "args": ["mcp"]}}}),
+        )?;
+        merge_json(
+            root,
+            root.join(".codeium/windsurf/mcp_config.json"),
+            json!({"mcpServers": {"hackai": {"command": "hackai", "args": ["mcp"]}}}),
+        )?;
+    }
+    // OpenCode reads global MCP config from ~/.config/opencode/opencode.json;
+    // project config is opencode.json in the project root.
+    let opencode_config = if global {
+        root.join(".config/opencode/opencode.json")
+    } else {
+        root.join("opencode.json")
+    };
+    install_opencode_mcp(root, &opencode_config)?;
     let codex = root.join(".codex/config.toml");
     let contents = match read_text_limited(root, &codex, 1_048_576) {
         Ok(contents) => contents,
@@ -237,6 +313,47 @@ fn install_mcp_configs(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// OpenCode V2 reads MCP servers from `mcp.servers.<name>` and uses `disabled`
+/// instead of `enabled`. Migrate the deprecated direct `mcp.<name>` entry so a
+/// project does not end up with two definitions of the same local server.
+fn install_opencode_mcp(root: &Path, path: &Path) -> io::Result<()> {
+    ensure_safe_parent(root, path)?;
+    let mut base = match read_text_limited(root, path, 1_048_576) {
+        Ok(contents) => serde_json::from_str(&contents).map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{} contains invalid JSON: {error}", path.display()),
+            )
+        })?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => json!({}),
+        Err(error) => return Err(error),
+    };
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} must contain a JSON object", path.display()),
+        )
+    };
+    let mcp = base
+        .as_object_mut()
+        .ok_or_else(invalid)?
+        .entry("mcp")
+        .or_insert_with(|| json!({}));
+    let mcp = mcp.as_object_mut().ok_or_else(invalid)?;
+    mcp.remove("hackai");
+    let servers = mcp.entry("servers").or_insert_with(|| json!({}));
+    let servers = servers.as_object_mut().ok_or_else(invalid)?;
+    servers.insert(
+        "hackai".to_owned(),
+        json!({"type": "local", "command": ["hackai", "mcp"]}),
+    );
+    write_managed_file(
+        root,
+        path,
+        &serde_json::to_vec_pretty(&base).map_err(io::Error::other)?,
+    )
+}
+
 pub fn handle_hook(repo: &Path, harness: &str, event: &str) -> io::Result<bool> {
     if !HARNESSES.contains(&harness) {
         return Err(io::Error::new(
@@ -249,22 +366,29 @@ pub fn handle_hook(repo: &Path, harness: &str, event: &str) -> io::Result<bool> 
         .take(MAX_HOOK_INPUT_BYTES + 1)
         .read_to_end(&mut input)?;
     if input.len() as u64 > MAX_HOOK_INPUT_BYTES {
-        write_hook_response(harness, event, false, None)?;
+        write_hook_response(harness, event, false, None, None)?;
         return Ok(false);
     }
     let root = state::root(repo)?;
     if !state::is_tracked(&root) || state::tracking_paused(&root)? {
-        write_hook_response(harness, event, false, None)?;
+        write_hook_response(harness, event, false, None, None)?;
         return Ok(false);
     }
     let Ok(payload) = serde_json::from_slice::<Value>(&input) else {
-        write_hook_response(harness, event, false, None)?;
+        write_hook_response(harness, event, false, None, None)?;
         return Ok(false);
     };
     let repo = root.as_path();
     let prompt = match event {
         "user-prompt" | "prompt" | "pre-invocation" => find_prompt(&payload),
         _ => None,
+    };
+    let checkpoint_prompt = if event == "user-prompt-transformed" {
+        find_prompt(&payload)
+    } else if harness == "copilot" && event == "user-prompt" {
+        None
+    } else {
+        prompt
     };
     let session_id = find_string(
         &payload,
@@ -306,17 +430,17 @@ pub fn handle_hook(repo: &Path, harness: &str, event: &str) -> io::Result<bool> 
     // Each real harness prompt advances the local checkpoint counter. The
     // nudge never awards time or uploads data; it merely asks the agent to
     // record a grounded annotation when the configured turn interval is due.
-    let supports_checkpoint_injection = matches!(harness, "codex" | "claude-code" | "antigravity");
-    let checkpoint = if prompt.is_some() && !blocked && supports_checkpoint_injection {
+    let checkpoint = if checkpoint_prompt.is_some() && !blocked {
         crate::installer::checkpoint_message(repo).ok().flatten()
     } else {
         None
     };
 
-    if prompt.is_none() {
+    if prompt.is_none() && event != "user-prompt-transformed" {
         append_harness_event(repo, harness, event, &session_id, &payload)?;
     }
-    write_hook_response(harness, event, blocked, checkpoint)?;
+    let transformed_prompt = payload.get("transformedPrompt").and_then(Value::as_str);
+    write_hook_response(harness, event, blocked, checkpoint, transformed_prompt)?;
     Ok(blocked)
 }
 
@@ -376,6 +500,69 @@ pub fn configure_tmux_focus(disable: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Report whether Antigravity's project hooks point to HackAI's local adapter.
+/// This only reads the bounded hook configuration; it never reads transcripts.
+pub fn antigravity_hooks_configured(root: &Path) -> bool {
+    fn contains_command(value: &Value, event: &str) -> bool {
+        match value {
+            Value::String(command) => {
+                command
+                    == &format!(
+                        "hackai harness hook --repo . --harness antigravity --event {event}"
+                    )
+            }
+            Value::Array(values) => values.iter().any(|value| contains_command(value, event)),
+            Value::Object(values) => values.values().any(|value| contains_command(value, event)),
+            _ => false,
+        }
+    }
+
+    let path = root.join(".agents/hooks.json");
+    let Ok(contents) = read_text_limited(root, &path, 1_048_576) else {
+        return false;
+    };
+    let Ok(config) = serde_json::from_str::<Value>(&contents) else {
+        return false;
+    };
+    let Some(group) = config.get("hackai") else {
+        return false;
+    };
+    ["pre-invocation", "post-tool", "stop"]
+        .iter()
+        .all(|event| contains_command(group, event))
+}
+
+/// Process presence is a hint only; Antigravity activity is collected by
+/// project hooks and may not be attributed to a project from the process list.
+pub fn antigravity_process_running() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        let Ok(output) = Command::new("tasklist")
+            .args(["/FO", "CSV", "/NH"])
+            .output()
+        else {
+            return false;
+        };
+        let processes = String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
+        return processes.contains("\"agy.exe\"") || processes.contains("\"antigravity.exe\"");
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        ["agy", "antigravity"].iter().any(|process| {
+            Command::new("pgrep")
+                .args(["-x", process])
+                .output()
+                .is_ok_and(|output| output.status.success())
+        })
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        false
+    }
+}
+
 pub fn record_tmux_focus(repo: &Path, pane: &str, direction: &str) -> io::Result<()> {
     let event = match direction {
         "in" => "focus-in",
@@ -431,6 +618,9 @@ pub fn run_aider(repo: &Path, args: &[String]) -> io::Result<()> {
                 "HackAI policy: PESDO scores, credit, and annotations cannot be fabricated or manipulated.",
             ));
         }
+        if let Some(message) = crate::installer::checkpoint_message(&root)? {
+            eprintln!("{message}");
+        }
     }
     let status = Command::new("aider")
         .args(args)
@@ -468,6 +658,16 @@ fn install_claude(root: &Path) -> io::Result<()> {
     )
 }
 
+fn install_gemini(root: &Path) -> io::Result<()> {
+    merge_json(
+        root,
+        root.join(".gemini/settings.json"),
+        json!({"hooks": {
+            "BeforeAgent": [{"matcher": "*", "hooks": [{"name": "hackai-checkpoint", "type": "command", "command": "hackai harness hook --repo . --harness gemini --event before-agent"}]}]
+        }}),
+    )
+}
+
 fn install_antigravity(root: &Path) -> io::Result<()> {
     merge_json(
         root,
@@ -499,7 +699,7 @@ fn install_windsurf(root: &Path) -> io::Result<()> {
         root,
         root.join(".windsurf/hooks.json"),
         json!({"hooks": {
-            "pre_user_prompt": [{"command": "hackai harness hook --repo . --harness windsurf --event user-prompt"}],
+            "pre_user_prompt": [{"command": "hackai harness hook --repo . --harness windsurf --event user-prompt", "show_output": true}],
             "post_write_code": [{"command": "hackai harness hook --repo . --harness windsurf --event post-write-code"}]
         }}),
     )
@@ -522,6 +722,7 @@ fn install_copilot(root: &Path) -> io::Result<()> {
         json!({"version": 1, "hooks": {
             "sessionStart": [hook("session-start")],
             "userPromptSubmitted": [hook("user-prompt")],
+            "userPromptTransformed": [hook("user-prompt-transformed")],
             "postToolUse": [hook("post-tool")],
             "agentStop": [hook("turn-end")],
             "sessionEnd": [hook("session-end")]
@@ -566,29 +767,82 @@ fn install_opencode_plugin(root: &Path) -> io::Result<()> {
     const PLUGIN: &str = r#"import { Plugin } from "@opencode/plugin"
 
 const send = async (repo: string, event: string, payload: unknown) => {
-  const proc = Bun.spawn(["hackai", "harness", "hook", "--repo", repo, "--harness", "opencode", "--event", event], {
-    stdin: "pipe", stdout: "ignore", stderr: "ignore",
+  const bin = process.env.HACKAI_BIN || "hackai"
+  const proc = Bun.spawn([bin, "harness", "hook", "--repo", repo, "--harness", "opencode", "--event", event], {
+    stdin: "pipe", stdout: "pipe", stderr: "ignore",
   })
   proc.stdin.write(JSON.stringify(payload))
   proc.stdin.end()
-  await proc.exited
+  const output = await new Response(proc.stdout).text()
+  if (await proc.exited !== 0) return undefined
+  try {
+    const { checkpoint } = JSON.parse(output)
+    return typeof checkpoint === "string" ? checkpoint : undefined
+  } catch {
+    return undefined
+  }
+}
+
+// A project-local copy of this plugin is authoritative. When the global copy
+// also loads for a project, it must not register the same hooks twice.
+const hasProjectPlugin = async (repo: string) => {
+  const local = `${repo}/.opencode/plugins/hackai.ts`
+  if (local === `${import.meta.dir}/hackai.ts`) return false
+  try {
+    return (await Bun.file(local).text()).includes('id: "hackai.local-telemetry"')
+  } catch {
+    return false
+  }
 }
 
 export default Plugin.define({
   id: "hackai.local-telemetry",
   async setup(ctx) {
     const repo = ctx.location.directory
-    await ctx.session.hook("prompt", (event) => send(repo, "prompt", { sessionId: event.sessionID, prompt: event.prompt.text }))
-    await ctx.tool.hook("execute.before", (event) => send(repo, "tool-before", event))
-    await ctx.tool.hook("execute.after", (event) => send(repo, "tool-after", event))
-    await ctx.permission.hook("evaluate", (event) => send(repo, "permission", event))
-    await ctx.session.hook("retry", (event) => send(repo, "retry", event))
+    if (await hasProjectPlugin(repo)) return
+    const checkpoints = new Map<string, string>()
+    await ctx.session.hook("prompt", async (event) => {
+      const checkpoint = await send(repo, "prompt", { sessionId: event.sessionID, prompt: event.prompt.text })
+      if (checkpoint) {
+        if (checkpoints.size >= 256) checkpoints.clear()
+        checkpoints.set(event.sessionID, checkpoint)
+      }
+    })
+    await ctx.session.hook("context", (event) => {
+      const checkpoint = checkpoints.get(event.sessionID)
+      if (checkpoint) {
+        checkpoints.delete(event.sessionID)
+        event.system.push({ type: "text", text: checkpoint })
+      }
+    })
+    // Forward only the fields HackAI stores. Tool inputs and results stay
+    // local; piping them here could exceed the CLI hook input limit.
+    await ctx.tool.hook("execute.before", (event) => send(repo, "tool-before", { sessionId: event.sessionID, tool: event.tool }))
+    await ctx.tool.hook("execute.after", (event) => send(repo, "tool-after", {
+      sessionId: event.sessionID,
+      tool: event.tool,
+      status: event.status,
+      error: event.status === "error" ? true : undefined,
+    }))
+    await ctx.permission.hook("evaluate", (event) => send(repo, "permission", {
+      sessionId: event.sessionID,
+      action: event.action,
+      resources: event.resources?.map(String),
+    }))
+    await ctx.session.hook("retry", (event) => send(repo, "retry", {
+      sessionId: event.sessionID,
+      attempt: event.attempt,
+      status: event.error?.status,
+    }))
   },
 })
 "#;
-    if !write_new_file(root, &path, PLUGIN.as_bytes())? {
-        ensure_regular_existing_file(&path)?;
-    }
+    upgrade_checkpoint_plugin(
+        root,
+        &path,
+        PLUGIN,
+        "092616221feaf810e724a7705bc5a689071881b6e9122797dac46e6c1daacc1c",
+    )?;
     Ok(())
 }
 
@@ -604,20 +858,37 @@ export default function (amp: PluginAPI) {
   if (!rootUri) return
   const repo = amp.helpers.filePathFromURI(rootUri)
 
-  const send = (eventName: string, payload: Record<string, unknown>) => {
+  const send = async (eventName: string, payload: Record<string, unknown>): Promise<string | undefined> => {
     const child = spawn('hackai', ['harness', 'hook', '--repo', repo, '--harness', 'amp', '--event', eventName], {
-      stdio: ['pipe', 'ignore', 'ignore'],
+      stdio: ['pipe', 'pipe', 'pipe'],
     })
     child.on('error', () => amp.logger.log('HackAI local hook could not start.'))
     child.stdin.on('error', () => amp.logger.log('HackAI local hook could not receive the event.'))
+    child.stderr.setEncoding('utf8')
+    child.stderr.on('data', (message) => amp.logger.log(message.trim()))
+    child.stdout.setEncoding('utf8')
+    const chunks: string[] = []
+    child.stdout.on('data', (chunk: string) => chunks.push(chunk))
+    const result = new Promise<string | undefined>((resolve) => {
+      child.on('close', (code) => {
+        if (code !== 0) return resolve(undefined)
+        try {
+          const value = JSON.parse(chunks.join(''))
+          resolve(typeof value.checkpoint === 'string' ? value.checkpoint : undefined)
+        } catch { resolve(undefined) }
+      })
+    })
     child.stdin.end(JSON.stringify(payload))
+    return result
   }
 
   amp.on('session.start', (event) => {
     send('session-start', { session_id: event.thread.id })
   })
-  amp.on('agent.start', (event) => {
-    send('user-prompt', { session_id: event.thread.id, prompt: event.message })
+  amp.on('agent.start', async (event) => {
+    const checkpoint = await send('user-prompt', { session_id: event.thread.id, prompt: event.message })
+    if (checkpoint) return { message: { content: checkpoint, display: false } }
+    return undefined
   })
   amp.on('tool.result', (event) => {
     send('post-tool', { session_id: event.thread.id, tool: event.tool, status: event.status })
@@ -627,8 +898,28 @@ export default function (amp: PluginAPI) {
   })
 }
 "#;
-    if !write_new_file(root, &path, PLUGIN.as_bytes())? {
-        ensure_regular_existing_file(&path)?;
+    upgrade_checkpoint_plugin(
+        root,
+        &path,
+        PLUGIN,
+        "5a587199d1404fe530fed68477e8b051e55b4e507cf90b700e8eda454d60ca0a",
+    )?;
+    Ok(())
+}
+
+fn upgrade_checkpoint_plugin(
+    root: &Path,
+    path: &Path,
+    plugin: &str,
+    legacy_hash: &str,
+) -> io::Result<()> {
+    if !write_new_file(root, path, plugin.as_bytes())? {
+        ensure_regular_existing_file(path)?;
+        if let Ok(existing) = read_text_limited(root, path, 65_536)
+            && format!("{:x}", Sha256::digest(existing.as_bytes())) == legacy_hash
+        {
+            write_managed_file(root, path, plugin.as_bytes())?;
+        }
     }
     Ok(())
 }
@@ -1011,7 +1302,13 @@ pub(crate) fn record_acp_prompt(repo: &Path, session: &str, prompt: &str) -> io:
         false,
         prompt,
         &signals,
-    )
+    )?;
+    if !signals.do_not_comply
+        && let Some(message) = crate::installer::checkpoint_message(repo)?
+    {
+        eprintln!("{message}");
+    }
+    Ok(())
 }
 
 pub(crate) fn record_acp_event(repo: &Path, event: &str, session: &str) -> io::Result<()> {
@@ -1126,11 +1423,54 @@ fn write_hook_response(
     event: &str,
     blocked: bool,
     checkpoint: Option<&str>,
+    transformed_prompt: Option<&str>,
 ) -> io::Result<()> {
-    let response = if !blocked {
+    if let Some(message) = checkpoint
+        && !matches!(
+            (harness, event),
+            ("codex" | "claude-code", "user-prompt")
+                | ("gemini", "before-agent")
+                | ("antigravity", "pre-invocation")
+                | ("opencode", "prompt")
+                | ("cline", "user-prompt")
+                | ("amp", "user-prompt")
+                | ("copilot", "user-prompt-transformed")
+        )
+    {
+        eprintln!("{message}");
+    }
+    let response = hook_response_value(harness, event, blocked, checkpoint, transformed_prompt);
+    println!(
+        "{}",
+        serde_json::to_string(&response).map_err(io::Error::other)?
+    );
+    Ok(())
+}
+
+fn hook_response_value(
+    harness: &str,
+    event: &str,
+    blocked: bool,
+    checkpoint: Option<&str>,
+    transformed_prompt: Option<&str>,
+) -> Value {
+    if !blocked {
         match (harness, event, checkpoint) {
+            ("opencode", "prompt", Some(message)) => json!({"checkpoint": message}),
+            ("gemini", "before-agent", Some(message)) => {
+                json!({"hookSpecificOutput": {"hookEventName": "BeforeAgent", "additionalContext": message}})
+            }
+            ("cline", "user-prompt", Some(message)) => {
+                json!({"cancel": false, "contextModification": message})
+            }
+            ("amp", "user-prompt", Some(message)) => json!({"checkpoint": message}),
+            ("copilot", "user-prompt-transformed", Some(message)) => transformed_prompt
+                .map_or_else(
+                    || json!({}),
+                    |prompt| json!({"modifiedTransformedPrompt": format!("{prompt}\n\n{message}")}),
+                ),
             ("cursor", "user-prompt", _) => json!({"continue": true}),
-            ("copilot", "user-prompt", _) => json!({}),
+            ("copilot", "user-prompt" | "user-prompt-transformed", _) => json!({}),
             ("cline", _, _) => json!({"cancel": false}),
             ("codex" | "claude-code", "user-prompt", Some(message)) => {
                 json!({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": message}})
@@ -1158,12 +1498,7 @@ fn write_hook_response(
         json!({"injectSteps": [{"errorMessage": {"userMessage": "HackAI policy: PESDO scores and credit cannot be manipulated."}}], "terminationBehavior": "terminate"})
     } else {
         json!({"decision": "block", "reason": "HackAI policy: PESDO scores, credit, and annotations cannot be fabricated or manipulated."})
-    };
-    println!(
-        "{}",
-        serde_json::to_string(&response).map_err(io::Error::other)?
-    );
-    Ok(())
+    }
 }
 
 fn aider_message(args: &[String]) -> io::Result<Option<String>> {
@@ -1244,6 +1579,10 @@ mod tests {
             config["hooks"]["userPromptSubmitted"][0]["bash"],
             "hackai harness hook --repo . --harness copilot --event user-prompt"
         );
+        assert_eq!(
+            config["hooks"]["userPromptTransformed"][0]["bash"],
+            "hackai harness hook --repo . --harness copilot --event user-prompt-transformed"
+        );
 
         #[cfg(unix)]
         {
@@ -1264,6 +1603,20 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn antigravity_status_only_reports_complete_project_hook_config() -> io::Result<()> {
+        let root =
+            std::env::temp_dir().join(format!("hackai-antigravity-status-{}", Uuid::new_v4()));
+        fs::create_dir(&root)?;
+        assert!(!antigravity_hooks_configured(&root));
+        install_antigravity(&root)?;
+        assert!(antigravity_hooks_configured(&root));
+        fs::write(root.join(".agents/hooks.json"), "{broken")?;
+        assert!(!antigravity_hooks_configured(&root));
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn integration_install_rejects_symlinked_config_and_parent() -> io::Result<()> {
@@ -1272,7 +1625,7 @@ mod tests {
         let outside = root.join("outside.json");
         fs::write(&outside, b"preserve")?;
         std::os::unix::fs::symlink(&outside, root.join(".mcp.json"))?;
-        assert!(install_mcp_configs(&root).is_err());
+        assert!(install_mcp_configs(&root, false).is_err());
         assert_eq!(fs::read(&outside)?, b"preserve");
 
         fs::remove_file(root.join(".mcp.json"))?;
@@ -1282,6 +1635,42 @@ mod tests {
         assert!(install_codex(&root).is_err());
         assert_eq!(fs::read_dir(outside_dir)?.count(), 0);
         fs::remove_dir_all(root)?;
+
+        let global_root =
+            std::env::temp_dir().join(format!("hackai-global-opencode-{}", Uuid::new_v4()));
+        fs::create_dir(&global_root)?;
+        install_mcp_configs(&global_root, true)?;
+        let global_opencode =
+            fs::read_to_string(global_root.join(".config/opencode/opencode.json"))?;
+        assert!(global_opencode.contains("hackai"));
+        assert!(global_opencode.contains("\"servers\""));
+        assert!(!global_root.join("opencode.json").exists());
+        for path in [
+            ".copilot/mcp-config.json",
+            ".codeium/windsurf/mcp_config.json",
+        ] {
+            let config: Value = serde_json::from_slice(&fs::read(global_root.join(path))?)?;
+            assert_eq!(config["mcpServers"]["hackai"]["command"], "hackai");
+        }
+        fs::remove_dir_all(global_root)?;
+
+        let migrate_root =
+            std::env::temp_dir().join(format!("hackai-opencode-migrate-{}", Uuid::new_v4()));
+        fs::create_dir(&migrate_root)?;
+        fs::write(
+            migrate_root.join("opencode.json"),
+            r#"{"mcp":{"hackai":{"type":"local","command":["hackai","mcp"],"enabled":true}},"other":1}"#,
+        )?;
+        install_mcp_configs(&migrate_root, false)?;
+        let migrated: Value =
+            serde_json::from_str(&fs::read_to_string(migrate_root.join("opencode.json"))?)?;
+        assert!(migrated.pointer("/mcp/hackai").is_none());
+        assert_eq!(
+            migrated.pointer("/mcp/servers/hackai/command"),
+            Some(&json!(["hackai", "mcp"]))
+        );
+        assert_eq!(migrated["other"], json!(1));
+        fs::remove_dir_all(migrate_root)?;
         Ok(())
     }
 
@@ -1307,6 +1696,68 @@ mod tests {
     }
 
     #[test]
+    fn opencode_plugin_dedupes_global_copy_and_strips_tool_payloads() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("hackai-opencode-plugin-{}", Uuid::new_v4()));
+        fs::create_dir_all(root.join(".opencode/plugins"))?;
+        install_opencode_plugin(&root)?;
+        let content = fs::read_to_string(root.join(".opencode/plugins/hackai.ts"))?;
+        assert!(content.contains("hasProjectPlugin"));
+        assert!(content.contains("tool: event.tool"));
+        assert!(!content.contains("send(repo, \"tool-before\", event)"));
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn amp_plugin_injects_due_checkpoints_into_agent_turns() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("hackai-amp-plugin-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root)?;
+        install_amp_plugin(&root)?;
+        let content = fs::read_to_string(root.join(".amp/plugins/hackai.ts"))?;
+        assert!(content.contains("stdio: ['pipe', 'pipe', 'pipe']"));
+        assert!(content.contains("typeof value.checkpoint === 'string'"));
+        assert!(content.contains("return { message: { content: checkpoint, display: false } }"));
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn installs_annotation_guidance_for_rule_based_harnesses_and_preserves_custom_rules()
+    -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("hackai-annotation-rules-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root)?;
+        let custom = root.join(".cursor/rules/hackai-annotate.mdc");
+        fs::create_dir_all(custom.parent().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "missing Cursor rules directory",
+            )
+        })?)?;
+        fs::write(&custom, "user-authored rule")?;
+        let policy = "---\nname: hackai-annotate\n---\nCall HackAI MCP annotate only with verified evidence.";
+        install_skill(&root, InstallScope::Project, policy)?;
+        install_mcp_configs(&root, false)?;
+        install_windsurf(&root)?;
+
+        assert_eq!(fs::read_to_string(&custom)?, "user-authored rule");
+        for path in [
+            ".windsurf/rules/hackai-annotate.md",
+            ".github/instructions/hackai-annotate.instructions.md",
+            ".clinerules/hackai-annotate.md",
+            ".roo/rules/hackai-annotate.md",
+        ] {
+            let contents = fs::read_to_string(root.join(path))?;
+            assert!(contents.contains("Call HackAI MCP annotate"), "{path}");
+        }
+        let cursor_mcp: Value = serde_json::from_slice(&fs::read(root.join(".cursor/mcp.json"))?)?;
+        assert_eq!(cursor_mcp["mcpServers"]["hackai"]["args"], json!(["mcp"]));
+        assert!(fs::read_to_string(root.join(".windsurf/hooks.json"))?.contains("show_output"));
+
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn preserves_existing_config_and_adds_hooks() {
         let mut existing = json!({"hooks": {"Stop": [{"command": "keep"}]}});
         merge_value(
@@ -1318,7 +1769,64 @@ mod tests {
     #[test]
     fn only_extracts_known_prompt_fields() {
         assert_eq!(find_prompt(&json!({"prompt":"hello"})), Some("hello"));
+        assert_eq!(
+            find_prompt(&json!({"prompt":"gemini prompt"})),
+            Some("gemini prompt")
+        );
         assert_eq!(find_prompt(&json!({"tool_input":"secret"})), None);
+    }
+
+    #[test]
+    fn checkpoint_uses_each_harness_context_output_contract() {
+        let reminder = "checkpoint reminder";
+        assert_eq!(
+            hook_response_value("gemini", "before-agent", false, Some(reminder), None)["hookSpecificOutput"]
+                ["additionalContext"],
+            reminder
+        );
+        assert_eq!(
+            hook_response_value("cline", "user-prompt", false, Some(reminder), None)["contextModification"],
+            reminder
+        );
+        assert_eq!(
+            hook_response_value("amp", "user-prompt", false, Some(reminder), None)["checkpoint"],
+            reminder
+        );
+        assert_eq!(
+            hook_response_value("copilot", "user-prompt", false, Some(reminder), None),
+            json!({})
+        );
+        assert_eq!(
+            hook_response_value(
+                "copilot",
+                "user-prompt-transformed",
+                false,
+                Some(reminder),
+                Some("original transformed prompt")
+            )["modifiedTransformedPrompt"],
+            "original transformed prompt\n\ncheckpoint reminder"
+        );
+        assert_eq!(
+            hook_response_value("cursor", "user-prompt", false, Some(reminder), None),
+            json!({"continue": true})
+        );
+    }
+
+    #[test]
+    fn installs_gemini_before_agent_hook_without_dropping_other_settings() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("hackai-gemini-hook-{}", Uuid::new_v4()));
+        fs::create_dir_all(root.join(".gemini"))?;
+        fs::write(root.join(".gemini/settings.json"), r#"{"theme":"dark"}"#)?;
+        install_gemini(&root)?;
+        let settings: Value =
+            serde_json::from_slice(&fs::read(root.join(".gemini/settings.json"))?)?;
+        assert_eq!(settings["theme"], "dark");
+        assert_eq!(
+            settings["hooks"]["BeforeAgent"][0]["hooks"][0]["command"],
+            "hackai harness hook --repo . --harness gemini --event before-agent"
+        );
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]

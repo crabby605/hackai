@@ -37,6 +37,7 @@ pub fn routes() -> axum::Router<AppState> {
         .route("/api/v1/cli/pairings/complete", post(complete_pairing))
         .route(hackai_schema::routes::PAIR_STATUS, post(pairing_status))
         .route(hackai_schema::routes::UPLOAD_KEY, post(enroll_upload_key))
+        .route("/api/v1/me/devices", get(list_devices))
         .route(hackai_schema::routes::ME, get(me))
         .route("/api/v1/me/username", post(claim_username))
         .route("/api/v1/me/profile", post(set_profile))
@@ -68,20 +69,97 @@ async fn enroll_upload_key(
         .filter(|key| key.len() == 1952)
         .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
     let token_hash = Sha256::digest(token.as_bytes());
+    let mut tx = state
+        .db
+        .begin()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let enrolled = sqlx::query_scalar::<_, i64>(
         "UPDATE api_keys AS k SET upload_public_key = $1 FROM users AS u \
          WHERE k.user_id = u.id AND k.token_hash = $2 AND k.revoked_at IS NULL AND NOT u.banned \
          RETURNING k.user_id",
     )
-    .bind(public_key)
+    .bind(&public_key)
     .bind(token_hash.as_slice())
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    if enrolled.is_none() {
+    let Some(user_id) = enrolled else {
         return Err(StatusCode::UNAUTHORIZED);
+    };
+    let existing: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM api_key_upload_keys WHERE token_hash = $1 AND public_key = $2)",
+    )
+    .bind(token_hash.as_slice())
+    .bind(&public_key)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let key_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM api_key_upload_keys WHERE token_hash = $1")
+            .bind(token_hash.as_slice())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if !existing && key_count >= 32 {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
     }
+    sqlx::query(
+        "INSERT INTO api_key_upload_keys (token_hash, public_key) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+    )
+    .bind(token_hash.as_slice())
+    .bind(public_key)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    sqlx::query("UPDATE api_keys SET last_used_at = now() WHERE user_id = $1 AND token_hash = $2")
+        .bind(user_id)
+        .bind(token_hash.as_slice())
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    tx.commit()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(serde_json::json!({ "upload_signing": true })))
+}
+
+async fn list_devices(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let sub = crate::auth::extract_current_user(&state.auth, &state.db, &headers)
+        .await
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let rows = sqlx::query(
+        r#"
+        SELECT k.id, k.device_name,
+               to_char(k.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,
+               to_char(k.last_used_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS last_used_at,
+               (k.upload_public_key IS NOT NULL) AS upload_signing
+        FROM api_keys k JOIN users u ON u.id = k.user_id
+        WHERE u.auth_subject = $1 AND k.revoked_at IS NULL
+        ORDER BY k.last_used_at DESC NULLS LAST, k.created_at DESC
+        "#,
+    )
+    .bind(sub)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|error| {
+        eprintln!("Could not list signed-in devices: {error}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    let devices = rows
+        .into_iter()
+        .map(|row| serde_json::json!({
+            "id": row.try_get::<i64, _>("id").ok(),
+            "name": row.try_get::<String, _>("device_name").unwrap_or_else(|_| "HackAI client".to_owned()),
+            "created_at": row.try_get::<String, _>("created_at").ok(),
+            "last_used_at": row.try_get::<Option<String>, _>("last_used_at").ok().flatten(),
+            "upload_signing": row.try_get::<bool, _>("upload_signing").unwrap_or(false),
+        }))
+        .collect::<Vec<_>>();
+    Ok(Json(serde_json::json!({ "devices": devices })))
 }
 
 #[derive(Deserialize)]
@@ -209,6 +287,14 @@ async fn create_pairing(
             Ok::<_, StatusCode>(bytes)
         })
         .transpose()?;
+    let device_name = headers
+        .get("x-hackai-device-name")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| {
+            !value.is_empty() && value.len() <= 64 && !value.chars().any(char::is_control)
+        })
+        .unwrap_or("HackAI CLI");
     let public_url = std::env::var("HACKAI_PUBLIC_URL")
         .or_else(|_| std::env::var("FRONTEND_URL"))
         .ok()
@@ -221,13 +307,14 @@ async fn create_pairing(
     let expires_at = (now_secs() + PAIRING_TTL_SECS) as f64;
 
     sqlx::query(
-        "INSERT INTO cli_pairings (device_code, user_code, expires_at, upload_public_key) \
-         VALUES ($1, $2, to_timestamp($3), $4)",
+        "INSERT INTO cli_pairings (device_code, user_code, expires_at, upload_public_key, device_name) \
+         VALUES ($1, $2, to_timestamp($3), $4, $5)",
     )
     .bind(&device_code)
     .bind(&code)
     .bind(expires_at)
     .bind(&upload_key)
+    .bind(device_name)
     .execute(&state.db)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -297,7 +384,7 @@ async fn complete_pairing(
         "UPDATE cli_pairings \
              SET user_id = $1, status = 'approved', completed_at = now(), token_hash = $2, pending_token = $3 \
            WHERE user_code = $4 AND status = 'pending' AND expires_at > now() \
-           RETURNING upload_public_key",
+           RETURNING upload_public_key, device_name",
     )
     .bind(user_id)
     .bind(token_hash.as_slice())
@@ -310,21 +397,19 @@ async fn complete_pairing(
     let upload_key: Option<Vec<u8>> = approved
         .try_get("upload_public_key")
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    // Keep one active credential per account. Persist only the hash.
-    sqlx::query("UPDATE api_keys SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL")
-        .bind(user_id)
-        .execute(&mut *tx)
-        .await
+    let device_name: String = approved
+        .try_get("device_name")
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
     sqlx::query(
-        "INSERT INTO api_keys (user_id, token_hash, upload_public_key, token_ciphertext, token_nonce) VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO api_keys (user_id, token_hash, upload_public_key, token_ciphertext, token_nonce, device_name, last_used_at) VALUES ($1, $2, $3, $4, $5, $6, now())",
     )
     .bind(user_id)
     .bind(token_hash.as_slice())
     .bind(upload_key)
     .bind(token_ciphertext)
     .bind(token_nonce)
+    .bind(device_name)
     .execute(&mut *tx)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -509,7 +594,7 @@ async fn reveal_api_key(
     ))
 }
 
-/// Revoke all active keys and return one new plaintext key exactly once.
+/// Create an additional recoverable API key without signing out other devices.
 async fn rotate_api_key(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -528,25 +613,12 @@ async fn rotate_api_key(
         .ok_or(StatusCode::UNAUTHORIZED)?;
     let (token, token_hash) = issue_token();
     let (token_ciphertext, token_nonce) = encrypt_api_token(&token)?;
-    let mut tx = state
-        .db
-        .begin()
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    sqlx::query("UPDATE api_keys SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL")
-        .bind(user_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    sqlx::query("INSERT INTO api_keys (user_id, token_hash, token_ciphertext, token_nonce) VALUES ($1, $2, $3, $4)")
+    sqlx::query("INSERT INTO api_keys (user_id, token_hash, token_ciphertext, token_nonce, device_name, last_used_at) VALUES ($1, $2, $3, $4, 'HackAI API key', now())")
         .bind(user_id)
         .bind(token_hash.as_slice())
         .bind(token_ciphertext)
         .bind(token_nonce)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    tx.commit()
+        .execute(&state.db)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok((

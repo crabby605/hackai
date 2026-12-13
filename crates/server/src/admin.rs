@@ -1439,14 +1439,15 @@ async fn get_user_review(
     let profile_public: bool = user_row.try_get("profile_public").unwrap_or(true);
 
     let project_rows = sqlx::query(
-        "SELECT p.id, p.name, r.remote_url, r.public, r.head_sha, \
+        "SELECT p.id, p.name, yp.name AS ysws_program, r.remote_url, r.public, r.head_sha, \
                 COUNT(e.id)::BIGINT AS episodes, \
                     COALESCE(SUM(LEAST(e.credited_seconds, e.human_edit_seconds)), 0)::BIGINT AS credited_seconds \
          FROM projects p \
+         LEFT JOIN ysws_programs yp ON yp.id = p.ysws_program_id \
          LEFT JOIN repositories r ON r.project_id = p.id \
          LEFT JOIN productive_episodes e ON e.project_id = p.id \
          WHERE p.owner_id = $1 AND p.deleted_at IS NULL \
-         GROUP BY p.id, p.name, r.remote_url, r.public, r.head_sha \
+         GROUP BY p.id, p.name, yp.name, r.remote_url, r.public, r.head_sha \
          ORDER BY credited_seconds DESC, p.name ASC",
     )
     .bind(id)
@@ -1460,6 +1461,7 @@ async fn get_user_review(
             serde_json::json!({
                 "id": r.try_get::<i64, _>("id").unwrap_or_default().to_string(),
                 "name": r.try_get::<String, _>("name").unwrap_or_default(),
+                "ysws_program": r.try_get::<Option<String>, _>("ysws_program").unwrap_or(None),
                 "remote_url": r.try_get::<Option<String>, _>("remote_url").unwrap_or(None),
                 "github_public": r.try_get::<Option<bool>, _>("public").unwrap_or(None),
                 "head_sha": r.try_get::<Option<String>, _>("head_sha").unwrap_or(None),

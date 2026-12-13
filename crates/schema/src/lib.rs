@@ -8,6 +8,7 @@ pub mod routes {
     pub const ME: &str = "/api/v1/me";
     pub const MAX_TRANSCRIPT_TURNS: usize = 10_000;
     pub const UPLOAD: &str = "/api/v2/upload";
+    pub const UPLOAD_BULK: &str = "/api/v2/upload/bulk";
     pub const POLICY: &str = "/api/v1/policy/skill";
     pub const EVIDENCE: &str = "/api/v1/evidence-bundles";
 }
@@ -304,6 +305,16 @@ impl VerificationState {
             Self::NotApplicable => "not_applicable",
         }
     }
+
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "green" => Some(Self::Green),
+            "red" => Some(Self::Red),
+            "unverified" => Some(Self::Unverified),
+            "not_applicable" | "none" => Some(Self::NotApplicable),
+            _ => None,
+        }
+    }
 }
 
 /// State of the preceding agent turn.  Implementations should derive these
@@ -331,6 +342,93 @@ pub enum InformationBucket {
     Low,
     Medium,
     High,
+}
+
+/// Stable numeric wire codes for the categorical transcript fields. The
+/// values are part of the sync wire format: append new labels, never renumber
+/// an existing code. Decoders also accept the original snake_case labels so a
+/// new server keeps accepting payloads queued by older clients.
+pub mod transcript_code {
+    pub const USER_ACT: [&str; 10] = [
+        "specify",
+        "nudge",
+        "report_failure",
+        "steer",
+        "decide",
+        "approve",
+        "reject_or_revert",
+        "interrupt",
+        "ask_to_understand",
+        "meta",
+    ];
+    pub const USER_ACT_PROMPT: u8 = 10;
+    pub const NEW_INFORMATION: [&str; 4] = ["none", "low", "medium", "high"];
+    pub const AGENT_STATE: [&str; 11] = [
+        "awaiting_response",
+        "asked",
+        "planned",
+        "explained",
+        "edited_green",
+        "edited_red",
+        "edited_unverified",
+        "claimed_done_unverified",
+        "tool_error",
+        "blocked",
+        "looping",
+    ];
+    pub const VERIFICATION: [&str; 4] = ["green", "red", "unverified", "not_applicable"];
+
+    pub fn encode_user_act(label: &str) -> Option<u8> {
+        if label == "prompt" {
+            return Some(USER_ACT_PROMPT);
+        }
+        encode(&USER_ACT, label)
+    }
+
+    pub fn decode_user_act(code: u8) -> Option<&'static str> {
+        if code == USER_ACT_PROMPT {
+            return Some("prompt");
+        }
+        decode(&USER_ACT, code)
+    }
+
+    pub fn encode_agent_state(label: &str) -> Option<u8> {
+        encode(&AGENT_STATE, label)
+    }
+
+    pub fn decode_agent_state(code: u8) -> Option<&'static str> {
+        decode(&AGENT_STATE, code)
+    }
+
+    pub fn encode_new_information(label: &str) -> Option<u8> {
+        encode(&NEW_INFORMATION, label)
+    }
+
+    pub fn decode_new_information(code: u8) -> Option<&'static str> {
+        decode(&NEW_INFORMATION, code)
+    }
+
+    pub fn encode_verification(label: &str) -> Option<u8> {
+        if label == "none" {
+            return Some(3);
+        }
+        encode(&VERIFICATION, label)
+    }
+
+    pub fn decode_verification(code: u8) -> Option<&'static str> {
+        decode(&VERIFICATION, code)
+    }
+
+    fn encode(labels: &'static [&'static str], label: &str) -> Option<u8> {
+        labels
+            .iter()
+            .position(|candidate| *candidate == label)
+            .and_then(|index| u8::try_from(index).ok())
+    }
+
+    fn decode(labels: &'static [&'static str], code: u8) -> Option<&'static str> {
+        labels.get(usize::from(code)).copied()
+    }
 }
 
 /// A redaction-safe record of a dialogue transition.  IDs point to local
@@ -402,5 +500,38 @@ pub struct NormalizedEvent<P, I> {
 impl fmt::Display for EventId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+#[cfg(test)]
+mod transcript_code_tests {
+    use super::transcript_code::*;
+
+    #[test]
+    fn codes_round_trip_and_keep_legacy_labels() {
+        for (code, label) in USER_ACT.iter().enumerate() {
+            let code = u8::try_from(code).unwrap_or(u8::MAX);
+            assert_eq!(encode_user_act(label), Some(code));
+            assert_eq!(decode_user_act(code), Some(*label));
+        }
+        for (code, label) in AGENT_STATE.iter().enumerate() {
+            let code = u8::try_from(code).unwrap_or(u8::MAX);
+            assert_eq!(encode_agent_state(label), Some(code));
+            assert_eq!(decode_agent_state(code), Some(*label));
+        }
+        for (code, label) in NEW_INFORMATION.iter().enumerate() {
+            let code = u8::try_from(code).unwrap_or(u8::MAX);
+            assert_eq!(encode_new_information(label), Some(code));
+            assert_eq!(decode_new_information(code), Some(*label));
+        }
+        for (code, label) in VERIFICATION.iter().enumerate() {
+            let code = u8::try_from(code).unwrap_or(u8::MAX);
+            assert_eq!(encode_verification(label), Some(code));
+            assert_eq!(decode_verification(code), Some(*label));
+        }
+        assert_eq!(encode_user_act("prompt"), Some(USER_ACT_PROMPT));
+        assert_eq!(decode_user_act(USER_ACT_PROMPT), Some("prompt"));
+        assert_eq!(encode_verification("none"), Some(3));
+        assert_eq!(decode_agent_state(11), None);
     }
 }

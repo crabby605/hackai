@@ -1,12 +1,13 @@
 {
   "mcp": {
-    "hackai": {
-      "command": [
-        "hackai",
-        "mcp"
-      ],
-      "enabled": true,
-      "type": "local"
+    "servers": {
+      "hackai": {
+        "command": [
+          "hackai",
+          "mcp"
+        ],
+        "type": "local"
+      }
     }
   }
 }

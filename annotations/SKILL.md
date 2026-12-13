@@ -45,7 +45,7 @@ Only `/api/v1/` (or shorthand `/v1/`) paths are accepted.
 
 ## Checkpoints
 
-After a hook nudge (including the configurable 10-turn default), finish the
+After a hook nudge (including the configurable 5-turn default), finish the
 user's task before emitting a checkpoint. Use:
 
 ```text

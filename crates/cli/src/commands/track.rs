@@ -61,6 +61,19 @@ pub fn cmd_track(
 
     // Finish adapter setup before persisting a new tracking enrollment.
     let adapter_report = harness::install_adapters(&r)?;
+    let annotation_policy_path = r.join("annotations/SKILL.md");
+    let bundled_policy = include_str!("../../../../annotations/SKILL.md");
+    let (annotation_policy_missing, existing_policy) =
+        match fs::read_to_string(&annotation_policy_path) {
+            Ok(policy) => (false, Some(policy)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (true, None),
+            Err(error) => return Err(error),
+        };
+    harness::install_skill(
+        &r,
+        harness::InstallScope::Project,
+        existing_policy.as_deref().unwrap_or(bundled_policy),
+    )?;
     if let Err(error) = state::exclude_local_config(&r) {
         eprintln!("Could not exclude .hackai.cfg from Git: {error}");
     }
@@ -99,7 +112,7 @@ pub fn cmd_track(
     state::write_server_upload_consent(&r, include_dashboard)?;
     state::audit(&r, "track")?;
 
-    if include_dashboard && !r.join("annotations/SKILL.md").is_file() {
+    if include_dashboard && annotation_policy_missing {
         let installed = api::read_account_config(&r)
             .and_then(|config| api::resolve_server_url(&config))
             .and_then(|server| api::fetch_annotation_policy(&server))
@@ -261,7 +274,12 @@ pub fn cmd_status(repo: &Path) -> io::Result<()> {
         if let Err(error) = api::resolve_credentials(&r) {
             eprintln!("Dashboard configuration: {error}");
         }
-        println!("Queued uploads: {}", state::read_queue(&r)?.len());
+        match state::read_queue(&r) {
+            Ok(queue) => println!("Queued uploads: {}", queue.len()),
+            Err(error) => eprintln!(
+                "Queued uploads could not be inspected; local snapshots were left untouched: {error}"
+            ),
+        }
     }
     let claude = state::discover_claude_transcripts(&r)?;
     let codex = state::discover_codex_rollouts()?;
@@ -276,6 +294,21 @@ pub fn cmd_status(repo: &Path) -> io::Result<()> {
             "database found"
         } else {
             "not found"
+        }
+    );
+    let antigravity_running = harness::antigravity_process_running();
+    let antigravity_hooks = harness::antigravity_hooks_configured(&r);
+    println!(
+        "Antigravity: {}; project hooks {}. Check `/hooks` in Antigravity to confirm they loaded; history import is not available.",
+        if antigravity_running {
+            "process running"
+        } else {
+            "process not detected"
+        },
+        if antigravity_hooks {
+            "configured"
+        } else {
+            "not configured (run `hackai track` in this project)"
         }
     );
     Ok(())

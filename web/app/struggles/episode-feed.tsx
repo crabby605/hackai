@@ -5,6 +5,7 @@ import { TechnologyMark } from "@/components/technology-mark"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { TablePagination } from "@/components/table-pagination"
+import { hasNextEpisodePage } from "@/app/lib/dashboard-data.mjs"
 
 export interface Episode {
   id: string
@@ -68,16 +69,20 @@ function BlockFeedback({ id }: { id: string }) {
 }
 
 function SessionTimeline({ segments }: { segments: Episode[] }) {
-  let previousEnd = Number.NEGATIVE_INFINITY
   const ordered = [...segments].sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at))
+  const timeline = ordered.reduce<{ previousEnd: number; items: Array<{ part: Episode; start: number; end: number; gap: number }> }>((state, part) => {
+    const start = Date.parse(part.started_at)
+    const end = Date.parse(part.ended_at)
+    const gap = Math.floor((start - state.previousEnd) / 1000)
+    return {
+      previousEnd: Number.isFinite(end) ? Math.max(state.previousEnd, end) : state.previousEnd,
+      items: state.items.concat({ part, start, end, gap }),
+    }
+  }, { previousEnd: Number.NEGATIVE_INFINITY, items: [] }).items
   const localTime = (value: string) => new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(value))
 
   return <ol aria-label="Session activity timeline" className="mt-4 space-y-3 border-l pl-4">
-    {ordered.flatMap((part, index) => {
-      const start = Date.parse(part.started_at)
-      const end = Date.parse(part.ended_at)
-      const gap = Math.floor((start - previousEnd) / 1000)
-      if (Number.isFinite(end)) previousEnd = Math.max(previousEnd, end)
+    {timeline.flatMap(({ part, start, end, gap }, index) => {
       const credited = Math.min(part.credited_seconds, part.human_seconds)
       const awaitingReview = part.pre_init_review_status === "pending"
       const block = <li key={part.id} className="relative rounded-lg border p-3 before:absolute before:-left-[1.35rem] before:top-4 before:size-2 before:rounded-full before:bg-emerald-500">
@@ -183,7 +188,7 @@ export function EpisodeFeed({ initialEpisodes, demo = false }: { initialEpisodes
         </details>
       )}) : <p className="empty">{needle ? "No sessions match your search." : "No sessions on this page."}</p>}
     </div>
-    <TablePagination page={page} size={size} total={demo ? sessions.length : undefined} hasNext={sessions.length > size}
+    <TablePagination page={page} size={size} total={demo ? sessions.length : undefined} hasNext={hasNextEpisodePage(episodes, size)}
       disabled={loading || error} onPage={setPage} onSize={value => { setPage(0); setSize(value) }} />
   </>
 }

@@ -1,7 +1,8 @@
 // Local state management: paths, config, queue, audit
 use rusqlite::{Connection, OpenFlags};
+use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, Read, Write};
@@ -634,6 +635,13 @@ const MAX_DISCOVERED_TRANSCRIPTS: usize = 10_000;
 const MAX_TRANSCRIPT_DISCOVERY_DEPTH: usize = 32;
 pub const MAX_TRANSCRIPT_FILE_BYTES: u64 = 268_435_456;
 const MAX_SYNC_QUEUE_BYTES: u64 = 134_217_728;
+/// One-time maintenance reads may need to recover a queue written before the
+/// size cap or before compact serialization. Compaction rewrites it below the
+/// normal cap, so this larger bound is never used by the sync path.
+const MAX_SYNC_QUEUE_COMPACT_BYTES: u64 = MAX_SYNC_QUEUE_BYTES.saturating_mul(4);
+const MAX_SYNC_QUEUE_UPLOAD_RECOVERY_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_SYNC_QUEUE_ITEM_BYTES: u64 = 67_108_864;
+const MAX_SYNC_QUEUE_PENDING_BYTES: u64 = 268_435_456;
 const MAX_SYNC_QUEUE_ITEMS: usize = 10_000;
 const MAX_EVENT_LOG_BYTES: u64 = 536_870_912;
 const MAX_ANNOTATIONS_BYTES: u64 = 4_194_304;
@@ -1078,13 +1086,22 @@ struct SignedQueue<T> {
     local_key: bool,
 }
 
+#[derive(Deserialize, Serialize)]
+struct SignedOverflowItem {
+    item: OfflineQueueItem,
+    mac: String,
+}
+
 fn queue_path(root: &Path) -> PathBuf {
     state_dir(root).join("sync_queue.json")
 }
 
 pub fn read_queue(root: &Path) -> io::Result<Vec<OfflineQueueItem>> {
-    let Some(bytes) = read_state_file_limited(root, "sync_queue.json", MAX_SYNC_QUEUE_BYTES)?
-    else {
+    read_queue_with_limit(root, MAX_SYNC_QUEUE_BYTES)
+}
+
+fn read_queue_with_limit(root: &Path, limit: u64) -> io::Result<Vec<OfflineQueueItem>> {
+    let Some(bytes) = read_state_file_limited(root, "sync_queue.json", limit)? else {
         return Ok(Vec::new());
     };
     let content = String::from_utf8(bytes).map_err(io::Error::other)?;
@@ -1142,7 +1159,7 @@ fn write_queue(root: &Path, queue: &[OfflineQueueItem]) -> io::Result<()> {
         mac: queue_mac(&local_queue_key(root)?, &payload),
         local_key: true,
     };
-    let bytes = serde_json::to_vec_pretty(&signed).map_err(io::Error::other)?;
+    let bytes = serde_json::to_vec(&signed).map_err(io::Error::other)?;
     if bytes.len() as u64 > MAX_SYNC_QUEUE_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -1150,6 +1167,691 @@ fn write_queue(root: &Path, queue: &[OfflineQueueItem]) -> io::Result<()> {
         ));
     }
     write_state_file(root, "sync_queue.json", &bytes)
+}
+
+#[derive(Debug, Default)]
+pub struct QueueCompaction {
+    pub items_before: usize,
+    pub items_after: usize,
+    pub bytes_before: u64,
+    pub bytes_after: u64,
+}
+
+/// Merge repeated snapshots for the same project and destination. The newest
+/// snapshot wins for episodes and snapshot metadata; token usage keeps the
+/// largest counter per session, matching the server's `GREATEST` upsert, and
+/// cursor-based logs are unioned so nothing unique is dropped.
+pub fn compact_queue(root: &Path, dry_run: bool) -> io::Result<QueueCompaction> {
+    with_queue_lock(root, || {
+        let path = queue_path(root);
+        let bytes_before = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata.len(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(QueueCompaction {
+                    ..QueueCompaction::default()
+                });
+            }
+            Err(error) => return Err(error),
+        };
+        let queue = read_queue_with_limit(root, MAX_SYNC_QUEUE_COMPACT_BYTES)?;
+        let items_before = queue.len();
+        let queue = coalesce_queue(queue);
+        let items_after = queue.len();
+        if dry_run {
+            let signed = SignedQueue {
+                items: &queue,
+                mac: String::new(),
+                local_key: true,
+            };
+            let bytes_after = serde_json::to_vec(&signed).map_err(io::Error::other)?.len() as u64;
+            return Ok(QueueCompaction {
+                items_before,
+                items_after,
+                bytes_before,
+                bytes_after,
+            });
+        }
+        write_queue(root, &queue)?;
+        let bytes_after = fs::metadata(&path).map_or(0, |metadata| metadata.len());
+        Ok(QueueCompaction {
+            items_before,
+            items_after,
+            bytes_before,
+            bytes_after,
+        })
+    })
+}
+
+/// Coalesce an oversized retry queue immediately before retrying it after a
+/// successful live upload. This is deliberately not used by tracking or by
+/// periodic maintenance: a failed upload must leave the user's queued records
+/// untouched. The queue is streamed so old repeated snapshots do not require
+/// loading gigabytes of JSON into memory.
+pub fn compact_queue_for_upload(root: &Path) -> io::Result<QueueCompaction> {
+    with_queue_lock(root, || {
+        let path = queue_path(root);
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(QueueCompaction::default());
+            }
+            Err(error) => return Err(error),
+        };
+        let bytes_before = metadata.len();
+        if bytes_before <= MAX_SYNC_QUEUE_BYTES {
+            return Ok(QueueCompaction {
+                bytes_before,
+                bytes_after: bytes_before,
+                ..QueueCompaction::default()
+            });
+        }
+        if bytes_before > MAX_SYNC_QUEUE_UPLOAD_RECOVERY_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "sync queue exceeds the 4 GiB upload recovery limit; existing snapshots were left untouched",
+            ));
+        }
+        if metadata.file_type().is_symlink() || !metadata.is_file() || has_multiple_links(&metadata)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "sync queue must be a regular, unlinked file",
+            ));
+        }
+        let file = fs::File::open(&path)?;
+        if !path_matches_open_file(&path, &file)? {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "sync queue changed while it was being opened",
+            ));
+        }
+        let key = read_queue_key(root)?.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "sync queue integrity key is missing",
+            )
+        })?;
+        let mut stream = QueueStreamState::new(&key);
+        let mut deserializer = serde_json::Deserializer::from_reader(file);
+        QueueObjectSeed { state: &mut stream }
+            .deserialize(&mut deserializer)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        deserializer
+            .end()
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let original_count = stream.item_count;
+        if !stream.items_seen || stream.local_key != Some(true) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "sync queue uses an unsupported integrity format; existing snapshots were left untouched",
+            ));
+        }
+        let expected = stream.finish_mac();
+        let supplied = stream.mac.as_deref().unwrap_or_default();
+        if !constant_time_eq(supplied.as_bytes(), expected.as_bytes()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "sync queue integrity check failed; existing snapshots were left untouched",
+            ));
+        }
+        let queue = std::mem::take(&mut stream.groups)
+            .into_values()
+            .collect::<Vec<_>>();
+        let items_after = queue.len();
+        write_queue(root, &queue)?;
+        let bytes_after = fs::metadata(&path).map_or(0, |metadata| metadata.len());
+        Ok(QueueCompaction {
+            items_before: original_count,
+            items_after,
+            bytes_before,
+            bytes_after,
+        })
+    })
+}
+
+struct QueueStreamState {
+    inner: Sha256,
+    outer_key: Vec<u8>,
+    mac: Option<String>,
+    local_key: Option<bool>,
+    items_seen: bool,
+    item_count: usize,
+    groups: std::collections::BTreeMap<(String, Option<String>), OfflineQueueItem>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct StreamQueueItem {
+    id: String,
+    repo_root: String,
+    project_name: String,
+    payload: StreamSyncPayload,
+    created_at: u64,
+    attempts: u32,
+    #[serde(default)]
+    next_attempt_at: u64,
+    #[serde(default)]
+    destination: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct StreamSyncPayload {
+    #[serde(default)]
+    batch_id: Option<String>,
+    #[serde(default)]
+    snapshot_at_ms: Option<i64>,
+    #[serde(default)]
+    annotation_policy_sha256: String,
+    #[serde(default)]
+    cli_release_sha256: String,
+    #[serde(default)]
+    adapter_sha256: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    project_name: Option<String>,
+    #[serde(default)]
+    remote_url: Option<String>,
+    #[serde(default)]
+    head_sha: Option<String>,
+    #[serde(default)]
+    commits: Vec<crate::api::SyncCommitClaim>,
+    #[serde(default)]
+    annotations: Vec<Value>,
+    episodes: Box<RawValue>,
+    #[serde(default)]
+    token_usage: Vec<hackai_schema::SessionTokenUsage>,
+    #[serde(default)]
+    prompt_metrics: Vec<Value>,
+    #[serde(default)]
+    prompt_events: Vec<Value>,
+    #[serde(default)]
+    harness_events: Vec<Value>,
+    #[serde(default)]
+    user_feedback: Vec<Value>,
+    #[serde(default)]
+    hardware_hashes: std::collections::BTreeMap<String, String>,
+    #[serde(default = "crate::api::environment_class")]
+    environment_class: String,
+}
+
+impl StreamQueueItem {
+    fn into_item(self, keep_episodes: bool) -> Result<OfflineQueueItem, String> {
+        let episodes = if keep_episodes {
+            serde_json::from_str(self.payload.episodes.get()).map_err(|error| error.to_string())?
+        } else {
+            Vec::new()
+        };
+        Ok(OfflineQueueItem {
+            id: self.id,
+            repo_root: self.repo_root,
+            project_name: self.project_name,
+            payload: crate::api::SyncPayload {
+                batch_id: self.payload.batch_id,
+                snapshot_at_ms: self.payload.snapshot_at_ms,
+                annotation_policy_sha256: self.payload.annotation_policy_sha256,
+                cli_release_sha256: self.payload.cli_release_sha256,
+                adapter_sha256: self.payload.adapter_sha256,
+                project_name: self.payload.project_name,
+                remote_url: self.payload.remote_url,
+                head_sha: self.payload.head_sha,
+                commits: self.payload.commits,
+                annotations: self.payload.annotations,
+                episodes,
+                token_usage: self.payload.token_usage,
+                prompt_metrics: self.payload.prompt_metrics,
+                prompt_events: self.payload.prompt_events,
+                harness_events: self.payload.harness_events,
+                user_feedback: self.payload.user_feedback,
+                hardware_hashes: self.payload.hardware_hashes,
+                environment_class: self.payload.environment_class,
+            },
+            created_at: self.created_at,
+            attempts: self.attempts,
+            next_attempt_at: self.next_attempt_at,
+            destination: self.destination,
+        })
+    }
+}
+
+impl QueueStreamState {
+    fn new(key: &[u8]) -> Self {
+        const BLOCK: usize = 64;
+        let mut padded_key = [0_u8; BLOCK];
+        let source = if key.len() > BLOCK {
+            Sha256::digest(key).to_vec()
+        } else {
+            key.to_vec()
+        };
+        padded_key[..source.len()].copy_from_slice(&source);
+        let inner_key: Vec<u8> = padded_key.iter().map(|byte| byte ^ 0x36).collect();
+        let outer_key: Vec<u8> = padded_key.iter().map(|byte| byte ^ 0x5c).collect();
+        let mut inner = Sha256::new();
+        inner.update(inner_key);
+        Self {
+            inner,
+            outer_key,
+            mac: None,
+            local_key: None,
+            items_seen: false,
+            item_count: 0,
+            groups: std::collections::BTreeMap::new(),
+        }
+    }
+
+    fn add_item(&mut self, raw_item: &RawValue, first: bool) -> Result<(), String> {
+        if self.item_count >= MAX_SYNC_QUEUE_ITEMS {
+            return Err("sync queue exceeds the 10,000 snapshot limit".to_owned());
+        }
+        if !first {
+            self.inner.update(b",");
+        }
+        // Verify the exact compacted JSON representation that older clients
+        // signed. Re-serializing a typed value adds newly defaulted fields and
+        // changes key ordering, which makes otherwise valid legacy queues
+        // appear tampered with.
+        update_compact_queue_mac(&mut self.inner, raw_item.get());
+        let item: StreamQueueItem =
+            serde_json::from_str(raw_item.get()).map_err(|error| error.to_string())?;
+        self.item_count += 1;
+        let key = (item.repo_root.clone(), item.destination.clone());
+        match self.groups.entry(key) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(item.into_item(true)?);
+            }
+            std::collections::btree_map::Entry::Occupied(mut slot) => {
+                if item.created_at >= slot.get().created_at {
+                    let newer = item.into_item(true)?;
+                    let older = slot.insert(newer);
+                    merge_sync_payload(&mut slot.get_mut().payload, older.payload);
+                } else {
+                    let older = item.into_item(false)?;
+                    merge_sync_payload(&mut slot.get_mut().payload, older.payload);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_mac(&self) -> String {
+        let mut outer = Sha256::new();
+        outer.update(&self.outer_key);
+        outer.update(self.inner.clone().finalize());
+        format!("{:x}", outer.finalize())
+    }
+}
+
+fn update_compact_queue_mac(mac: &mut Sha256, json: &str) {
+    let bytes = json.as_bytes();
+    let mut inside_string = false;
+    let mut escaped = false;
+    let mut start = 0;
+    for (index, &byte) in bytes.iter().enumerate() {
+        if inside_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                inside_string = false;
+            }
+        } else if byte == b'"' {
+            inside_string = true;
+        } else if byte.is_ascii_whitespace() {
+            if start < index {
+                mac.update(&bytes[start..index]);
+            }
+            start = index + 1;
+        }
+    }
+    if start < bytes.len() {
+        mac.update(&bytes[start..]);
+    }
+}
+
+struct QueueObjectSeed<'a> {
+    state: &'a mut QueueStreamState,
+}
+
+impl<'de> DeserializeSeed<'de> for QueueObjectSeed<'_> {
+    type Value = ();
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_map(QueueObjectVisitor { state: self.state })
+    }
+}
+
+struct QueueObjectVisitor<'a> {
+    state: &'a mut QueueStreamState,
+}
+
+impl<'de> Visitor<'de> for QueueObjectVisitor<'_> {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a signed sync queue")
+    }
+
+    fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
+    where
+        M: MapAccess<'de>,
+    {
+        while let Some(field) = map.next_key::<String>()? {
+            match field.as_str() {
+                "items" => {
+                    if self.state.items_seen {
+                        return Err(serde::de::Error::custom("duplicate sync queue items"));
+                    }
+                    self.state.items_seen = true;
+                    self.state.inner.update(b"[");
+                    map.next_value_seed(QueueItemsSeed { state: self.state })?;
+                    self.state.inner.update(b"]");
+                }
+                "mac" => {
+                    if self.state.mac.replace(map.next_value()?).is_some() {
+                        return Err(serde::de::Error::custom("duplicate sync queue MAC"));
+                    }
+                }
+                "local_key" => {
+                    if self.state.local_key.replace(map.next_value()?).is_some() {
+                        return Err(serde::de::Error::custom("duplicate sync queue key marker"));
+                    }
+                }
+                _ => {
+                    map.next_value::<serde::de::IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+struct QueueItemsSeed<'a> {
+    state: &'a mut QueueStreamState,
+}
+
+impl<'de> DeserializeSeed<'de> for QueueItemsSeed<'_> {
+    type Value = ();
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_seq(QueueItemsVisitor { state: self.state })
+    }
+}
+
+struct QueueItemsVisitor<'a> {
+    state: &'a mut QueueStreamState,
+}
+
+impl<'de> Visitor<'de> for QueueItemsVisitor<'_> {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("sync queue snapshot items")
+    }
+
+    fn visit_seq<S>(self, mut sequence: S) -> Result<Self::Value, S::Error>
+    where
+        S: SeqAccess<'de>,
+    {
+        let mut first = true;
+        while let Some(item) = sequence.next_element::<Box<RawValue>>()? {
+            self.state
+                .add_item(&item, first)
+                .map_err(serde::de::Error::custom)?;
+            first = false;
+        }
+        Ok(())
+    }
+}
+
+fn coalesce_queue(queue: Vec<OfflineQueueItem>) -> Vec<OfflineQueueItem> {
+    let mut groups: std::collections::BTreeMap<(String, Option<String>), OfflineQueueItem> =
+        std::collections::BTreeMap::new();
+    for item in queue {
+        let key = (item.repo_root.clone(), item.destination.clone());
+        match groups.entry(key) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(item);
+            }
+            std::collections::btree_map::Entry::Occupied(mut slot) => {
+                if item.created_at >= slot.get().created_at {
+                    let older = slot.insert(item);
+                    merge_sync_payload(&mut slot.get_mut().payload, older.payload);
+                } else {
+                    merge_sync_payload(&mut slot.get_mut().payload, item.payload);
+                }
+            }
+        }
+    }
+    groups.into_values().collect()
+}
+
+fn merge_sync_payload(target: &mut crate::api::SyncPayload, source: crate::api::SyncPayload) {
+    for usage in source.token_usage {
+        if let Some(existing) = target
+            .token_usage
+            .iter_mut()
+            .find(|existing| existing.session_digest == usage.session_digest)
+        {
+            existing.input_tokens = existing.input_tokens.max(usage.input_tokens);
+            existing.output_tokens = existing.output_tokens.max(usage.output_tokens);
+        } else {
+            target.token_usage.push(usage);
+        }
+    }
+    if target.episodes.is_empty() {
+        target.episodes = source.episodes;
+    }
+    merge_values(&mut target.prompt_metrics, source.prompt_metrics, |value| {
+        value
+            .get("day_start_unix")
+            .map(canonical_value)
+            .unwrap_or_else(|| canonical_value(value))
+    });
+    merge_values(&mut target.annotations, source.annotations, canonical_value);
+    merge_values(
+        &mut target.prompt_events,
+        source.prompt_events,
+        canonical_value,
+    );
+    merge_values(
+        &mut target.harness_events,
+        source.harness_events,
+        canonical_value,
+    );
+    merge_values(
+        &mut target.user_feedback,
+        source.user_feedback,
+        canonical_value,
+    );
+    let mut commits: std::collections::BTreeMap<String, crate::api::SyncCommitClaim> = target
+        .commits
+        .drain(..)
+        .map(|commit| (commit.sha.clone(), commit))
+        .collect();
+    for commit in source.commits {
+        commits.entry(commit.sha.clone()).or_insert(commit);
+    }
+    target.commits = commits.into_values().collect();
+}
+
+fn merge_values(target: &mut Vec<Value>, source: Vec<Value>, key: impl Fn(&Value) -> String) {
+    let mut seen: std::collections::BTreeSet<String> = target.iter().map(&key).collect();
+    for value in source {
+        if seen.insert(key(&value)) {
+            target.push(value);
+        }
+    }
+}
+
+fn canonical_value(value: &Value) -> String {
+    serde_json::to_string(value).unwrap_or_default()
+}
+
+fn overflow_queue_directory(root: &Path) -> io::Result<PathBuf> {
+    ensure_state_subdirectory(root, &["sync_queue_pending"])
+}
+
+fn overflow_item_path(root: &Path, id: &str) -> io::Result<PathBuf> {
+    let id = Uuid::parse_str(id).map_err(io::Error::other)?;
+    Ok(overflow_queue_directory(root)?.join(format!("{id}.json")))
+}
+
+fn write_overflow_item(root: &Path, item: &OfflineQueueItem) -> io::Result<()> {
+    let directory = overflow_queue_directory(root)?;
+    let target_path = overflow_item_path(root, &item.id)?;
+    let mut existing_count = 0_usize;
+    let mut existing_bytes = 0_u64;
+    for entry in fs::read_dir(&directory)? {
+        let entry = entry?;
+        let path = entry.path();
+        let metadata = fs::symlink_metadata(&path)?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "pending snapshot directory contains a linked or non-file entry",
+            ));
+        }
+        if path != target_path
+            && path
+                .extension()
+                .is_some_and(|extension| extension == "json")
+        {
+            existing_count += 1;
+            existing_bytes = existing_bytes.saturating_add(metadata.len());
+        }
+    }
+    if existing_count >= MAX_SYNC_QUEUE_ITEMS {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "pending sync snapshots exceed the 10,000 item limit",
+        ));
+    }
+    let payload = serde_json::to_vec(item).map_err(io::Error::other)?;
+    if payload.len() as u64 > MAX_SYNC_QUEUE_ITEM_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "sync snapshot exceeds the 64 MiB per-item limit",
+        ));
+    }
+    let signed = SignedOverflowItem {
+        item: item.clone(),
+        mac: queue_mac(&local_queue_key(root)?, &payload),
+    };
+    let bytes = serde_json::to_vec(&signed).map_err(io::Error::other)?;
+    if existing_bytes.saturating_add(bytes.len() as u64) > MAX_SYNC_QUEUE_PENDING_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "separately saved sync snapshots exceed the 256 MiB pending limit",
+        ));
+    }
+    write_private_file(&directory, &target_path, &bytes)
+}
+
+pub fn read_overflow_queue(root: &Path) -> io::Result<Vec<OfflineQueueItem>> {
+    let directory = overflow_queue_directory(root)?;
+    let mut paths = Vec::new();
+    let mut total_bytes = 0_u64;
+    for entry in fs::read_dir(&directory)? {
+        let entry = entry?;
+        let path = entry.path();
+        if !path
+            .extension()
+            .is_some_and(|extension| extension == "json")
+        {
+            continue;
+        }
+        let metadata = fs::symlink_metadata(&path)?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "pending snapshot must be a regular file",
+            ));
+        }
+        total_bytes = total_bytes.saturating_add(metadata.len());
+        if total_bytes > MAX_SYNC_QUEUE_PENDING_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "separately saved sync snapshots exceed the 256 MiB pending limit",
+            ));
+        }
+        paths.push(path);
+    }
+    paths.sort();
+    if paths.len() > MAX_SYNC_QUEUE_ITEMS {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "pending sync snapshots exceed the 10,000 item limit",
+        ));
+    }
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let key = read_queue_key(root)?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "sync queue integrity key is missing",
+        )
+    })?;
+    paths
+        .iter()
+        .map(|path| {
+            let bytes =
+                read_regular_file_limited(path, MAX_SYNC_QUEUE_ITEM_BYTES, "queued snapshot")?;
+            let signed: SignedOverflowItem =
+                serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+            let id = path
+                .file_stem()
+                .and_then(|value| value.to_str())
+                .unwrap_or_default();
+            if signed.item.id != id {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "queued snapshot ID does not match its filename",
+                ));
+            }
+            let payload = serde_json::to_vec(&signed.item).map_err(io::Error::other)?;
+            let expected = queue_mac(&key, &payload);
+            if !constant_time_eq(signed.mac.as_bytes(), expected.as_bytes()) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "queued snapshot integrity check failed",
+                ));
+            }
+            Ok(signed.item)
+        })
+        .collect()
+}
+
+pub fn apply_overflow_queue_results(
+    root: &Path,
+    results: &std::collections::HashMap<String, QueueResult>,
+) -> io::Result<Vec<OfflineQueueItem>> {
+    with_queue_lock(root, || {
+        let mut queue = read_overflow_queue(root)?;
+        for item in &mut queue {
+            match results.get(&item.id) {
+                Some(QueueResult::Uploaded) => {
+                    let path = overflow_item_path(root, &item.id)?;
+                    fs::remove_file(path)?;
+                }
+                Some(QueueResult::Retry {
+                    attempts,
+                    next_attempt_at,
+                }) => {
+                    item.attempts = item.attempts.max(*attempts);
+                    item.next_attempt_at = item.next_attempt_at.max(*next_attempt_at);
+                    write_overflow_item(root, item)?;
+                }
+                None => {}
+            }
+        }
+        queue.retain(|item| !matches!(results.get(&item.id), Some(QueueResult::Uploaded)));
+        Ok(queue)
+    })
 }
 
 fn count_queue_items(items_json: &str) -> io::Result<usize> {
@@ -1228,7 +1930,22 @@ fn with_queue_lock<T>(root: &Path, action: impl FnOnce() -> io::Result<T>) -> io
 }
 
 pub fn clear_queue(root: &Path) -> io::Result<()> {
-    with_queue_lock(root, || write_queue(root, &[]))
+    with_queue_lock(root, || {
+        write_queue(root, &[])?;
+        let directory = overflow_queue_directory(root)?;
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let metadata = fs::symlink_metadata(entry.path())?;
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "refusing to clear a linked or non-file pending snapshot",
+                ));
+            }
+            fs::remove_file(entry.path())?;
+        }
+        Ok(())
+    })
 }
 
 pub enum QueueResult {
@@ -1295,6 +2012,43 @@ pub fn queue_destination(server: &str, token: &str) -> String {
         "{:x}",
         Sha256::digest(format!("{server}\n{token}").as_bytes())
     )
+}
+
+const MAX_WIRE_FORMAT_BYTES: u64 = 65_536;
+
+fn wire_format_key(server_url: &str) -> String {
+    format!("{:x}", Sha256::digest(server_url.as_bytes()))
+}
+
+/// Whether this server accepts the numeric transcript wire codes. Defaults to
+/// on; a 422 during upload flips it off for that server and the CLI retries
+/// with the original text labels.
+pub fn transcript_codes_enabled(root: &Path, server_url: &str) -> io::Result<bool> {
+    let Some(bytes) = read_state_file_limited(root, "wire-format.json", MAX_WIRE_FORMAT_BYTES)?
+    else {
+        return Ok(true);
+    };
+    let map: std::collections::BTreeMap<String, bool> =
+        serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+    Ok(map
+        .get(&wire_format_key(server_url))
+        .copied()
+        .unwrap_or(true))
+}
+
+pub fn set_transcript_codes_enabled(
+    root: &Path,
+    server_url: &str,
+    enabled: bool,
+) -> io::Result<()> {
+    let mut map = match read_state_file_limited(root, "wire-format.json", MAX_WIRE_FORMAT_BYTES)? {
+        Some(bytes) => serde_json::from_slice::<std::collections::BTreeMap<String, bool>>(&bytes)
+            .map_err(io::Error::other)?,
+        None => std::collections::BTreeMap::new(),
+    };
+    map.insert(wire_format_key(server_url), enabled);
+    let bytes = serde_json::to_vec(&map).map_err(io::Error::other)?;
+    write_state_file(root, "wire-format.json", &bytes)
 }
 
 fn read_queue_key(root: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -1371,6 +2125,59 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
             == 0
 }
 
+fn snapshot_metadata(payload: &crate::api::SyncPayload) -> serde_json::Result<Value> {
+    let mut value = serde_json::to_value(payload)?;
+    if let Some(fields) = value.as_object_mut() {
+        for field in ["batch_id", "snapshot_at_ms", "episodes"] {
+            fields.remove(field);
+        }
+    }
+    Ok(value)
+}
+
+/// Called only after the server acknowledges the current upload and its receipt.
+pub fn prune_uploaded_snapshots(
+    root: &Path,
+    destination: &str,
+    uploaded: &crate::api::SyncPayload,
+) -> io::Result<()> {
+    let metadata = snapshot_metadata(uploaded).map_err(io::Error::other)?;
+    let results_for = |queue: Vec<OfflineQueueItem>| {
+        queue
+            .into_iter()
+            .filter(|item| {
+                item.destination.as_deref() == Some(destination)
+                    && Path::new(&item.repo_root) == root
+                    && item.payload.snapshot_at_ms <= uploaded.snapshot_at_ms
+                    && snapshot_metadata(&item.payload).is_ok_and(|old| old == metadata)
+                    && item
+                        .payload
+                        .episodes
+                        .iter()
+                        .all(|episode| uploaded.episodes.contains(episode))
+            })
+            .map(|item| (item.id, QueueResult::Uploaded))
+            .collect::<std::collections::HashMap<_, _>>()
+    };
+    match read_queue(root) {
+        Ok(queue) => {
+            let results = results_for(queue);
+            if !results.is_empty() {
+                apply_queue_results(root, &results)?;
+            }
+        }
+        Err(error)
+            if error.kind() == io::ErrorKind::InvalidData
+                && error.to_string().contains("exceeds the size limit") => {}
+        Err(error) => return Err(error),
+    }
+    let results = results_for(read_overflow_queue(root)?);
+    if !results.is_empty() {
+        apply_overflow_queue_results(root, &results)?;
+    }
+    Ok(())
+}
+
 pub fn enqueue_sync(
     root: &Path,
     repo_root: &Path,
@@ -1395,10 +2202,59 @@ pub fn enqueue_sync(
         next_attempt_at: 0,
         destination,
     };
+    // Keep the original batch identity for retries, including a batch that
+    // reached the server but is still waiting for its receipt.
+    let content = |payload: &crate::api::SyncPayload| {
+        let mut value = serde_json::to_value(payload)?;
+        if let Some(fields) = value.as_object_mut() {
+            fields.remove("batch_id");
+            fields.remove("snapshot_at_ms");
+        }
+        Ok::<_, serde_json::Error>(value)
+    };
+    let incoming = content(&item.payload).map_err(io::Error::other)?;
+    let item_repo_root = item.repo_root.clone();
+    let item_destination = item.destination.clone();
+    let already_queued = |queue: &[OfflineQueueItem]| {
+        queue.iter().any(|old| {
+            old.repo_root == item_repo_root
+                && old.destination == item_destination
+                && content(&old.payload).is_ok_and(|value| value == incoming)
+        })
+    };
     with_queue_lock(root, || {
-        let mut queue = read_queue(root)?;
-        queue.push(item);
-        write_queue(root, &queue)
+        let mut queue = match read_queue(root) {
+            Ok(queue) => queue,
+            Err(error)
+                if error.kind() == io::ErrorKind::InvalidData
+                    && error.to_string().contains("exceeds the size limit") =>
+            {
+                if already_queued(&read_overflow_queue(root)?) {
+                    return Ok(());
+                }
+                return write_overflow_item(root, &item);
+            }
+            Err(error) => return Err(error),
+        };
+        if already_queued(&queue) {
+            return Ok(());
+        }
+        // A retry snapshot repeats the cumulative episode and token lists.
+        // Merge it into the existing snapshot for this project/destination
+        // instead of appending another multi-megabyte copy.
+        let mut item = item;
+        let mut merged = item.payload;
+        let mut retained = Vec::with_capacity(queue.len() + 1);
+        for old in queue.drain(..) {
+            if old.repo_root == item.repo_root && old.destination == item.destination {
+                merge_sync_payload(&mut merged, old.payload);
+            } else {
+                retained.push(old);
+            }
+        }
+        item.payload = merged;
+        retained.push(item);
+        write_queue(root, &retained)
     })
 }
 
@@ -2084,9 +2940,13 @@ fn contains_raw_transcript_field(value: &serde_json::Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_BACKGROUND_PROJECTS, discover_files_named, discover_jsonl_files, is_submodule_gitdir,
-        linked_worktree_git_dir, read_event_log_cursors, state_dir, validate_background_projects,
+        MAX_BACKGROUND_PROJECTS, OfflineQueueItem, QueueObjectSeed, QueueStreamState,
+        coalesce_queue, compact_queue_json, constant_time_eq, discover_files_named,
+        discover_jsonl_files, is_submodule_gitdir, linked_worktree_git_dir, queue_mac,
+        read_event_log_cursors, state_dir, validate_background_projects,
     };
+    use serde::de::DeserializeSeed;
+    use serde_json::Value;
     use std::fs;
     use std::path::PathBuf;
 
@@ -2693,6 +3553,61 @@ mod tests {
     }
 
     #[test]
+    fn oversized_legacy_queue_does_not_block_new_signed_retry() -> std::io::Result<()> {
+        let root = temporary_directory("queue-overflow");
+        let directory = super::ensure_state_directory(&root)?;
+        let queue_path = directory.join("sync_queue.json");
+        let file = fs::File::create(&queue_path)?;
+        file.set_len(super::MAX_SYNC_QUEUE_BYTES + 1)?;
+        drop(file);
+        let payload = serde_json::from_value(serde_json::json!({
+            "annotation_policy_sha256":"",
+            "cli_release_sha256":"",
+            "adapter_sha256":{},
+            "annotations":[],
+            "episodes":[],
+            "prompt_metrics":[],
+            "prompt_events":[]
+        }))
+        .map_err(std::io::Error::other)?;
+        let mut payload: crate::api::SyncPayload = payload;
+        payload.batch_id = Some("first".into());
+        super::enqueue_sync(
+            &root,
+            &root,
+            payload.clone(),
+            Some("test-destination".into()),
+        )?;
+        payload.batch_id = Some("second".into());
+        payload.snapshot_at_ms = Some(42);
+        super::enqueue_sync(&root, &root, payload, Some("test-destination".into()))?;
+        assert_eq!(
+            fs::metadata(&queue_path)?.len(),
+            super::MAX_SYNC_QUEUE_BYTES + 1
+        );
+        let pending = super::read_overflow_queue(&root)?;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].payload.batch_id.as_deref(), Some("first"));
+        assert_eq!(pending[0].destination.as_deref(), Some("test-destination"));
+        let mut uploaded = pending[0].payload.clone();
+        uploaded.snapshot_at_ms = Some(43);
+        uploaded
+            .episodes
+            .push(serde_json::json!({"id": "new-episode"}));
+        super::prune_uploaded_snapshots(&root, "other-destination", &uploaded)?;
+        assert_eq!(super::read_overflow_queue(&root)?.len(), 1);
+        super::prune_uploaded_snapshots(&root, "test-destination", &uploaded)?;
+        assert!(super::read_overflow_queue(&root)?.is_empty());
+        assert_eq!(
+            fs::metadata(&queue_path)?.len(),
+            super::MAX_SYNC_QUEUE_BYTES + 1
+        );
+
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn sync_queue_item_count_is_bounded() -> std::io::Result<()> {
         assert_eq!(super::count_queue_items("[]")?, 0);
         let too_many = format!(
@@ -2721,6 +3636,165 @@ mod tests {
         let _ = fs::remove_dir_all(&directory);
         assert_eq!(files.len(), 1);
         assert!(files[0].ends_with("rollout-one.jsonl"));
+    }
+
+    fn queue_payload(
+        episodes: Value,
+        token_usage: Value,
+        prompt_metrics: Value,
+    ) -> crate::api::SyncPayload {
+        serde_json::from_value(serde_json::json!({
+            "annotation_policy_sha256": "policy",
+            "cli_release_sha256": "release",
+            "adapter_sha256": {},
+            "project_name": "project",
+            "remote_url": null,
+            "head_sha": null,
+            "annotations": [],
+            "episodes": episodes,
+            "token_usage": token_usage,
+            "prompt_metrics": prompt_metrics,
+            "prompt_events": []
+        }))
+        .unwrap_or_else(|_| unreachable!())
+    }
+
+    #[test]
+    fn queue_compaction_merges_snapshots_and_keeps_token_maxima() {
+        let item = |created_at, episodes, token_usage, prompt_metrics| OfflineQueueItem {
+            id: format!("item-{created_at}"),
+            repo_root: "/project".to_owned(),
+            project_name: "project".to_owned(),
+            payload: queue_payload(episodes, token_usage, prompt_metrics),
+            created_at,
+            attempts: 0,
+            next_attempt_at: 0,
+            destination: Some("destination".to_owned()),
+        };
+        let older = item(
+            1,
+            serde_json::json!([{"session": "one", "started_at": 1}]),
+            serde_json::json!([{
+                "session_digest": "digest",
+                "input_tokens": 10,
+                "output_tokens": 5
+            }]),
+            serde_json::json!([{"day_start_unix": 1, "prompt_count": 2}]),
+        );
+        let newer = item(
+            2,
+            serde_json::json!([{"session": "two", "started_at": 2}]),
+            serde_json::json!([{
+                "session_digest": "digest",
+                "input_tokens": 7,
+                "output_tokens": 20
+            }]),
+            serde_json::json!([{"day_start_unix": 1, "prompt_count": 3}]),
+        );
+        let merged = coalesce_queue(vec![older, newer]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].created_at, 2);
+        assert_eq!(merged[0].payload.episodes.len(), 1);
+        assert_eq!(merged[0].payload.episodes[0]["session"], "two");
+        assert_eq!(merged[0].payload.token_usage.len(), 1);
+        assert_eq!(merged[0].payload.token_usage[0].input_tokens, 10);
+        assert_eq!(merged[0].payload.token_usage[0].output_tokens, 20);
+        assert_eq!(merged[0].payload.prompt_metrics.len(), 1);
+        assert_eq!(
+            merged[0].payload.prompt_metrics[0]["prompt_count"],
+            serde_json::json!(3)
+        );
+    }
+
+    #[test]
+    fn streamed_queue_recovery_verifies_mac_and_coalesces_without_storing_snapshots() {
+        let item = |created_at, session: &str| OfflineQueueItem {
+            id: format!("item-{created_at}"),
+            repo_root: "/project".to_owned(),
+            project_name: "project".to_owned(),
+            payload: queue_payload(
+                serde_json::json!([{"session": session, "started_at": created_at}]),
+                serde_json::json!([]),
+                serde_json::json!([]),
+            ),
+            created_at,
+            attempts: 0,
+            next_attempt_at: 0,
+            destination: Some("destination".to_owned()),
+        };
+        let queue = vec![item(1, "first"), item(2, "second")];
+        let key = b"queue-test-key";
+        let bytes = serde_json::to_vec(&queue).unwrap_or_default();
+        let items = String::from_utf8(bytes.clone()).unwrap_or_default();
+        let signed = format!(
+            "{{\"items\":{items},\"mac\":\"{}\",\"local_key\":true}}",
+            queue_mac(key, &bytes)
+        );
+        let input = signed.as_bytes();
+        let mut state = QueueStreamState::new(key);
+        let mut deserializer = serde_json::Deserializer::from_slice(input);
+        assert!(
+            QueueObjectSeed { state: &mut state }
+                .deserialize(&mut deserializer)
+                .is_ok()
+        );
+        assert!(deserializer.end().is_ok());
+        assert_eq!(state.local_key, Some(true));
+        assert_eq!(state.item_count, 2);
+        assert_eq!(state.groups.len(), 1);
+        assert_eq!(
+            state.groups.values().next().map(|item| item.created_at),
+            Some(2)
+        );
+        assert_eq!(
+            state
+                .groups
+                .values()
+                .next()
+                .map(|item| item.payload.episodes.len()),
+            Some(1)
+        );
+        assert!(constant_time_eq(
+            state.mac.as_deref().unwrap_or_default().as_bytes(),
+            state.finish_mac().as_bytes()
+        ));
+    }
+
+    #[test]
+    fn streamed_queue_recovery_accepts_legacy_signed_payload_shapes() {
+        // Older queue writers omitted fields that were added later with
+        // serde defaults. Their MAC covers the compacted original JSON, so
+        // verification must not deserialize and re-serialize it first.
+        let items = r#"[ { "id":"legacy", "repo_root":"/project", "project_name":"project", "payload": { "annotation_policy_sha256":"", "cli_release_sha256":"", "adapter_sha256":{}, "project_name":null, "remote_url":null, "head_sha":null, "commits":[], "annotations":[], "episodes":[{"session":"old","note":"keep spaces"}], "token_usage":[], "prompt_metrics":[], "prompt_events":[], "harness_events":[], "user_feedback":[], "hardware_hashes":{}, "environment_class":"local" }, "created_at":1, "attempts":0 } ]"#;
+        let key = b"legacy-queue-test-key";
+        let compact_items = compact_queue_json(items);
+        let signed = format!(
+            "{{\"items\":{items},\"mac\":\"{}\",\"local_key\":true}}",
+            queue_mac(key, &compact_items)
+        );
+        let mut state = QueueStreamState::new(key);
+        let mut deserializer = serde_json::Deserializer::from_str(&signed);
+        assert!(
+            QueueObjectSeed { state: &mut state }
+                .deserialize(&mut deserializer)
+                .is_ok()
+        );
+        assert!(deserializer.end().is_ok());
+        assert!(constant_time_eq(
+            state.mac.as_deref().unwrap_or_default().as_bytes(),
+            state.finish_mac().as_bytes()
+        ));
+        assert_eq!(state.groups.len(), 1);
+        assert_eq!(
+            state
+                .groups
+                .values()
+                .next()
+                .and_then(|item| item.payload.episodes.first())
+                .and_then(|episode| episode.get("note"))
+                .and_then(Value::as_str),
+            Some("keep spaces")
+        );
     }
 }
 

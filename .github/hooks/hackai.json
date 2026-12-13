@@ -1,0 +1,50 @@
+{
+  "hooks": {
+    "agentStop": [
+      {
+        "bash": "hackai harness hook --repo . --harness copilot --event turn-end",
+        "cwd": ".",
+        "powershell": "hackai harness hook --repo . --harness copilot --event turn-end",
+        "timeoutSec": 5,
+        "type": "command"
+      }
+    ],
+    "postToolUse": [
+      {
+        "bash": "hackai harness hook --repo . --harness copilot --event post-tool",
+        "cwd": ".",
+        "powershell": "hackai harness hook --repo . --harness copilot --event post-tool",
+        "timeoutSec": 5,
+        "type": "command"
+      }
+    ],
+    "sessionEnd": [
+      {
+        "bash": "hackai harness hook --repo . --harness copilot --event session-end",
+        "cwd": ".",
+        "powershell": "hackai harness hook --repo . --harness copilot --event session-end",
+        "timeoutSec": 5,
+        "type": "command"
+      }
+    ],
+    "sessionStart": [
+      {
+        "bash": "hackai harness hook --repo . --harness copilot --event session-start",
+        "cwd": ".",
+        "powershell": "hackai harness hook --repo . --harness copilot --event session-start",
+        "timeoutSec": 5,
+        "type": "command"
+      }
+    ],
+    "userPromptSubmitted": [
+      {
+        "bash": "hackai harness hook --repo . --harness copilot --event user-prompt",
+        "cwd": ".",
+        "powershell": "hackai harness hook --repo . --harness copilot --event user-prompt",
+        "timeoutSec": 5,
+        "type": "command"
+      }
+    ]
+  },
+  "version": 1
+}

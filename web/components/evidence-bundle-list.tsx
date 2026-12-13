@@ -4,6 +4,7 @@ import { useState } from "react"
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion"
 import { Badge } from "@/components/ui/badge"
 import { Card, CardContent } from "@/components/ui/card"
+import { transcriptLabel } from "@/app/lib/transcript-codes"
 
 export interface EvidenceBundleSummary {
   bundle_id: string
@@ -16,7 +17,7 @@ export interface EvidenceBundleSummary {
   preview_approved: boolean
 }
 
-type DerivedEvent = { event_id: string; occurred_at: string; event_kind: string; record: { dialogue?: { user_act?: string; agent_state?: string; verification?: string; ctx_evidence?: boolean; ctx_expectation?: boolean; ctx_location?: boolean; tool_errors?: number }; prompt_features?: { length_bucket?: string; anchor_count_bucket?: string; fullcaps?: boolean }; reason_codes?: string[] } }
+type DerivedEvent = { event_id: string; occurred_at: string; event_kind: string; record: { dialogue?: { user_act?: string | number; agent_state?: string | number; verification?: string | number; ctx_evidence?: boolean; ctx_expectation?: boolean; ctx_location?: boolean; tool_errors?: number }; prompt_features?: { length_bucket?: string; anchor_count_bucket?: string; fullcaps?: boolean }; reason_codes?: string[] } }
 type BundleDetail = { events: DerivedEvent[] }
 
 function shortHash(value: string) { return value.length > 16 ? `${value.slice(0, 16)}…` : value }
@@ -43,5 +44,5 @@ export function EvidenceBundleList({ bundles }: { bundles: EvidenceBundleSummary
 function Trace({ detail }: { detail: BundleDetail | "loading" | "error" | undefined }) {
   if (!detail || detail === "loading") return <p className="text-sm text-muted-foreground">Loading derived trace…</p>
   if (detail === "error") return <p className="text-sm text-destructive">Couldn’t load this derived trace.</p>
-  return <div className="space-y-2">{detail.events.map((event) => { const dialogue = event.record.dialogue; const prompt = event.record.prompt_features; return <div className="rounded-lg border border-border p-3" key={event.event_id}><div className="flex flex-wrap items-center gap-2"><Badge variant="outline">{title(event.event_kind)}</Badge><span className="text-xs text-muted-foreground">{new Date(event.occurred_at).toLocaleString()}</span></div>{dialogue && <div className="mt-2 flex flex-wrap gap-1.5"><Badge variant="secondary">U: {title(dialogue.user_act)}</Badge><Badge variant="secondary">A: {title(dialogue.agent_state)}</Badge><Badge variant="outline">{title(dialogue.verification)}</Badge>{dialogue.ctx_evidence && <Badge variant="outline">evidence</Badge>}{dialogue.ctx_expectation && <Badge variant="outline">expectation</Badge>}{dialogue.ctx_location && <Badge variant="outline">location</Badge>}</div>}{prompt && <p className="mt-2 text-xs text-muted-foreground">Prompt shape: {title(prompt.length_bucket)} · anchors {title(prompt.anchor_count_bucket)}{prompt.fullcaps ? " · fullcaps" : ""}</p>}{event.record.reason_codes && <p className="mt-2 text-xs text-muted-foreground">Signals: {event.record.reason_codes.map(title).join(", ")}</p>}</div> })}</div>
+  return <div className="space-y-2">{detail.events.map((event) => { const dialogue = event.record.dialogue; const prompt = event.record.prompt_features; return <div className="rounded-lg border border-border p-3" key={event.event_id}><div className="flex flex-wrap items-center gap-2"><Badge variant="outline">{title(event.event_kind)}</Badge><span className="text-xs text-muted-foreground">{new Date(event.occurred_at).toLocaleString()}</span></div>{dialogue && <div className="mt-2 flex flex-wrap gap-1.5"><Badge variant="secondary">U: {title(transcriptLabel("user_act", dialogue.user_act))}</Badge><Badge variant="secondary">A: {title(transcriptLabel("agent_state", dialogue.agent_state))}</Badge><Badge variant="outline">{title(transcriptLabel("verification", dialogue.verification))}</Badge>{dialogue.ctx_evidence && <Badge variant="outline">evidence</Badge>}{dialogue.ctx_expectation && <Badge variant="outline">expectation</Badge>}{dialogue.ctx_location && <Badge variant="outline">location</Badge>}</div>}{prompt && <p className="mt-2 text-xs text-muted-foreground">Prompt shape: {title(prompt.length_bucket)} · anchors {title(prompt.anchor_count_bucket)}{prompt.fullcaps ? " · fullcaps" : ""}</p>}{event.record.reason_codes && <p className="mt-2 text-xs text-muted-foreground">Signals: {event.record.reason_codes.map(title).join(", ")}</p>}</div> })}</div>
 }

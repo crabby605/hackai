@@ -223,8 +223,17 @@ em { font-style: normal; font-family: inherit; }
 [data-slot="sidebar-wrapper"]:has(.state-card) .workspace-page { display: grid; width: 100%; max-width: none; min-height: 100svh; place-items: center; padding: 1.5rem; }
 [data-slot="sidebar-wrapper"]:has(.state-card) [data-slot="sidebar-inset"] > header { display: none; }
 [data-slot="sidebar-wrapper"]:has(.state-card) .state-card { width: min(100%, 620px); margin: 0; padding: 2.5rem; border: 1px solid var(--line); border-radius: 1rem; background: var(--panel); }
+.account-error-page { display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; min-width: 0; place-items: center; }
+.public-shell > .account-error-page { padding: 1.5rem; }
+.account-error-content { width: min(100%, 620px); }
+.account-error-page .account-error-content > .state-card { width: 100%; margin: 1rem 0 0; }
 .api-key-row { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem; }
 .api-key-row code { min-width: 12rem; padding: .7rem .8rem; color: var(--ink); border: 1px solid var(--line-strong); background: var(--panel-raised); letter-spacing: .04em; }
+.device-session-list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+.device-session-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 1rem 0; border-top: 1px solid var(--line); }
+.device-session-row:first-child { border-top: 0; }
+.device-session-row p, .device-session-row small { display: block; margin: .25rem 0 0; color: var(--muted); font-size: .8rem; }
+@media (max-width: 520px) { .device-session-row { align-items: flex-start; flex-direction: column; } }
 .login-expired { margin-top: 1rem !important; color: var(--ink) !important; font-weight: 700; }
 
 /* The workspace has one persistent navigation surface: the sidebar. */
@@ -515,7 +524,7 @@ em { font-style: normal; font-family: inherit; }
 .usage-heading-kicker, .usage-heading-status { display: flex; align-items: center; justify-content: space-between; gap: .45rem; }
 .usage-heading-status { justify-content: flex-end; }
 .usage-heading-status > span { padding: .16rem .48rem; border: 1px solid var(--line); border-radius: 999px; color: var(--muted-foreground); font: 500 10px/1.35 "Poppins", Arial, sans-serif; }
-.usage-heading h2 { margin: .12rem 0 .3rem; font-size: clamp(1.8rem, 3vw, 2.5rem); letter-spacing: -.045em; }
+.usage-heading :is(h1, h2) { margin: .12rem 0 .3rem; font-size: clamp(1.8rem, 3vw, 2.5rem); letter-spacing: -.045em; }
 .usage-heading p, .usage-section > header p, .usage-comparison > header p { margin: 0; color: var(--muted-foreground); font-size: .75rem; }
 .usage-eyebrow { color: var(--muted-foreground) !important; font: 700 .62rem ui-monospace, SFMono-Regular, monospace; letter-spacing: .14em; }
 .usage-ranges { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .2rem; padding: .22rem; border: 1px solid var(--line); border-radius: .55rem; background: #171717; }
@@ -523,11 +532,12 @@ em { font-style: normal; font-family: inherit; }
 .usage-ranges button[aria-pressed="true"] { color: #111; background: #f5f5f5; font-weight: 700; }
 .usage-slider { display: grid; grid-template-columns: auto minmax(10rem, 1fr); align-items: center; gap: 1rem; margin: 1rem 0 0; color: var(--muted-foreground); font-size: .75rem; }
 .usage-slider input { width: 100%; accent-color: #f5f5f5; }
-.usage-summary { display: grid; grid-template-columns: minmax(12rem, .7fr) minmax(0, 1.3fr); align-items: center; gap: 1rem; margin-top: 1.4rem; padding: 1.1rem; border-radius: .55rem; background: #1a1a1a; }
+.usage-summary { display: grid; grid-template-columns: minmax(12rem, .7fr) minmax(0, 1.3fr); align-items: center; gap: 1rem; min-width: 0; margin-top: 1.4rem; padding: 1.1rem; border-radius: .55rem; background: #1a1a1a; }
 .usage-chart-copy > span, .usage-totals span { display: block; color: var(--muted-foreground); font-size: .67rem; }
 .usage-chart-copy strong { display: block; margin: .35rem 0; font-size: clamp(1.7rem, 3vw, 2.5rem); letter-spacing: -.055em; }
 .usage-chart-copy p { max-width: 21rem; margin: 0; color: var(--muted-foreground); font-size: .72rem; line-height: 1.6; }
-.usage-chart { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 16rem; min-width: 0; }
+.usage-chart { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; width: 100%; max-width: 100%; height: 16rem; min-width: 0; }
+.usage-chart [data-slot="chart"] { width: 100%; max-width: 100%; min-width: 0; }
 .usage-chart-heading { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: 0 .25rem .3rem; color: var(--muted-foreground); font: 400 11px/1.4 "Poppins", Arial, sans-serif; }
 .usage-chart-heading span:last-child { color: var(--ink); font-weight: 500; }
 .usage-chart .recharts-cartesian-axis-tick-value { fill: #a3a3a3; font: 10px "Poppins", Arial, sans-serif; }
@@ -552,12 +562,9 @@ em { font-style: normal; font-family: inherit; }
 .usage-harness { display: grid; grid-template-columns: 1.8rem minmax(0, 1fr) auto; align-items: center; gap: .7rem; padding: .68rem 0; }
 .usage-harness-label { min-width: 0; }
 .usage-harness-label b, .usage-harness-value b { display: block; font-size: .8rem; }
-.usage-track {
-  min-height: .75rem;
-  margin-top: .35rem;
-  --mtrl-sys-color-primary: var(--harness-color);
-  --mtrl-sys-color-secondary-container: #383838;
-}
+.usage-track { height: .38rem; margin-top: .42rem; overflow: hidden; border-radius: 999px; background: #303030; }
+.usage-track > span { display: block; height: 100%; border-radius: inherit; background: var(--harness-color); transition: width 450ms cubic-bezier(.2, .75, .25, 1); }
+@media (prefers-reduced-motion: reduce) { .usage-track > span { transition: none; } }
 .usage-harness-value, .usage-project-value { text-align: right; }
 .usage-harness-value small, .usage-project-value small { display: block; margin-top: .2rem; color: var(--muted-foreground); font-size: .65rem; }
 .usage-project { display: grid; grid-template-columns: 2rem minmax(0, 1fr) auto; align-items: center; gap: .7rem; min-width: 0; padding: .82rem 0; border-top: 1px solid var(--line); color: var(--ink); text-decoration: none; }
@@ -597,7 +604,7 @@ em { font-style: normal; font-family: inherit; }
 .session-review-metrics > div { min-width: 0; padding: .3rem .8rem; border-left: 1px solid var(--line); }
 .session-review-metrics strong { display: block; margin: .25rem 0; font: 400 clamp(1.1rem, 2vw, 1.55rem)/1.2 "Helvetica Neue", Helvetica, Arial, sans-serif; letter-spacing: -.04em; }
 @media (max-width: 700px) { .session-review-summary { grid-template-columns: 1fr; }.session-review-metrics > div:first-child { border-left: 0; padding-left: 0; } }
-@media (max-width: 780px) { .usage-heading { flex-direction: column; }.usage-ranges { justify-content: flex-start; }.usage-summary { grid-template-columns: 1fr; }.usage-chart { height: 14rem; }.usage-sections { grid-template-columns: 1fr; } }
+@media (max-width: 780px) { .usage-heading { flex-direction: column; }.usage-ranges { justify-content: flex-start; }.usage-summary { grid-template-columns: minmax(0, 1fr); }.usage-chart { height: 14rem; }.usage-sections { grid-template-columns: 1fr; } }
 @media (max-width: 520px) { .usage-hero, .usage-section, .usage-comparison { padding: 1rem; }.usage-totals { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: .8rem; }.usage-totals > div:nth-child(3) { padding-left: 0; border-left: 0; }.usage-comparison-columns { grid-template-columns: 1fr; }.usage-ranges button { padding-inline: .48rem; font-size: .63rem; } }
 
 /* Product typography: Helvetica Neue for hierarchy, Poppins for interface copy. */
@@ -606,7 +613,7 @@ em { font-style: normal; font-family: inherit; }
   h1, h2, h3, h4 { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-weight: 500; }
   button, [role="button"], .button { font-family: "Poppins", Arial, sans-serif; font-size: 12px; font-weight: 500; }
 }
-.dashboard-heading h1, .page-heading h1, .usage-heading h2 { font: 500 32px/1.1 "Helvetica Neue", Helvetica, Arial, sans-serif; letter-spacing: -.025em; }
+.dashboard-heading h1, .page-heading h1, .usage-heading :is(h1, h2) { font: 500 32px/1.1 "Helvetica Neue", Helvetica, Arial, sans-serif; letter-spacing: -.025em; }
 .usage-chart-copy strong { font: 400 64px/.98 "Helvetica Neue", Helvetica, Arial, sans-serif; letter-spacing: -.055em; }
 .usage-section h3, .usage-comparison h3, .section-heading h2 { font: 500 20px/1.2 "Helvetica Neue", Helvetica, Arial, sans-serif; letter-spacing: -.02em; }
 .usage-totals b, .project-stats [data-slot="card-title"] { font: 400 28px/1.1 "Helvetica Neue", Helvetica, Arial, sans-serif; letter-spacing: -.035em; }
@@ -770,7 +777,7 @@ em { font-style: normal; font-family: inherit; }
   from { transform: scaleX(0); }
 }
 
-.usage-project-mark { display: grid; width: 2rem; height: 2rem; place-items: center; border: 1px solid var(--line-strong); color: var(--ink); }
+.usage-project-mark { display: grid; width: 2rem; height: 2rem; place-items: center; color: var(--muted-foreground); }
 .usage-chart .recharts-cartesian-axis-tick-value { fill: var(--muted-foreground); }
 
 .usage-chart { position: relative; }

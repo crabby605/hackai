@@ -22,7 +22,10 @@ pub fn checkpoint_message(repo: &Path) -> io::Result<Option<&'static str>> {
         .as_secs();
     let mut checkpoint = state::read_checkpoint_state(&r)?;
     checkpoint.turns_since_nudge = checkpoint.turns_since_nudge.saturating_add(1);
-    let due = checkpoint.turns_since_nudge >= config.checkpoint_turn_interval;
+    let turn_floor_reached = checkpoint.turns_since_nudge >= config.checkpoint_turn_interval;
+    let cooldown_elapsed = checkpoint.last_nudge_unix == 0
+        || now.saturating_sub(checkpoint.last_nudge_unix) >= 20 * 60;
+    let due = turn_floor_reached && cooldown_elapsed;
     if due {
         checkpoint.turns_since_nudge = 0;
         checkpoint.last_nudge_unix = now;
@@ -49,4 +52,46 @@ pub fn set_checkpoint_interval(repo: &Path, value: u16) -> io::Result<()> {
     state::audit(&r, "config_checkpoint_turn_interval")?;
     println!("Checkpoint turn interval set to {value}.");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::checkpoint_message;
+    use crate::state::{self, CheckpointState, TrackerConfig};
+    use std::{fs, io, time::SystemTime};
+
+    #[test]
+    fn checkpoints_share_five_turn_floor_and_twenty_minute_cooldown() -> io::Result<()> {
+        let root =
+            std::env::temp_dir().join(format!("hackai-checkpoints-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(root.join(".git"))?;
+        state::write_config(&root, &TrackerConfig::default())?;
+
+        for _ in 0..4 {
+            assert!(checkpoint_message(&root)?.is_none());
+        }
+        assert!(checkpoint_message(&root)?.is_some());
+        for _ in 0..5 {
+            assert!(checkpoint_message(&root)?.is_none());
+        }
+        assert_eq!(state::read_checkpoint_state(&root)?.turns_since_nudge, 5);
+
+        let elapsed = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_secs()
+            .saturating_sub(20 * 60);
+        state::write_checkpoint_state(
+            &root,
+            &CheckpointState {
+                turns_since_nudge: 5,
+                last_nudge_unix: elapsed,
+            },
+        )?;
+        assert!(checkpoint_message(&root)?.is_some());
+        assert_eq!(state::read_checkpoint_state(&root)?.turns_since_nudge, 0);
+
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
 }

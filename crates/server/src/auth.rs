@@ -481,7 +481,9 @@ fn decode_wakatime_basic(value: &str) -> Option<String> {
 async fn api_key_subject(db: &sqlx::Pool<sqlx::Postgres>, token: &str) -> Option<String> {
     let hash = Sha256::digest(token.as_bytes());
     let row = sqlx::query(
-        "SELECT u.auth_subject, u.banned FROM api_keys k JOIN users u ON u.id = k.user_id
+        "SELECT u.auth_subject, u.banned, k.id AS api_key_id,
+                k.last_used_at IS NULL OR k.last_used_at < now() - interval '5 minutes' AS touch_key
+         FROM api_keys k JOIN users u ON u.id = k.user_id
          WHERE k.token_hash = $1 AND k.revoked_at IS NULL",
     )
     .bind(hash.as_slice())
@@ -492,6 +494,16 @@ async fn api_key_subject(db: &sqlx::Pool<sqlx::Postgres>, token: &str) -> Option
     let banned: bool = row.try_get("banned").ok()?;
     if banned {
         return None;
+    }
+    if row.try_get::<bool, _>("touch_key").unwrap_or(false)
+        && let Ok(id) = row.try_get::<i64, _>("api_key_id")
+    {
+        let _ = sqlx::query(
+            "UPDATE api_keys SET last_used_at = now() WHERE id = $1 AND revoked_at IS NULL",
+        )
+        .bind(id)
+        .execute(db)
+        .await;
     }
     row.try_get("auth_subject").ok()
 }

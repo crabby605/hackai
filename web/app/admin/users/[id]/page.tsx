@@ -12,10 +12,12 @@ import { Card, CardContent } from "@/components/ui/card"
 import { cn } from "@/lib/utils"
 import { DashboardUsageOverview } from "@/components/dashboard-usage-overview"
 import type { DashboardUsage } from "@/app/lib/dashboard-usage"
+import { transcriptLabel } from "@/app/lib/transcript-codes"
+import { RaiseDisputeButton } from "./raise-dispute-button"
 
 type RiskReview = { tier: string; review_score?: number; admin_decision?: string | null; admin_decision_by?: number | null; admin_decided_at?: string | null; findings: { code: string; reviewer_guidance: string }[] }
 type Me = { is_admin: boolean; is_ultra_admin?: boolean }
-type Project = { id: string; name: string; episodes: number; credited_seconds: number }
+type Project = { id: string; name: string; ysws_program?: string | null; episodes: number; credited_seconds: number }
 type Episode = {
   id: string; batch_id: string; project_id: string; harness: string | null; started_at: number; ended_at: number
   attempts: number; resolved: number; credited_seconds: number; claimed_seconds: number; outcome_factor_permille: number; human_edit_seconds: number; agent_edit_seconds: number
@@ -36,7 +38,7 @@ type Account = {
 type EvidenceBundle = { bundle_id: string; processor_version: string; formula_version: string; received_at: string; event_count: number; preview_approved: boolean }
 type AdminUnderstanding = {
   understanding: { turns_observed: number; high_information_turns: number; verified_green_turns: number; red_verification_turns: number; recovery_loop_or_tool_error_turns: number; scope: string }
-  turns: { episode_id: string; turn: number; user_act: string; new_information: string; agent_state: string; verification: string; reason_codes: string[] }[]
+  turns: { episode_id: string; turn: number; user_act: string | number; new_information: string | number; agent_state: string | number; verification: string | number; reason_codes: string[] }[]
 }
 
 function jsonList(value: string) {
@@ -72,9 +74,11 @@ export default async function AccountReview({ params, searchParams }: { params: 
   ])
   if (!accountResult.ok) {
     if (accountResult.status === 404) notFound()
-    return <section className="dashboard mx-auto w-full max-w-[1440px] px-4">
-      <a className={cn(buttonVariants({ variant: "outline" }))} href="/admin?view=accounts">← All accounts</a>
-      <div className="state-card mt-8"><p className="eyebrow">Account review</p><h1>Could not open<br /><em>this account.</em></h1><p>The account review request failed{accountResult.status ? ` (HTTP ${accountResult.status})` : " because the server could not be reached"}. Try again in a moment.</p><a className={cn(buttonVariants())} href={`/admin/users/${encodeURIComponent(id)}`}>Try again <span>→</span></a></div>
+    return <section className="account-error-page">
+      <div className="account-error-content">
+        <a className={cn(buttonVariants({ variant: "outline" }))} href="/admin?view=accounts">← All accounts</a>
+        <div className="state-card"><p className="eyebrow">Account review</p><h1>Could not open<br /><em>this account.</em></h1><p>The account review request failed{accountResult.status ? ` (HTTP ${accountResult.status})` : " because the server could not be reached"}. Try again in a moment.</p><a className={cn(buttonVariants())} href={`/admin/users/${encodeURIComponent(id)}`}>Try again <span>→</span></a></div>
+      </div>
     </section>
   }
   const account = accountResult.data
@@ -113,7 +117,7 @@ export default async function AccountReview({ params, searchParams }: { params: 
     </CardContent></Card>
 
     <h2>Projects</h2>
-    <div className="space-y-2">{account.projects.length ? account.projects.map((project) => <Card key={project.id} size="sm"><CardContent className="flex items-center justify-between gap-4"><div><div className="font-semibold">{project.name}</div><div className="text-xs text-muted-foreground">Derived activity summary</div></div><div className="text-sm font-medium">{project.episodes} episodes · {Math.round(project.credited_seconds / 60)} min</div></CardContent></Card>) : <p className="text-sm text-muted-foreground">No projects recorded.</p>}</div>
+    <div className="space-y-2">{account.projects.length ? account.projects.map((project) => <Card key={project.id} size="sm"><CardContent className="flex flex-wrap items-center justify-between gap-4"><div><div className="font-semibold">{project.name}</div><div className="text-xs text-muted-foreground">{project.ysws_program ? `Submitting to ${project.ysws_program}` : "No YSWS program selected"} · Derived activity summary</div></div><div className="flex flex-wrap items-center gap-3"><div className="text-sm font-medium">{project.episodes} episodes · {Math.round(project.credited_seconds / 60)} min</div><RaiseDisputeButton projectId={project.id} projectName={project.name} programName={project.ysws_program ?? null} /></div></CardContent></Card>) : <p className="text-sm text-muted-foreground">No projects recorded.</p>}</div>
 
     </>}
     {active === "sessions" && <>
@@ -134,7 +138,7 @@ export default async function AccountReview({ params, searchParams }: { params: 
         <div className="max-h-[32rem] min-w-0 overflow-y-auto border-t">
           {understanding.turns.map((turn) => <article key={`${turn.episode_id}-${turn.turn}`} className="grid min-w-0 gap-1 border-b px-4 py-3 last:border-0 sm:grid-cols-[minmax(8rem,0.7fr)_minmax(0,2fr)]">
             <strong className="text-sm">Episode {turn.episode_id} · turn {turn.turn}</strong>
-            <div className="min-w-0"><p className="break-words text-sm">{turn.user_act} <span className="text-muted-foreground">→</span> {turn.agent_state} <span className="text-muted-foreground">→</span> {turn.verification}</p><p className="mt-1 break-words text-xs text-muted-foreground">Information: {turn.new_information} · Signals: {turn.reason_codes.join(", ") || "none"}</p></div>
+            <div className="min-w-0"><p className="break-words text-sm">{transcriptLabel("user_act", turn.user_act)} <span className="text-muted-foreground">→</span> {transcriptLabel("agent_state", turn.agent_state)} <span className="text-muted-foreground">→</span> {transcriptLabel("verification", turn.verification)}</p><p className="mt-1 break-words text-xs text-muted-foreground">Information: {transcriptLabel("new_information", turn.new_information)} · Signals: {turn.reason_codes.join(", ") || "none"}</p></div>
           </article>)}
         </div>
       </details>

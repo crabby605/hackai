@@ -126,25 +126,66 @@ fn sync_once(r: &Path, force: bool) -> io::Result<()> {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, error));
         }
     };
+    // An API token may remain valid while the server has no upload key for this
+    // install (for example after signing-policy migrations). Re-enroll the
+    // existing local public key on every sync; this never rotates the account
+    // token and is idempotent for the server.
+    let signing_key = api::ensure_upload_key(&server_url, &token)?;
+    crate::tokio_rt()?
+        .block_on(api::api_cli_enroll_upload_key(
+            &server_url,
+            &token,
+            &signing_key,
+        ))
+        .map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("could not restore this device's upload signing key: {error}"),
+            )
+        })?;
 
-    let (payload, new_cursors) = match api::build_sync_payload(r) {
-        Err(error)
-            if error.kind() == io::ErrorKind::NotFound
-                && env::var_os("HACKAI_POLICY_PATH").is_none() =>
-        {
-            let policy = api::fetch_annotation_policy(&server_url)?;
-            crate::harness::install_skill(r, crate::harness::InstallScope::Project, &policy)?;
-            api::build_sync_payload(r)?
+    let use_codes = env::var_os("HACKAI_TRANSCRIPT_LABELS").is_none()
+        && state::transcript_codes_enabled(r, &server_url)?;
+    let build = |compact_codes: bool| -> io::Result<(api::SyncPayload, state::EventLogCursors)> {
+        match api::build_sync_payload_with(r, compact_codes) {
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    && env::var_os("HACKAI_POLICY_PATH").is_none() =>
+            {
+                let policy = api::fetch_annotation_policy(&server_url)?;
+                crate::harness::install_skill(r, crate::harness::InstallScope::Project, &policy)?;
+                api::build_sync_payload_with(r, compact_codes)
+            }
+            result => result,
         }
-        result => result?,
     };
-
-    let queue = state::read_queue(r)?;
-    if !queue.is_empty() {
-        println!("Processing {} queued sync(s)...", queue.len());
-        process_queue(r, &token, &server_url)?;
+    let (mut payload, new_cursors) = build(use_codes)?;
+    match state::compact_queue_for_upload(r) {
+        Ok(compaction) if compaction.items_before > compaction.items_after => println!(
+            "Coalesced {} queued snapshots into {} for this upload ({} → {} bytes).",
+            compaction.items_before,
+            compaction.items_after,
+            compaction.bytes_before,
+            compaction.bytes_after
+        ),
+        Ok(_) => {}
+        Err(error) => eprintln!(
+            "Existing retry snapshots were left untouched; continuing the current upload: {error}"
+        ),
     }
-    match api::sync_to_server(&server_url, &token, payload.clone()) {
+    let mut upload = api::sync_to_server(&server_url, &token, payload.clone());
+    if use_codes && matches!(&upload, Err(error) if error.kind() == io::ErrorKind::InvalidData) {
+        eprintln!("Server rejected numeric transcript codes; retrying once with text labels.");
+        if let Ok((label_payload, _)) = build(false) {
+            payload = label_payload;
+            upload = api::sync_to_server(&server_url, &token, payload.clone());
+            if !matches!(&upload, Err(error) if error.kind() == io::ErrorKind::InvalidData) {
+                let _ = state::set_transcript_codes_enabled(r, &server_url, false);
+            }
+        }
+    }
+
+    match upload {
         Ok(body) => {
             println!(
                 "Synced project {} · {} episode(s) and {} derived turns",
@@ -172,17 +213,30 @@ fn sync_once(r: &Path, force: bool) -> io::Result<()> {
 
             state::write_event_log_cursors(r, &new_cursors)?;
 
-            // The main upload is acknowledged independently from evidence.
+            let deferred = body
+                .get("episodes_deferred")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0);
+            if deferred == 0
+                && let Err(error) = state::prune_uploaded_snapshots(
+                    r,
+                    &state::queue_destination(&server_url, &token),
+                    &payload,
+                )
+            {
+                eprintln!("Current activity synced. Could not prune older retries: {error}");
+            }
+
+            // The session upload is acknowledged independently from evidence.
+            // Process old retries now so an evidence-schema error cannot keep
+            // an oversized queue from being recovered during this upload.
+            process_retry_queue_after_sync(r, &token, &server_url);
             let account = body.get("user_id").and_then(|value| value.as_i64());
             sync_evidence(r, &server_url, &token, account).map_err(|error| {
                 io::Error::other(format!(
                     "Sessions synced. Evidence upload will retry: {error}"
                 ))
             })?;
-            let deferred = body
-                .get("episodes_deferred")
-                .and_then(|value| value.as_u64())
-                .unwrap_or(0);
             if deferred > 0 {
                 return Err(io::Error::other(format!(
                     "{deferred} oversized session(s) remain local. Other records synced successfully."
@@ -193,25 +247,99 @@ fn sync_once(r: &Path, force: bool) -> io::Result<()> {
         Err(e) => {
             eprintln!("Sync failed: {e}");
             if !should_queue_sync_failure(&e) {
-                eprintln!(
-                    "The server rejected these credentials. Local records remain available; update the account key, then run `hackai sync` again."
-                );
+                if e.kind() == io::ErrorKind::PermissionDenied {
+                    eprintln!(
+                        "The server rejected this API key. HackAI left the saved key and local records untouched. Check the account and server in Settings; sign in again only if you intentionally replaced the key."
+                    );
+                } else {
+                    eprintln!(
+                        "This request cannot succeed unchanged, so it was not added to the retry queue. Local records remain available."
+                    );
+                }
                 return Err(e);
             }
-            state::enqueue_sync(
+            if let Err(queue_error) = state::enqueue_sync(
                 r,
                 r,
                 payload,
                 Some(state::queue_destination(&server_url, &token)),
-            )?;
+            ) {
+                let retry_note = if e.to_string().contains("503") {
+                    " The server may have committed this batch before receipt signing failed; retries use batch IDs to avoid duplicate credit."
+                } else {
+                    ""
+                };
+                return Err(io::Error::other(format!(
+                    "sync failed ({e}); the offline queue could not accept this snapshot ({queue_error}). Current activity remains in local event files and will be retried after the queue is recovered. Existing queued snapshots were left untouched.{retry_note}"
+                )));
+            }
             println!("Sync queued locally (will retry on next successful sync).");
             Err(io::Error::other("sync failed, queued for retry"))
         }
     }
 }
 
+/// Older offline data must never block the current snapshot that already synced.
+fn process_retry_queue_after_sync(root: &Path, token: &str, server_url: &str) {
+    match state::compact_queue_for_upload(root) {
+        Ok(compaction) if compaction.items_before > compaction.items_after => println!(
+            "Coalesced {} queued snapshots into {} before retry upload ({} → {} bytes).",
+            compaction.items_before,
+            compaction.items_after,
+            compaction.bytes_before,
+            compaction.bytes_after
+        ),
+        Ok(_) => {}
+        Err(error) => eprintln!(
+            "Current activity synced. Older queued snapshots were left untouched: {error}"
+        ),
+    }
+    match state::read_queue(root) {
+        Ok(queue) if !queue.is_empty() => {
+            println!("Processing {} queued sync(s)...", queue.len());
+            if let Err(error) = process_queue(root, token, server_url) {
+                eprintln!(
+                    "Current activity synced. Older queued snapshots remain local and could not be processed: {error}"
+                );
+            }
+        }
+        Ok(_) => {}
+        Err(error)
+            if error.kind() == io::ErrorKind::InvalidData
+                && error.to_string().contains("exceeds the size limit") =>
+        {
+            eprintln!(
+                "Current activity synced. The oversized main retry queue remains local: {error}"
+            );
+        }
+        Err(error) => eprintln!(
+            "Current activity synced. Older queued snapshots remain local and could not be read: {error}"
+        ),
+    }
+    match state::read_overflow_queue(root) {
+        Ok(queue) if !queue.is_empty() => {
+            println!(
+                "Processing {} separately saved retry snapshot(s)...",
+                queue.len()
+            );
+            if let Err(error) = process_queue(root, token, server_url) {
+                eprintln!(
+                    "Current activity synced. Separately saved retries remain local: {error}"
+                );
+            }
+        }
+        Ok(_) => {}
+        Err(error) => eprintln!(
+            "Current activity synced. Separately saved retries could not be read: {error}"
+        ),
+    }
+}
+
 fn should_queue_sync_failure(error: &io::Error) -> bool {
-    error.kind() != io::ErrorKind::PermissionDenied
+    !matches!(
+        error.kind(),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidData
+    )
 }
 
 fn sync_evidence(repo: &Path, server: &str, token: &str, account: Option<i64>) -> io::Result<()> {
@@ -832,12 +960,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejected_credentials_do_not_create_retry_snapshots() {
-        assert!(!should_queue_sync_failure(&io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "HTTP 401",
-        )));
-        assert!(should_queue_sync_failure(&io::Error::other("HTTP 503")));
+    fn only_transient_sync_failures_create_retry_snapshots() {
+        for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::InvalidData] {
+            assert!(!should_queue_sync_failure(&io::Error::new(
+                kind,
+                "permanent failure"
+            )));
+        }
+        for kind in [
+            io::ErrorKind::Other,
+            io::ErrorKind::TimedOut,
+            io::ErrorKind::ConnectionReset,
+            io::ErrorKind::ConnectionAborted,
+            io::ErrorKind::NotConnected,
+            io::ErrorKind::UnexpectedEof,
+        ] {
+            assert!(should_queue_sync_failure(&io::Error::new(
+                kind,
+                "transient failure"
+            )));
+        }
+    }
+
+    #[test]
+    fn damaged_retry_queue_is_preserved_without_blocking_current_sync() -> io::Result<()> {
+        let root = env::temp_dir().join(format!("hackai-corrupt-queue-{}", uuid::Uuid::new_v4()));
+        state::write_state_file(&root, "sync_queue.json", b"{not valid json")?;
+        let queue_path = root.join(".hackai/sync_queue.json");
+        let before = fs::read(&queue_path)?;
+
+        process_retry_queue_after_sync(&root, "unused-token", "https://unused.example");
+
+        assert_eq!(fs::read(&queue_path)?, before);
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]

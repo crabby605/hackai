@@ -5,12 +5,12 @@ const harnesses = [
   ["Claude Code", "Hooks", "Automatic local history"],
   ["Codex", "Hooks", "Automatic local history"],
   ["Cursor", "Prompt, tool, subagent, and session hooks", "No automatic history import"],
-  ["GitHub Copilot CLI", "Prompt, tool, and session hooks", "Manual JSONL import"],
+  ["GitHub Copilot CLI", "Prompt, transformed-prompt, tool, and session hooks", "Checkpoint reminders enter transformed model context; manual JSONL history import"],
   ["OpenCode", "Plugin hooks and MCP", "Automatic local database import"],
-  ["Amp", "Workspace plugin for live prompt, tool-result, and turn capture; HackAI MCP tools", "Opt into automatic backfill during `hackai track`, or run `hackai collect --backfill`; local parsing only"],
-  ["Gemini CLI", "MCP signals", "Automatic local history import"],
+  ["Amp", "Workspace plugin for live prompt, tool-result, turn capture, and checkpoint context; HackAI MCP tools", "Opt into automatic backfill during `hackai track`, or run `hackai collect --backfill`; local parsing only"],
+  ["Gemini CLI", "BeforeAgent checkpoint hook, MCP, and local history import", "Due opt-in annotation reminders are injected before a turn"],
   ["Antigravity", "Hooks", "No automatic history import"],
-  ["Cline", "Workspace hooks on macOS/Linux; enable in settings", "No automatic history import"],
+  ["Cline", "Workspace hooks on macOS/Linux; enable in settings", "Prompt, tool, and task capture with checkpoint context; no automatic history import"],
   ["Roo Code", "MCP annotation and stats tools", "No session capture or history import"],
   ["Zed", "No native adapter", "Manual JSONL import"],
   ["Windsurf", "Prompt and code-edit hooks", "No automatic history import"],
@@ -21,6 +21,7 @@ const harnesses = [
 ]
 
 const capabilities = [
+  ["Annotation checkpoints", "Harness-dependent", "Live prompt adapters share a project-local counter. Reminders enter model context in Claude Code, Codex, Gemini CLI, OpenCode, Antigravity, Cline, Amp, and Copilot CLI; Cursor and Windsurf show due reminders in hook output. The Aider wrapper and ACP proxy show them in terminal output. T3 and Roo expose the MCP tool; the agent must call it. Transcript-only imports cannot generate live checkpoints."],
   ["Backfill", "Partial", "Supported local histories can be imported; coverage depends on the harness."],
   ["WakaTime", "Compatible endpoint", "WakaTime plugins can authenticate with Basic base64(API key) or HackAI Bearer auth. HackAI does not automatically dual-forward an existing WakaTime setup."],
   ["Human vs. agent", "Available, estimated", "Human activity and estimated agent runtime are shown separately. Only human time can be credited."],

@@ -73,7 +73,7 @@ transcript import can add history where supported.
 | Claude Code | Project hooks | `hackai collect` or `hackai ingest claude <file>` |
 | Codex | Project hooks | `hackai collect` or `hackai ingest codex <file>` |
 | OpenCode | Project plugin hooks and MCP config | `hackai collect` or `hackai ingest opencode <file-or-opencode.db>` |
-| Gemini CLI | MCP config | `hackai collect` or `hackai ingest gemini <file>` |
+| Gemini CLI | `hackai track` installs a `BeforeAgent` checkpoint hook and MCP config | `hackai collect` or `hackai ingest gemini <file>` |
 | Aider | `hackai harness aider -- <aider arguments>` wrapper | `hackai ingest aider <file> --session-started-ms <unix-ms>` |
 | Antigravity | Project hooks | No automatic history collector is advertised |
 | Cursor | Prompt, tool, subagent, and session hooks | No history importer is advertised |
@@ -90,6 +90,11 @@ The `hackai ingest` and `hackai watch` commands take a harness value from
 `claude`, `codex`, `opencode`, `gemini`, `aider`, `qwen-code`, `kimi-code`,
 `z-code`, or `copilot`. `hackai collect` discovers supported local history
 stores and imports data it can associate with the current project.
+
+Run `hackai track` again after updating HackAI to refresh supported harness
+hooks, local MCP configuration, and annotation guidance. Harnesses that cannot
+inject model context show checkpoint notices through their available hook or
+terminal output; transcript-only importers have no live checkpoint signal.
 
 ## CLI updates
 
@@ -140,6 +145,7 @@ hackai process
 hackai transcript
 hackai sync
 hackai queue list
+hackai queue compact [--dry-run]
 hackai queue process
 hackai queue clear
 ```
@@ -154,15 +160,29 @@ Offline snapshots are retried only for their project and bound server/account,
 while that project's dashboard upload consent is enabled. Snapshots created
 before login are bound on the first authenticated sync from the same project.
 
-API credentials are read from the project `.hackai.cfg`, with a compatible
-home-config fallback; `HACKAI_API_KEY` explicitly overrides saved keys for the
-selected server. On Unix, HackAI restricts a config file to owner-only
+API credentials are read from the user's home `~/.hackai.cfg`, so one account
+login works across every tracked project on that computer. A project-local
+`.hackai.cfg` remains a fallback for a different server when no matching home
+credential is configured. `HACKAI_API_KEY` explicitly overrides saved keys for
+the selected server. On Unix, HackAI restricts a config file to owner-only
 permissions when it reads it. HackAI does not use the system keychain for API
-credentials.
+credentials. Pairing another computer or creating a key in Settings never
+revokes existing credentials; Settings lists active devices for review. `hackai
+logout` removes the local credential only. HackAI does not revoke keys remotely.
 Queues created by older versions with a system-keychain signature are preserved
 but cannot be opened automatically; the CLI reports this without prompting for
 keychain access. Use `hackai queue clear` only if you choose to discard that
 legacy queue, then run `hackai sync` to create a new local queue if needed.
+If a signed queue exceeds the safe 128 MiB read limit, HackAI leaves it
+untouched and stores new failed snapshots as separate signed files (bounded to
+256 MiB total). `hackai queue list` and `hackai queue process` can inspect and
+retry those new files without loading the large legacy queue into memory.
+`hackai queue compact --dry-run` reports how repeated snapshots for the same
+project and account would merge; without `--dry-run` it rewrites the signed
+queue with the newest snapshot per project/account, keeping the largest token
+counters and unioning cursor-based logs. Run it after a long offline period or
+after an oversized legacy queue, and keep a backup of `~/.hackai/sync_queue.json`
+before destructive operations.
 
 ### Signed uploads and server receipts
 
@@ -170,23 +190,32 @@ Browser pairing on a compatible server enrolls an ML-DSA-65 upload key with the
 issued API token. The CLI stores the private key in the local user data directory
 without using the system keychain. The HackAI server stores the public key
 alongside the account token record. Pair again to enroll an existing install.
+The CLI re-enrolls its existing public key on sync, which repairs a missing
+server-side signing-key registration without rotating or replacing the API key.
 On Unix, the key directory is restricted to the current account and the key
 file is created with owner-only permissions. The key is ML-DSA-65 in PKCS#8
 form. Existing Ed25519 enrollments must be paired again after the server
 migration. This avoids keychain prompts, but does not isolate the key from
 another process running as that same account.
 
-A paired credential requires a valid signature on `/api/v2/upload` and
-`/api/v1/evidence-bundles`, including queued retries. Bulk and deprecated sync
-v1 upload routes are not supported. The server requires signed uploads by
+A paired credential requires a valid signature on `/api/v2/upload`,
+`/api/v2/upload/bulk`, and `/api/v1/evidence-bundles`, including queued
+retries. A bulk request signs the exact bulk request body and the
+`/api/v2/upload/bulk` path; deprecated v1 upload routes sign their exact
+request path and body. The server requires signed uploads by
 default; setting `HACKAI_REQUIRE_SIGNED_UPLOADS=0` temporarily permits legacy
 unsigned credentials during a migration. Required-signature mode also requires
-the server receipt signer to be available. API keys rotated in the web UI do
-not have a client signing key; run `hackai login` to enroll a new one.
+the server receipt signer to be available. If a batch is stored but its receipt
+cannot be signed, the server returns a sync acknowledgement with a pending
+receipt status. The CLI retains and retries the identical batch ID, avoiding
+duplicate credit. API keys rotated in the web UI do not have a client signing
+key; run `hackai login` to enroll a new one.
 
 Configure `HACKAI_RECEIPT_KMS_URL`, `HACKAI_RECEIPT_KMS_KEY_ID`, and the private
 server environment variable `HACKAI_RECEIPT_KMS_TOKEN` to sign acceptance
-receipts with a dedicated CF-SoftKMS ML-DSA-65 key. The receipt contains the
+receipts with a dedicated CF-SoftKMS ML-DSA-65 key. Set the URL to the Worker
+origin; the server derives `/v1/keys/{id}/sign` from it. The token is a
+server-only secret and must not be shipped to clients. The receipt contains the
 exact signed message, key ID, and key version; fetch and retain the matching
 public key from CF-SoftKMS to verify it offline. The CLI saves receipts beneath
 `hackai/upload-receipts` in the OS user data directory. The client signature

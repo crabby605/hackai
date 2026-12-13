@@ -45,7 +45,7 @@ export default function HelpPage() {
         <ol className="list-decimal space-y-2 pl-5">
           <li>Run <code>hackai --version</code>. If the command is missing, check the <a href="/downloads" className="underline">installation steps</a> and reopen your terminal.</li>
           <li>In your project folder, run <code>hackai status</code> to check tracking, dashboard sync, and queued uploads.</li>
-          <li>Run <code>hackai whoami</code> to check which account the CLI is using. If your credentials were revoked or rotated, reconnect with <code>hackai login</code>.</li>
+          <li>Run <code>hackai whoami</code> to check which account the CLI is using. A sync error does not change or revoke the saved key. Sign in again only if you intentionally replaced that key.</li>
           <li>Run <code>hackai sync</code>. If it fails, save the error line and the command that produced it for your report.</li>
         </ol>
       </CardContent>

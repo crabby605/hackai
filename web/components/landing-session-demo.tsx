@@ -9,6 +9,7 @@ import { TechnologyMark } from "@/components/technology-mark"
 export function LandingSessionDemo() {
   const section = useRef<HTMLDivElement>(null)
   const [playing, setPlaying] = useState(false)
+  const [elapsed, setElapsed] = useState(0)
 
   useEffect(() => {
     const element = section.current
@@ -23,6 +24,17 @@ export function LandingSessionDemo() {
     return () => observer.disconnect()
   }, [])
 
+  useEffect(() => {
+    if (!playing || elapsed >= 28) return
+    const timer = window.setInterval(() => {
+      setElapsed(value => Math.min(28, value + 1))
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [playing, elapsed])
+
+  const humanSeconds = Math.min(elapsed, 9)
+  const agentSeconds = Math.max(0, elapsed - humanSeconds)
+
   return (
     <Card ref={section} role="region" className="poster-tracker" data-playing={playing} aria-label="Example Claude Code session">
       <CardHeader className="poster-tracker-header">
@@ -34,8 +46,8 @@ export function LandingSessionDemo() {
           <CardDescription>Claude Code · Simulated session</CardDescription>
         </div>
         <div className="poster-tracker-clock">
-          <span className="sr-only">Example elapsed time, 28 seconds</span>
-          <span aria-hidden="true">00:<span className="poster-tracker-seconds"><span>00</span><span>07</span><span>19</span><span>28</span></span></span>
+          <span className="sr-only">Example elapsed time, {elapsed} seconds</span>
+          <span aria-hidden="true">00:{String(elapsed).padStart(2, "0")}</span>
         </div>
       </CardHeader>
       <CardContent>
@@ -45,10 +57,10 @@ export function LandingSessionDemo() {
         <li><b>You</b><span>Checked the fix in the browser.</span></li>
       </ol>
       <div className="poster-demo-result">
-        <div className="poster-demo-time" aria-hidden="true"><Progress shape="wavy" value={9 / 28 * 100} showStopIndicator={false} /></div>
+        <div className="poster-demo-time" aria-hidden="true"><Progress shape="wavy" value={elapsed / 28 * 100} showStopIndicator={false} /></div>
         <dl>
-          <div><dt>Your activity</dt><dd>9s</dd></div>
-          <div><dt>Agent runtime</dt><dd>19s</dd></div>
+          <div><dt>Your activity</dt><dd>{humanSeconds}s</dd></div>
+          <div><dt>Agent runtime</dt><dd>{agentSeconds}s</dd></div>
         </dl>
       </div>
       </CardContent>

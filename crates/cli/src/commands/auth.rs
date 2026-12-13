@@ -13,7 +13,7 @@ pub fn cmd_login_for(
     device: bool,
 ) -> io::Result<()> {
     let r = state::root(repo)?;
-    let previous_credential = api::saved_account_credential_identity(&r)?;
+    let account_root = api::account_config_root(&r);
     let server_url = api::resolve_server_url(&api::read_account_config(&r)?)?;
     let rt = tokio_rt()?;
 
@@ -36,9 +36,8 @@ pub fn cmd_login_for(
             token,
             &upload_key,
         ))?;
-        api::write_local_api_key(&r, token, &server_url)?;
+        api::write_local_api_key(&account_root, token, &server_url)?;
         state::mark_server_upload_authorized(&r)?;
-        remove_replaced_upload_key(previous_credential, &server_url, token);
         println!("API token stored in .hackai.cfg. Run `hackai sync` to sync.");
         return Ok(());
     }
@@ -135,7 +134,7 @@ pub fn cmd_login_for(
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| io::Error::other("pairing response missing token"))?;
                 api::save_upload_key(&server_url, token, &upload_key)?;
-                api::write_local_api_key(&r, token, &server_url)?;
+                api::write_local_api_key(&account_root, token, &server_url)?;
                 if status.get("ack_required").and_then(|value| value.as_bool()) == Some(true)
                     && let Err(error) =
                         rt.block_on(api::acknowledge_pairing(&server_url, device_code, token))
@@ -143,7 +142,6 @@ pub fn cmd_login_for(
                     eprintln!("Key saved. Server could not confirm pairing cleanup: {error}");
                 }
                 state::mark_server_upload_authorized(&r)?;
-                remove_replaced_upload_key(previous_credential, &server_url, token);
                 println!("\n✓ Authorized! API token stored in .hackai.cfg.");
                 println!("Run `hackai sync` to sync your data.");
                 return Ok(());
@@ -166,18 +164,6 @@ pub fn cmd_login_for(
             |error| format!("authorization timed out after a polling error: {error}"),
         ),
     ))
-}
-
-fn remove_replaced_upload_key(previous: Option<(String, String)>, server: &str, token: &str) {
-    let Some((previous_server, previous_token)) = previous else {
-        return;
-    };
-    if previous_server == server && previous_token == token {
-        return;
-    }
-    if let Err(error) = api::remove_upload_key(&previous_server, &previous_token) {
-        eprintln!("The previous local upload key could not be removed: {error}");
-    }
 }
 
 fn pairing_supports_signed_uploads(pairing: &serde_json::Value) -> bool {
@@ -228,9 +214,12 @@ fn pairing_url(server_url: &str, candidate: &str) -> Option<reqwest::Url> {
 
 pub fn cmd_logout() -> io::Result<()> {
     let r = state::root(Path::new("."))?;
-    clear_stored_token(&r)?;
+    let account_root = api::account_config_root(&r);
+    clear_stored_token(&account_root)?;
     state::clear_server_upload_authorization(&r)?;
-    println!("Logged out. Local API token removed from .hackai.cfg.");
+    println!(
+        "Logged out on this computer. Other signed-in devices remain active; manage them in Settings."
+    );
     Ok(())
 }
 

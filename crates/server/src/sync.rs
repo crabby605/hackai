@@ -7,12 +7,12 @@
 use axum::{
     body::Bytes,
     extract::State,
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
     response::{IntoResponse, Json, Response},
     routing::post,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 
@@ -139,18 +139,89 @@ pub struct LocalEpisode {
 #[derive(Deserialize, Clone)]
 pub struct LocalTranscriptTurn {
     pub event_id: String,
+    #[serde(deserialize_with = "compact_user_act")]
     pub user_act: String,
     pub act_confidence_permille: u16,
+    #[serde(deserialize_with = "compact_new_information")]
     pub new_information: String,
     pub prompt_length_bucket: u8,
     pub fullcaps: bool,
     pub answers_question: bool,
+    #[serde(deserialize_with = "compact_agent_state")]
     pub agent_state: String,
+    #[serde(deserialize_with = "compact_verification")]
     pub verification: hackai_schema::VerificationState,
     pub files_changed_bucket: u8,
     pub tool_errors: u8,
     #[serde(default)]
     pub reason_codes: Vec<String>,
+}
+
+/// Transcript categories are small closed vocabularies. New clients send the
+/// stable numeric code from `hackai_schema::transcript_code`; older queued
+/// payloads still carry the snake_case label.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum CompactLabel {
+    Code(u8),
+    Label(String),
+}
+
+impl CompactLabel {
+    fn into_label<E: serde::de::Error>(
+        self,
+        decode: fn(u8) -> Option<&'static str>,
+        field: &'static str,
+    ) -> Result<String, E> {
+        match self {
+            Self::Label(label) => Ok(label),
+            Self::Code(code) => decode(code)
+                .map(str::to_owned)
+                .ok_or_else(|| E::custom(format!("unknown {field} code {code}"))),
+        }
+    }
+}
+
+fn compact_user_act<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    CompactLabel::deserialize(deserializer)?
+        .into_label(hackai_schema::transcript_code::decode_user_act, "user_act")
+}
+
+fn compact_new_information<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    CompactLabel::deserialize(deserializer)?.into_label(
+        hackai_schema::transcript_code::decode_new_information,
+        "new_information",
+    )
+}
+
+fn compact_agent_state<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    CompactLabel::deserialize(deserializer)?.into_label(
+        hackai_schema::transcript_code::decode_agent_state,
+        "agent_state",
+    )
+}
+
+fn compact_verification<'de, D>(
+    deserializer: D,
+) -> Result<hackai_schema::VerificationState, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let label = CompactLabel::deserialize(deserializer)?.into_label(
+        hackai_schema::transcript_code::decode_verification,
+        "verification",
+    )?;
+    hackai_schema::VerificationState::from_label(&label)
+        .ok_or_else(|| serde::de::Error::custom(format!("unknown verification label {label}")))
 }
 
 #[derive(Deserialize, Clone)]
@@ -515,22 +586,43 @@ pub fn routes() -> axum::Router<AppState> {
     // for installed CLIs and advertises deprecation headers until sunset.
     axum::Router::new()
         .route(hackai_schema::routes::UPLOAD, post(sync))
-        .route("/api/v2/upload/bulk", post(sync_bulk))
+        .route(hackai_schema::routes::UPLOAD_BULK, post(sync_bulk))
         .route("/api/v1/upload", post(sync_legacy))
         .route("/api/v1/sync", post(sync_legacy))
+}
+
+fn json_content_type(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"))
 }
 
 async fn sync_bulk(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(req): Json<BulkSyncRequest>,
+    body: Bytes,
 ) -> Result<Json<BulkSyncResponse>, StatusCode> {
+    if !json_content_type(&headers) {
+        return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    let req: BulkSyncRequest =
+        serde_json::from_slice(&body).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
     if req.batches.is_empty() || req.batches.len() > 20 {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
+    let digest = format!("{:x}", Sha256::digest(&body));
     let mut results = Vec::with_capacity(req.batches.len());
     for batch in req.batches {
-        let Json(result) = sync_inner(state.clone(), headers.clone(), batch, None).await?;
+        let Json(result) = sync_inner(
+            state.clone(),
+            headers.clone(),
+            batch,
+            Some(&digest),
+            hackai_schema::routes::UPLOAD_BULK,
+        )
+        .await?;
         results.push(result);
     }
     Ok(Json(BulkSyncResponse {
@@ -542,9 +634,18 @@ async fn sync_bulk(
 async fn sync_legacy(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(req): Json<SyncRequest>,
+    uri: Uri,
+    body: Bytes,
 ) -> Result<Response, StatusCode> {
-    let mut response = sync_inner(state, headers, req, None).await?.into_response();
+    if !json_content_type(&headers) {
+        return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    let req: SyncRequest =
+        serde_json::from_slice(&body).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+    let digest = format!("{:x}", Sha256::digest(&body));
+    let mut response = sync_inner(state, headers, req, Some(&digest), uri.path())
+        .await?
+        .into_response();
     response
         .headers_mut()
         .insert("deprecation", HeaderValue::from_static("true"));
@@ -566,19 +667,21 @@ async fn sync(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
-    if !headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(';').next())
-        .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"))
-    {
+    if !json_content_type(&headers) {
         return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
     let req: SyncRequest =
         serde_json::from_slice(&body).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
     let digest = format!("{:x}", Sha256::digest(&body));
     let batch = req.batch_id.clone();
-    let Json(result) = sync_inner(state, headers, req, Some(&digest)).await?;
+    let Json(result) = sync_inner(
+        state,
+        headers,
+        req,
+        Some(&digest),
+        hackai_schema::routes::UPLOAD,
+    )
+    .await?;
     let mut response =
         serde_json::to_value(&result).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if result.device_verified {
@@ -592,17 +695,61 @@ async fn sync(
             "received_at_unix_ms": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?.as_millis(),
         });
-        if let Some(receipt) = sign_upload_receipt(claims).await? {
-            response["upload_receipt"] = receipt;
+        match sign_upload_receipt(claims).await {
+            Ok(Some(receipt)) => response["upload_receipt"] = receipt,
+            Ok(None) => {}
+            Err(status) => {
+                // The sync transaction has already committed. Return its
+                // acknowledgement and make receipt state explicit so clients
+                // can safely retain the same idempotent batch for retry.
+                eprintln!(
+                    "upload committed but receipt signing is unavailable (HTTP {})",
+                    status.as_u16()
+                );
+                response["upload_receipt_status"] = serde_json::json!("pending");
+                response["upload_receipt_error"] =
+                    serde_json::json!("server receipt signer unavailable");
+            }
         }
     }
     Ok(Json(response))
 }
 
+fn receipt_kms_env(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+fn retryable_receipt_kms_response(status: reqwest::StatusCode, body_prefix: &[u8]) -> bool {
+    status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || status.is_server_error()
+        || (status == reqwest::StatusCode::FORBIDDEN
+            && body_prefix
+                .windows(b"error code: 1010".len())
+                .any(|window| window == b"error code: 1010"))
+}
+
+async fn read_kms_error_prefix(response: &mut reqwest::Response) -> Vec<u8> {
+    const MAX_ERROR_PREFIX: usize = 512;
+    let mut prefix = Vec::with_capacity(MAX_ERROR_PREFIX);
+    while prefix.len() < MAX_ERROR_PREFIX {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                let remaining = MAX_ERROR_PREFIX - prefix.len();
+                prefix.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+            }
+            Ok(None) | Err(_) => break,
+        }
+    }
+    prefix
+}
+
 pub(crate) async fn sign_upload_receipt(
     claims: serde_json::Value,
 ) -> Result<Option<serde_json::Value>, StatusCode> {
-    let Ok(url) = std::env::var("HACKAI_RECEIPT_KMS_URL") else {
+    let Some(url) = receipt_kms_env("HACKAI_RECEIPT_KMS_URL") else {
         return if signed_uploads_required(
             std::env::var("HACKAI_REQUIRE_SIGNED_UPLOADS")
                 .ok()
@@ -614,9 +761,9 @@ pub(crate) async fn sign_upload_receipt(
         };
     };
     let token =
-        std::env::var("HACKAI_RECEIPT_KMS_TOKEN").map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        receipt_kms_env("HACKAI_RECEIPT_KMS_TOKEN").ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let key =
-        std::env::var("HACKAI_RECEIPT_KMS_KEY_ID").map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        receipt_kms_env("HACKAI_RECEIPT_KMS_KEY_ID").ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let mut endpoint = reqwest::Url::parse(&url).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     if endpoint.scheme() != "https"
         || endpoint.host_str().is_none()
@@ -635,19 +782,54 @@ pub(crate) async fn sign_upload_receipt(
     endpoint.set_fragment(None);
     let message = STANDARD
         .encode(serde_json::to_vec(&claims).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?);
-    let response = reqwest::Client::builder()
+    let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(5))
+        .user_agent(concat!("HackAI-Server/", env!("CARGO_PKG_VERSION")))
         .build()
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        .post(endpoint)
-        .bearer_auth(token)
-        .json(&serde_json::json!({"message_base64": message}))
-        .send()
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        .error_for_status()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let request_body = serde_json::json!({ "message_base64": message });
+    let mut response = None;
+    for attempt in 0..3 {
+        let sent = client
+            .post(endpoint.clone())
+            .bearer_auth(&token)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .json(&request_body)
+            .send()
+            .await;
+        match sent {
+            Ok(upstream) if upstream.status().is_success() => {
+                response = Some(upstream);
+                break;
+            }
+            Ok(mut upstream) => {
+                let status = upstream.status();
+                let cf_ray = upstream
+                    .headers()
+                    .get("cf-ray")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or("unavailable")
+                    .to_owned();
+                let prefix = read_kms_error_prefix(&mut upstream).await;
+                if attempt < 2 && retryable_receipt_kms_response(status, &prefix) {
+                    tokio::time::sleep(std::time::Duration::from_millis(150 * (attempt + 1))).await;
+                    continue;
+                }
+                eprintln!("receipt KMS request failed (HTTP {status}, cf-ray {cf_ray})");
+                return Err(StatusCode::SERVICE_UNAVAILABLE);
+            }
+            Err(error) => {
+                if attempt < 2 {
+                    tokio::time::sleep(std::time::Duration::from_millis(150 * (attempt + 1))).await;
+                    continue;
+                }
+                eprintln!("receipt KMS request failed ({})", error.without_url());
+                return Err(StatusCode::SERVICE_UNAVAILABLE);
+            }
+        }
+    }
+    let response = response.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     const MAX_KMS_RESPONSE_BYTES: usize = 16_384;
     if response
         .content_length()
@@ -672,21 +854,40 @@ pub(crate) async fn sign_upload_receipt(
         }
         response_bytes.extend_from_slice(&chunk);
     }
-    let signed: serde_json::Value =
-        serde_json::from_slice(&response_bytes).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    if signed.get("algorithm").and_then(serde_json::Value::as_str) != Some("ML-DSA-65")
-        || signed
-            .get("message_base64")
-            .and_then(serde_json::Value::as_str)
-            != Some(message.as_str())
-    {
-        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    let signed: serde_json::Value = match serde_json::from_slice(&response_bytes) {
+        Ok(signed) => signed,
+        Err(error) => {
+            eprintln!("receipt KMS returned invalid JSON ({error})");
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    };
+    match upload_receipt_from_kms(&signed, &key, &message) {
+        Ok(receipt) => Ok(Some(receipt)),
+        Err(status) => {
+            let key_id_matches =
+                signed.get("key_id").and_then(serde_json::Value::as_str) == Some(key.as_str());
+            let signature_length = signed
+                .get("signature_base64url")
+                .and_then(serde_json::Value::as_str)
+                .map_or(0, str::len);
+            let has_version = signed
+                .get("version")
+                .and_then(serde_json::Value::as_u64)
+                .is_some_and(|version| version > 0);
+            eprintln!(
+                "receipt KMS response rejected (key_id_matches={key_id_matches}, has_version={has_version}, signature_length={signature_length})"
+            );
+            Err(status)
+        }
     }
-    let returned_key = signed
-        .get("key_id")
-        .and_then(serde_json::Value::as_str)
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    if returned_key != key {
+}
+
+fn upload_receipt_from_kms(
+    signed: &serde_json::Value,
+    key: &str,
+    message: &str,
+) -> Result<serde_json::Value, StatusCode> {
+    if signed.get("key_id").and_then(serde_json::Value::as_str) != Some(key) {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
     let signature = signed
@@ -704,10 +905,10 @@ pub(crate) async fn sign_upload_receipt(
         .and_then(serde_json::Value::as_u64)
         .filter(|version| *version > 0)
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    Ok(Some(serde_json::json!({
+    Ok(serde_json::json!({
         "algorithm": "ML-DSA-65", "key_id": key, "key_version": version,
         "message_base64": message, "signature_base64url": signature,
-    })))
+    }))
 }
 
 pub(crate) async fn verify_upload_device(
@@ -736,17 +937,23 @@ pub(crate) async fn verify_upload_device(
         };
     };
     let token_hash = Sha256::digest(token.as_bytes());
-    let key = sqlx::query_scalar::<_, Option<Vec<u8>>>(
-        "SELECT upload_public_key FROM api_keys WHERE user_id = $1 AND token_hash = $2 AND revoked_at IS NULL",
-    ).bind(user_id).bind(token_hash.as_slice()).fetch_optional(&state.db).await
-        .map_err(|error| sync_db_error(&error))?.ok_or(StatusCode::UNAUTHORIZED)?;
-    let Some(key) = key else {
+    let keys = sqlx::query_scalar::<_, Vec<u8>>(
+        "SELECT public_key FROM api_key_upload_keys WHERE token_hash = $1 \
+         UNION SELECT upload_public_key FROM api_keys WHERE user_id = $2 AND token_hash = $1 \
+           AND revoked_at IS NULL AND upload_public_key IS NOT NULL",
+    )
+    .bind(token_hash.as_slice())
+    .bind(user_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|error| sync_db_error(&error))?;
+    if keys.is_empty() {
         return if required {
             Err(StatusCode::UNAUTHORIZED)
         } else {
             Ok(false)
         };
-    };
+    }
     let digest = digest.ok_or(StatusCode::UNAUTHORIZED)?;
     let signature = headers
         .get("x-hackai-upload-signature")
@@ -756,9 +963,9 @@ pub(crate) async fn verify_upload_device(
         .filter(|value| value.len() == 3309)
         .ok_or(StatusCode::UNAUTHORIZED)?;
     let message = device_signature_message(&token_hash, endpoint, digest);
-    aws_lc_rs::signature::UnparsedPublicKey::new(&aws_lc_rs::signature::ML_DSA_65, key)
-        .verify(message.as_bytes(), &signature)
-        .map_err(|_| StatusCode::UNAUTHORIZED)?;
+    if !upload_signature_matches(&keys, message.as_bytes(), &signature) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
     let batch = batch
         .filter(|value| safe_metadata(value, 128))
         .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
@@ -774,6 +981,14 @@ pub(crate) async fn verify_upload_device(
     .await
     .map_err(|error| sync_db_error(&error))?;
     claim.map(|_| true).ok_or(StatusCode::CONFLICT)
+}
+
+fn upload_signature_matches(keys: &[Vec<u8>], message: &[u8], signature: &[u8]) -> bool {
+    keys.iter().any(|key| {
+        aws_lc_rs::signature::UnparsedPublicKey::new(&aws_lc_rs::signature::ML_DSA_65, key)
+            .verify(message, signature)
+            .is_ok()
+    })
 }
 
 fn signed_uploads_required(setting: Option<&str>) -> bool {
@@ -792,6 +1007,7 @@ async fn sync_inner(
     headers: HeaderMap,
     mut req: SyncRequest,
     digest: Option<&str>,
+    endpoint: &str,
 ) -> Result<Json<SyncResponse>, StatusCode> {
     // Validate the complete request before writing anything. This keeps an
     // invalid child record from being silently skipped while the CLI advances
@@ -838,7 +1054,7 @@ async fn sync_inner(
         user_id,
         digest,
         upload_claim_id.as_deref(),
-        hackai_schema::routes::UPLOAD,
+        endpoint,
     )
     .await?;
     if device_verified {
@@ -1794,6 +2010,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn receipt_kms_retries_only_transient_edge_and_server_errors() {
+        assert!(retryable_receipt_kms_response(
+            reqwest::StatusCode::FORBIDDEN,
+            b"error code: 1010"
+        ));
+        assert!(!retryable_receipt_kms_response(
+            reqwest::StatusCode::FORBIDDEN,
+            b"invalid bearer token"
+        ));
+        assert!(retryable_receipt_kms_response(
+            reqwest::StatusCode::TOO_MANY_REQUESTS,
+            b"rate limited"
+        ));
+        assert!(retryable_receipt_kms_response(
+            reqwest::StatusCode::BAD_GATEWAY,
+            b"upstream error"
+        ));
+        assert!(!retryable_receipt_kms_response(
+            reqwest::StatusCode::BAD_REQUEST,
+            b"invalid message"
+        ));
+    }
+
+    #[test]
     fn device_signature_binds_method_route_credential_and_body() {
         let token_hash = [0xab; 32];
         let sync = device_signature_message(&token_hash, hackai_schema::routes::UPLOAD, "bodyhash");
@@ -1808,6 +2048,10 @@ mod tests {
             )
         );
         assert_ne!(sync, evidence);
+        assert_ne!(
+            sync,
+            device_signature_message(&token_hash, hackai_schema::routes::UPLOAD_BULK, "bodyhash")
+        );
         assert_ne!(
             sync,
             device_signature_message(&[0xac; 32], hackai_schema::routes::UPLOAD, "bodyhash")
@@ -1841,6 +2085,112 @@ mod tests {
                 .verify(message.as_bytes(), &signature)
                 .is_ok()
         );
+        let unrelated = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING);
+        let Ok(unrelated) = unrelated else { return };
+        assert!(upload_signature_matches(
+            &[
+                unrelated.public_key().as_ref().to_vec(),
+                public_key.as_ref().to_vec(),
+            ],
+            message.as_bytes(),
+            &signature,
+        ));
+        assert!(!upload_signature_matches(
+            &[unrelated.public_key().as_ref().to_vec()],
+            message.as_bytes(),
+            &signature,
+        ));
+    }
+
+    #[test]
+    fn kms_sign_response_is_wrapped_into_the_receipt_contract() -> Result<(), StatusCode> {
+        let key = "ffca2fc0-c951-43f4-a2a3-667ce4a1d074";
+        let message = "eyJ0eXBlIjoiaGFja2FpLXVwbG9hZC1yZWNlaXB0LXYxIn0";
+        let signature = "A".repeat(4412);
+        let signed = serde_json::json!({
+            "key_id": key,
+            "version": 2,
+            "signature_base64url": signature,
+        });
+        let receipt = upload_receipt_from_kms(&signed, key, message)?;
+        assert_eq!(receipt["algorithm"], "ML-DSA-65");
+        assert_eq!(receipt["key_id"], key);
+        assert_eq!(receipt["key_version"], 2);
+        assert_eq!(receipt["message_base64"], message);
+        assert_eq!(receipt["signature_base64url"], signature);
+
+        let wrong_key = serde_json::json!({
+            "key_id": "00000000-0000-0000-0000-000000000000",
+            "version": 2,
+            "signature_base64url": "A".repeat(4412),
+        });
+        assert!(upload_receipt_from_kms(&wrong_key, key, message).is_err());
+        let short_signature = serde_json::json!({
+            "key_id": key,
+            "version": 2,
+            "signature_base64url": "A",
+        });
+        assert!(upload_receipt_from_kms(&short_signature, key, message).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires HACKAI_RECEIPT_KMS_URL/KEY_ID/TOKEN and network access"]
+    async fn kms_receipt_signing_round_trip() -> Result<(), Box<dyn std::error::Error>> {
+        use aws_lc_rs::signature::{ML_DSA_65, UnparsedPublicKey};
+        use base64::{
+            Engine as _,
+            engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+        };
+
+        let Some(url) = receipt_kms_env("HACKAI_RECEIPT_KMS_URL") else {
+            return Ok(());
+        };
+        let key = receipt_kms_env("HACKAI_RECEIPT_KMS_KEY_ID").ok_or("receipt key id")?;
+        let claims = serde_json::json!({
+            "type": "hackai-upload-receipt-v1",
+            "status": "received",
+            "account_id": "00000000-0000-0000-0000-000000000000",
+            "project_id": "00000000-0000-0000-0000-000000000000",
+            "batch_id": "kms-live-test",
+            "body_sha256": "0".repeat(64),
+            "received_at_unix_ms": 0,
+        });
+        let receipt = sign_upload_receipt(claims)
+            .await
+            .map_err(|status| format!("KMS signing failed with HTTP {status}"))?
+            .ok_or("receipt signing is not configured")?;
+        assert_eq!(receipt["algorithm"], "ML-DSA-65");
+        assert_eq!(receipt["key_id"], key);
+        let message = STANDARD.decode(
+            receipt["message_base64"]
+                .as_str()
+                .ok_or("receipt message missing")?,
+        )?;
+        let signature = URL_SAFE_NO_PAD.decode(
+            receipt["signature_base64url"]
+                .as_str()
+                .ok_or("receipt signature missing")?,
+        )?;
+        let public: serde_json::Value = reqwest::Client::new()
+            .get(format!(
+                "{}/v1/keys/{key}/public",
+                url.trim_end_matches('/')
+            ))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let public_key = URL_SAFE_NO_PAD.decode(
+            public["public_key"]["pub"]
+                .as_str()
+                .ok_or("KMS public key missing")?,
+        )?;
+        UnparsedPublicKey::new(&ML_DSA_65, public_key)
+            .verify(&message, &signature)
+            .map_err(|_| "KMS receipt signature did not verify")?;
+        Ok(())
     }
 
     #[test]
@@ -1973,6 +2323,29 @@ mod tests {
                 hackai_schema::VerificationState::NotApplicable
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn sync_decodes_numeric_transcript_codes() -> Result<(), serde_json::Error> {
+        let turn: LocalTranscriptTurn = serde_json::from_value(serde_json::json!({
+            "event_id": "turn-one",
+            "user_act": 3,
+            "act_confidence_permille": 500,
+            "new_information": 3,
+            "prompt_length_bucket": 2,
+            "fullcaps": false,
+            "answers_question": false,
+            "agent_state": 4,
+            "verification": 0,
+            "files_changed_bucket": 0,
+            "tool_errors": 0
+        }))?;
+        assert_eq!(turn.user_act, "steer");
+        assert_eq!(turn.new_information, "high");
+        assert_eq!(turn.agent_state, "edited_green");
+        assert_eq!(turn.verification, hackai_schema::VerificationState::Green);
+        assert!(valid_transcript_turn(&turn));
         Ok(())
     }
 

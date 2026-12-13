@@ -337,6 +337,12 @@ enum ConfigCommand {
 enum QueueCommand {
     /// Show pending sync operations
     List,
+    /// Merge repeated snapshots for the same project and account
+    Compact {
+        /// Report what would change without rewriting the queue
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Clear the offline queue
     Clear,
     /// Process the queue now
@@ -532,6 +538,10 @@ fn cmd_merge(repo: &Path) -> io::Result<()> {
 
 fn cmd_queue_list(repo: &Path) -> io::Result<()> {
     crate::commands::queue::cmd_queue_list(repo)
+}
+
+fn cmd_queue_compact(repo: &Path, dry_run: bool) -> io::Result<()> {
+    crate::commands::queue::cmd_queue_compact(repo, dry_run)
 }
 
 fn cmd_queue_clear(repo: &Path) -> io::Result<()> {
@@ -732,6 +742,7 @@ fn run() -> io::Result<std::process::ExitCode> {
             let repo = Path::new(".");
             match command {
                 QueueCommand::List => cmd_queue_list(repo)?,
+                QueueCommand::Compact { dry_run } => cmd_queue_compact(repo, dry_run)?,
                 QueueCommand::Clear => cmd_queue_clear(repo)?,
                 QueueCommand::Process => cmd_queue_process(repo)?,
             }

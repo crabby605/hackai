@@ -21,12 +21,12 @@ export default function ApiKeyCard() {
   }, [])
 
   async function rotate(copyImmediately = false) {
-    if (copyImmediately && !window.confirm("Create and copy a replacement API key? This revokes your current key.")) return
+    if (copyImmediately && !window.confirm("Create and copy an additional API key? Existing devices and keys will remain active.")) return
     setBusy(true)
     setMessage("")
     try {
       const response = await fetch("/api/v1/me/api-key", { method: "POST", credentials: "include" })
-      if (!response.ok) throw new Error("Couldn’t rotate the API key.")
+      if (!response.ok) throw new Error("Couldn’t create an API key.")
       const body = await response.json() as { api_key?: string }
       if (!body.api_key) throw new Error("The server returned no API key.")
       setKey(body.api_key)
@@ -35,12 +35,12 @@ export default function ApiKeyCard() {
       if (copyImmediately) {
         try {
           await navigator.clipboard.writeText(body.api_key)
-          setMessage("New key copied. Keep it private; your previous key was revoked.")
+          setMessage("New key copied. Existing keys remain active.")
         } catch {
-          setMessage("New key created. Copy it below; your previous key was revoked.")
+          setMessage("New key created. Copy it below; existing keys remain active.")
         }
       } else {
-        setMessage("New key created. Copy it before leaving Settings; it cannot be recovered later.")
+        setMessage("Additional key created. Copy it before leaving Settings; existing keys remain active.")
       }
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Couldn’t rotate the API key.")
@@ -77,14 +77,14 @@ export default function ApiKeyCard() {
 
   return (
     <Card className="settings-card">
-      <CardHeader className="settings-card-heading"><div><h2>CLI API key</h2><p>Use this key with <code>hackai login --api-key</code> or <code>HACKAI_API_KEY</code>. Only one active key is kept. Creating a replacement immediately revokes your current key.</p></div></CardHeader>
+      <CardHeader className="settings-card-heading"><div><h2>CLI API key</h2><p>Use this key with <code>hackai login --api-key</code> or <code>HACKAI_API_KEY</code>. Creating a new key or signing in on another device never revokes existing keys.</p></div></CardHeader>
       <CardContent>
         <div className="api-key-row">
           {key ? <input aria-label="API key" readOnly value={key} style={{ overflowWrap: "anywhere", flex: "1 1 24rem" }} /> : <code aria-label="API key, hidden" style={{ overflowWrap: "anywhere", flex: "1 1 24rem" }}>••••••••••</code>}
           {key && <Button type="button" variant="outline" onClick={copy}>Copy</Button>}
           {hasKey && recoverable && !key && <Button type="button" variant="outline" onClick={() => void revealAndCopy()} disabled={busy}>{busy ? "Retrieving…" : "Copy current key"}</Button>}
-          <Button type="button" onClick={() => void rotate()} disabled={busy}>{busy ? "Rotating…" : "Rotate key"}</Button>
-          <Button type="button" variant="outline" onClick={() => void rotate(true)} disabled={busy}>{busy ? "Creating…" : "Rotate & copy"}</Button>
+          <Button type="button" onClick={() => void rotate()} disabled={busy}>{busy ? "Creating…" : "Create API key"}</Button>
+          <Button type="button" variant="outline" onClick={() => void rotate(true)} disabled={busy}>{busy ? "Creating…" : "Create & copy"}</Button>
         </div>
         <p className="field-help" role="status">{message || (hasKey && !recoverable ? "This key predates secure recovery. Rotate it once to enable copying it later." : "Your key is encrypted at rest and can be copied here whenever you need it.")}</p>
       </CardContent>

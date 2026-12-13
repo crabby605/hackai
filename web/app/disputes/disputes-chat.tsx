@@ -35,10 +35,10 @@ function localDate(value: string) {
   return Number.isNaN(date.getTime()) ? "" : new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(date)
 }
 
-export function DisputesChat({ initialDisputes, projects, unavailable }: { initialDisputes: Dispute[]; projects: DisputeProject[]; unavailable: boolean }) {
+export function DisputesChat({ initialDisputes, projects, initialMessages = [], demoMode = false, isAdmin = false, unavailable }: { initialDisputes: Dispute[]; projects: DisputeProject[]; initialMessages?: Message[]; demoMode?: boolean; isAdmin?: boolean; unavailable: boolean }) {
   const [items, setItems] = useState(initialDisputes)
   const [selectedId, setSelectedId] = useState<number | null>(initialDisputes[0]?.id ?? null)
-  const [thread, setThread] = useState<{ id: number; messages: Message[]; failed: boolean } | null>(null)
+  const [thread, setThread] = useState<{ id: number; messages: Message[]; failed: boolean } | null>(() => demoMode && initialDisputes[0] ? { id: initialDisputes[0].id, messages: initialMessages, failed: false } : null)
   const messageRequest = useRef<AbortController | null>(null)
   const messages = thread?.id === selectedId ? thread?.messages ?? [] : []
   const [draft, setDraft] = useState("")
@@ -51,13 +51,15 @@ export function DisputesChat({ initialDisputes, projects, unavailable }: { initi
   const selected = useMemo(() => items.find(item => item.id === selectedId) ?? null, [items, selectedId])
 
   const refreshItems = useCallback(async () => {
+    if (demoMode) return
     try {
       const response = await fetch("/api/v1/disputes", { credentials: "include", cache: "no-store" })
       if (response.ok) setItems(await response.json() as Dispute[])
     } catch { /* Keep the current conversation visible during brief network loss. */ }
-  }, [])
+  }, [demoMode])
 
   const refreshMessages = useCallback(async (id: number) => {
+    if (demoMode) return
     messageRequest.current?.abort()
     const controller = new AbortController()
     messageRequest.current = controller
@@ -69,15 +71,20 @@ export function DisputesChat({ initialDisputes, projects, unavailable }: { initi
     } catch {
       if (!controller.signal.aborted) setThread({ id, messages: [], failed: true })
     }
-  }, [])
+  }, [demoMode])
 
-  useEffect(() => { const timer = window.setInterval(() => { void refreshItems() }, 15000); return () => window.clearInterval(timer) }, [refreshItems])
+  useEffect(() => { if (demoMode) return; const timer = window.setInterval(() => { void refreshItems() }, 15000); return () => window.clearInterval(timer) }, [demoMode, refreshItems])
   useEffect(() => {
     if (!selectedId) return
     void refreshMessages(selectedId)
     const timer = window.setInterval(() => { void refreshMessages(selectedId) }, 10000)
     return () => { window.clearInterval(timer); messageRequest.current?.abort() }
   }, [selectedId, refreshMessages])
+
+  useEffect(() => {
+    if (!demoMode || selectedId == null) return
+    setThread({ id: selectedId, messages: selectedId === initialDisputes[0]?.id ? initialMessages : [], failed: false })
+  }, [demoMode, selectedId, initialDisputes, initialMessages])
 
   async function createDispute(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -119,7 +126,7 @@ export function DisputesChat({ initialDisputes, projects, unavailable }: { initi
     <Card className="flex min-h-[420px] min-w-0 flex-col overflow-hidden rounded-3xl">
       <CardHeader className="flex flex-row items-center justify-between gap-2 border-b px-4 py-3">
         <CardTitle className="text-base">Project threads</CardTitle>
-        <Button type="button" size="sm" onClick={() => { setError(""); setOpening(value => !value) }} disabled={!projects.length}><Plus /> New</Button>
+        {isAdmin && <Button type="button" size="sm" onClick={() => { setError(""); setOpening(value => !value) }} disabled={!projects.length || demoMode}><Plus /> New</Button>}
       </CardHeader>
       {opening && <form onSubmit={createDispute} className="space-y-3 border-b p-4">
         <label className="grid gap-1.5 text-sm font-medium">Project
@@ -146,7 +153,7 @@ export function DisputesChat({ initialDisputes, projects, unavailable }: { initi
       {selected ? <>
         <CardHeader className="flex flex-row items-start justify-between gap-3 border-b px-5 py-4">
           <div className="min-w-0"><p className="text-xs text-muted-foreground">{selected.project_name}{selected.program_name ? ` · ${selected.program_name}` : ""}</p><CardTitle className="mt-1 text-lg">{selected.subject}</CardTitle><p className="mt-1 text-xs text-muted-foreground">Project owner @{selected.owner_username}</p></div>
-          <div className="flex shrink-0 items-center gap-2"><Badge variant={selected.status === "resolved" ? "secondary" : "outline"}>{statusLabel(selected.status, selected.is_owner)}</Badge>{!selected.is_owner && selected.status !== "resolved" && <Button type="button" size="sm" variant="outline" onClick={() => void resolveDispute()} disabled={busy}><Check /> Resolve</Button>}</div>
+          <div className="flex shrink-0 items-center gap-2"><Badge variant={selected.status === "resolved" ? "secondary" : "outline"}>{statusLabel(selected.status, selected.is_owner)}</Badge>{!demoMode && !selected.is_owner && selected.status !== "resolved" && <Button type="button" size="sm" variant="outline" onClick={() => void resolveDispute()} disabled={busy}><Check /> Resolve</Button>}</div>
         </CardHeader>
         <div className="flex-1 space-y-4 overflow-y-auto bg-muted/15 p-4 sm:p-6" aria-live="polite" aria-label="Discussion messages">
           {messages.map(message => <div key={message.id} className={`flex ${message.mine ? "justify-end" : "justify-start"}`}>
@@ -161,10 +168,10 @@ export function DisputesChat({ initialDisputes, projects, unavailable }: { initi
           </div>}
           {thread?.id === selectedId && !messages.length && <div className="flex h-full min-h-40 flex-col items-center justify-center text-center text-sm text-muted-foreground"><MessageSquareText className="mb-2 size-6" /><p>{thread.failed ? "Couldn’t load this conversation. Retrying shortly." : "No messages yet."}</p></div>}
         </div>
-        <form onSubmit={sendMessage} className="flex items-end gap-2 border-t p-3 sm:p-4">
+        {demoMode ? <p className="m-0 border-t px-4 py-3 text-xs text-muted-foreground">Example conversation · sample data only. Replies are disabled in demo mode.</p> : <form onSubmit={sendMessage} className="flex items-end gap-2 border-t p-3 sm:p-4">
           <Textarea value={newMessage} onChange={event => setNewMessage(event.target.value)} placeholder="Reply to this project thread…" maxLength={5000} rows={2} className="min-h-12 resize-y" aria-label="Reply" required />
           <Button type="submit" size="icon" aria-label="Send reply" disabled={busy || !newMessage.trim()}><Send /></Button>
-        </form>
+        </form>}
       </> : <CardContent className="flex flex-1 flex-col items-center justify-center p-8 text-center"><MessageSquareText className="mb-3 size-8 text-muted-foreground" /><h2 className="text-lg font-semibold">Project clarification</h2><p className="mt-2 max-w-sm text-sm text-muted-foreground">Review questions, missing context, and follow-ups stay together with the project they’re about.</p>{items.length === 0 && <Button className="mt-4" onClick={() => setOpening(true)} disabled={!projects.length}><Plus /> Start a discussion</Button>}</CardContent>}
       {error && <p role="alert" className="border-t px-4 py-2 text-sm text-destructive">{error}</p>}
       {unavailable && <p className="border-t px-4 py-2 text-sm text-muted-foreground">Live dispute data is unavailable right now. The list will retry automatically.</p>}

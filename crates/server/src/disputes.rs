@@ -102,7 +102,7 @@ async fn project_access(
     actor: Actor,
 ) -> Result<ProjectAccess, StatusCode> {
     let row = sqlx::query(
-        "SELECT p.user_id = $2 AS is_owner,
+        "SELECT p.owner_id = $2 AS is_owner,
                 ($3 OR EXISTS (
                     SELECT 1 FROM ysws_project_reviewers r
                     WHERE r.project_id = p.id AND r.user_id = $2 AND p.ysws_review_opt_in
@@ -144,11 +144,11 @@ async fn list_disputes(
     let rows = sqlx::query(
         "SELECT d.id, p.id AS project_id, p.name AS project_name, yp.name AS program_name,
                 owner.username AS owner_username, d.subject, d.status,
-                d.updated_at::TEXT AS updated_at, p.user_id = $1 AS is_owner,
+                d.updated_at::TEXT AS updated_at, p.owner_id = $1 AS is_owner,
                 latest.body AS latest_message, latest_author.username AS latest_author_username
          FROM project_disputes d
          JOIN projects p ON p.id = d.project_id
-         JOIN users owner ON owner.id = p.user_id
+         JOIN users owner ON owner.id = p.owner_id
          LEFT JOIN ysws_programs yp ON yp.id = p.ysws_program_id
          LEFT JOIN LATERAL (
              SELECT m.body, m.author_user_id FROM project_dispute_messages m
@@ -156,7 +156,7 @@ async fn list_disputes(
          ) latest ON TRUE
          LEFT JOIN users latest_author ON latest_author.id = latest.author_user_id
          WHERE p.deleted_at IS NULL AND (
-             p.user_id = $1 OR $2 OR EXISTS (
+             p.owner_id = $1 OR $2 OR EXISTS (
                  SELECT 1 FROM ysws_project_reviewers r
                  WHERE r.project_id = p.id AND r.user_id = $1 AND p.ysws_review_opt_in
              )
@@ -217,11 +217,11 @@ async fn available_projects(
     let actor = actor(&state, &headers).await?;
     let rows = sqlx::query(
         "SELECT p.id, p.name, yp.name AS program_name, owner.username AS owner_username,
-                p.user_id = $1 AS is_owner
-         FROM projects p JOIN users owner ON owner.id = p.user_id
+                p.owner_id = $1 AS is_owner
+         FROM projects p JOIN users owner ON owner.id = p.owner_id
          LEFT JOIN ysws_programs yp ON yp.id = p.ysws_program_id
          WHERE p.deleted_at IS NULL AND (
-             p.user_id = $1 OR $2 OR EXISTS (
+             p.owner_id = $1 OR $2 OR EXISTS (
                  SELECT 1 FROM ysws_project_reviewers r
                  WHERE r.project_id = p.id AND r.user_id = $1 AND p.ysws_review_opt_in
              )
@@ -271,14 +271,13 @@ async fn create_dispute(
     Json(request): Json<NewDispute>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     let actor = actor(&state, &headers).await?;
-    let access = project_access(&state, request.project_id, actor).await?;
+    if !actor.admin {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    project_access(&state, request.project_id, actor).await?;
     let subject = clean_text(request.subject, 160)?;
     let body = clean_text(request.message, 5000)?;
-    let status = if access.owner {
-        "waiting_on_reviewer"
-    } else {
-        "waiting_on_builder"
-    };
+    let status = "waiting_on_builder";
     let mut tx = state
         .db
         .begin()

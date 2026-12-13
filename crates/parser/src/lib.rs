@@ -1354,18 +1354,33 @@ pub fn opencode_sqlite_token_usage(
     let connection =
         rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(db_error)?;
-    let mut statement = connection
-        .prepare(
-            "SELECT m.session_id, m.time_created, m.data
-         FROM message m JOIN session s ON s.id = m.session_id WHERE s.directory = ?1",
+    let (query, is_v2) = if sqlite_table_exists(&connection, "session_v2")?
+        && sqlite_table_exists(&connection, "session_message")?
+    {
+        (
+            "SELECT m.session_id, m.time_created, m.data, m.type FROM session_message m JOIN session_v2 s ON s.id = m.session_id WHERE s.directory = ?1 AND m.type = 'assistant' ORDER BY m.time_created, m.seq",
+            true,
         )
-        .map_err(db_error)?;
+    } else if sqlite_table_exists(&connection, "session")?
+        && sqlite_table_exists(&connection, "message")?
+    {
+        (
+            "SELECT m.session_id, m.time_created, m.data, NULL FROM message m JOIN session s ON s.id = m.session_id WHERE s.directory = ?1 ORDER BY m.time_created",
+            false,
+        )
+    } else {
+        return Err(ParseError::OpenCodeDatabase(
+            "unsupported OpenCode database schema (expected v1 or v2 session tables)".into(),
+        ));
+    };
+    let mut statement = connection.prepare(query).map_err(db_error)?;
     let rows = statement
         .query_map([directory.to_string_lossy().as_ref()], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, i64>(1)?,
                 row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
             ))
         })
         .map_err(db_error)?;
@@ -1374,14 +1389,17 @@ pub fn opencode_sqlite_token_usage(
         if index >= MAX_JSONL_RECORDS {
             return Err(ParseError::TooManyRecords);
         }
-        let (session, created, data) = row.map_err(db_error)?;
+        let (session, created, data, message_type) = row.map_err(db_error)?;
         if data.len() > MAX_JSONL_LINE_BYTES {
             return Err(ParseError::LineTooLong { line: index + 1 });
         }
         let Ok(record) = serde_json::from_str::<Value>(&data) else {
             continue;
         };
-        if record["role"] != "assistant" {
+        if is_v2 && message_type.as_deref() != Some("assistant") {
+            continue;
+        }
+        if !is_v2 && record["role"] != "assistant" {
             continue;
         }
         let start = if created.unsigned_abs() < 10_000_000_000 {
@@ -1438,10 +1456,29 @@ fn parse_opencode_sqlite_scoped<P: Clone, I: Clone>(
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|error| ParseError::OpenCodeDatabase(error.to_string()))?;
-    let query = if directory.is_some() {
-        "SELECT m.time_created, m.data, m.session_id FROM message m JOIN session s ON s.id = m.session_id WHERE s.directory = ?1 ORDER BY m.time_created"
-    } else {
-        "SELECT time_created, data, NULL FROM message ORDER BY time_created"
+    let is_v2 = sqlite_table_exists(&connection, "session_v2")?
+        && sqlite_table_exists(&connection, "session_message")?;
+    let has_v1_session = sqlite_table_exists(&connection, "session")?;
+    let is_v1 =
+        sqlite_table_exists(&connection, "message")? && (has_v1_session || directory.is_none());
+    if !is_v1 && !is_v2 {
+        return Err(ParseError::OpenCodeDatabase(
+            "unsupported OpenCode database schema (expected v1 or v2 session tables)".into(),
+        ));
+    }
+    let query = match (is_v2, directory.is_some()) {
+        (true, true) => {
+            "SELECT m.time_created, m.data, m.session_id, m.type FROM session_message m JOIN session_v2 s ON s.id = m.session_id WHERE s.directory = ?1 ORDER BY m.time_created, m.seq"
+        }
+        (true, false) => {
+            "SELECT time_created, data, session_id, type FROM session_message ORDER BY time_created, seq"
+        }
+        (false, true) => {
+            "SELECT m.time_created, m.data, m.session_id, NULL FROM message m JOIN session s ON s.id = m.session_id WHERE s.directory = ?1 ORDER BY m.time_created"
+        }
+        (false, false) => {
+            "SELECT time_created, data, NULL, NULL FROM message ORDER BY time_created"
+        }
     };
     let mut statement = connection
         .prepare(query)
@@ -1452,6 +1489,7 @@ fn parse_opencode_sqlite_scoped<P: Clone, I: Clone>(
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
             ))
         })
         .map_err(|error| ParseError::OpenCodeDatabase(error.to_string()))?;
@@ -1459,14 +1497,34 @@ fn parse_opencode_sqlite_scoped<P: Clone, I: Clone>(
     let mut sessions = Vec::new();
     let mut record_count = 0_usize;
     for (index, row) in rows.enumerate() {
-        let (timestamp, data, event_session) =
+        let (timestamp, data, event_session, message_type) =
             row.map_err(|error| ParseError::OpenCodeDatabase(error.to_string()))?;
         if data.len() > MAX_JSONL_LINE_BYTES {
             return Err(ParseError::LineTooLong { line: index + 1 });
         }
-        let Ok(data) = serde_json::from_str::<Value>(&data) else {
+        let Ok(mut data) = serde_json::from_str::<Value>(&data) else {
             continue;
         };
+        if is_v2 {
+            let Some(object) = data.as_object_mut() else {
+                continue;
+            };
+            let role = message_type.as_deref().unwrap_or_default();
+            if !matches!(role, "user" | "assistant") {
+                continue;
+            }
+            object.insert("role".into(), Value::String(role.to_owned()));
+            object.insert("timestamp".into(), Value::Number(timestamp.into()));
+            // OpenCode v2 stores user text as `text`; assistant content is an
+            // array of typed blocks. The shared event normalizer only derives
+            // local metadata from these fields and never uploads raw text.
+            if role == "user"
+                && object.get("content").is_none()
+                && let Some(text) = object.get("text").cloned()
+            {
+                object.insert("content".into(), text);
+            }
+        }
         record_count += 1;
         if record_count > MAX_JSONL_RECORDS {
             return Err(ParseError::TooManyRecords);
@@ -1492,6 +1550,16 @@ fn parse_opencode_sqlite_scoped<P: Clone, I: Clone>(
         EventSource::OpenCode,
         &sessions,
     )
+}
+
+fn sqlite_table_exists(connection: &rusqlite::Connection, table: &str) -> Result<bool, ParseError> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [table],
+            |row| row.get(0),
+        )
+        .map_err(|error| ParseError::OpenCodeDatabase(error.to_string()))
 }
 
 /// Aider's default markdown history has no per-message timestamps. Callers
@@ -1969,6 +2037,58 @@ mod tests {
         std::fs::remove_file(path)?;
         assert_eq!(usage.len(), 1);
         assert_eq!((usage[0].input_tokens, usage[0].output_tokens), (35, 3));
+        Ok(())
+    }
+
+    #[test]
+    fn reads_opencode_v2_sqlite_schema_and_tokens() -> Result<(), Box<dyn std::error::Error>> {
+        let path = std::env::temp_dir().join(format!(
+            "hackai-parser-opencode-v2-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let db = rusqlite::Connection::open(&path)?;
+        db.execute_batch(
+            "CREATE TABLE session_v2(id TEXT PRIMARY KEY, directory TEXT);
+             CREATE TABLE session_message(id TEXT, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT);
+             INSERT INTO session_v2 VALUES ('demo', '/work'), ('other', '/outside');",
+        )?;
+        let user = serde_json::json!({"text":"PRIVATE_V2_PROMPT"});
+        let assistant = serde_json::json!({
+            "time":{"completed":1_735_689_600_100_i64},
+            "content":[{"type":"text","text":"PRIVATE_V2_REPLY"}],
+            "tokens":{"input":20,"output":3,"cache":{"read":10,"write":5}}
+        });
+        db.execute(
+            "INSERT INTO session_message VALUES ('u', 'demo', 'user', 1, ?1, ?2)",
+            rusqlite::params![1_735_689_600_000_i64, user.to_string()],
+        )?;
+        db.execute(
+            "INSERT INTO session_message VALUES ('a', 'demo', 'assistant', 2, ?1, ?2)",
+            rusqlite::params![1_735_689_600_050_i64, assistant.to_string()],
+        )?;
+        db.execute(
+            "INSERT INTO session_message VALUES ('x', 'other', 'assistant', 1, ?1, ?2)",
+            rusqlite::params![1_735_689_600_000_i64, assistant.to_string()],
+        )?;
+        drop(db);
+
+        let usage = opencode_sqlite_token_usage(&path, Path::new("/work"), &[])?;
+        let events = parse_opencode_sqlite_for_directory(
+            &path,
+            Path::new("/work"),
+            (),
+            None::<()>,
+            "v2".into(),
+        )?;
+        let _ = std::fs::remove_file(path);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].kind, EventKind::PromptSubmitted);
+        assert_eq!(events[1].kind, EventKind::ToolFinished);
+        assert_eq!(usage.len(), 1);
+        assert_eq!((usage[0].input_tokens, usage[0].output_tokens), (35, 3));
+        let encoded = serde_json::to_string(&events).unwrap_or_else(|_| unreachable!());
+        assert!(!encoded.contains("PRIVATE_V2_"));
         Ok(())
     }
 

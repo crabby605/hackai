@@ -17,6 +17,14 @@ export default async function LoginPage({
 }: {
     searchParams: Promise<{ and?: string; error?: string; expired?: string; utm_source?: string; utm_medium?: string }>
 }) {
+  // Local production-data previews authenticate through the server-side
+  // development token loaded by scripts/dev.mjs. Do not send that preview
+  // through Hack Club OAuth: its callback is the production callback, and the
+  // preview already has an authenticated API identity.
+  if (process.env.NODE_ENV === "development" && process.env.HACKAI_DEV_API_TOKEN) {
+    redirect("/dashboard")
+  }
+
   const { and, error, expired, utm_source, utm_medium } = await searchParams
   const targetPath = localPath(and)
   // A direct sign-in (including the marketing-page CTA) should open the

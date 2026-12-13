@@ -937,7 +937,7 @@ pub(crate) async fn load_user_feedback(
     user_id: i64,
 ) -> Result<Vec<UserFeedback>, StatusCode> {
     let feedback_rows = sqlx::query(
-        "SELECT to_char(recorded_at, 'YYYY-MM-DD\"T\"HH24:MI:SSOF') AS recorded_at, f.feedback, f.annotation_label, f.project_id::TEXT AS project_id, p.name AS project_name,
+        "SELECT to_char(recorded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS recorded_at, f.feedback, f.annotation_label, f.project_id::TEXT AS project_id, p.name AS project_name,
                 (SELECT CASE WHEN COUNT(DISTINCT e.id) = 1 THEN MIN(e.id)::TEXT END
                    FROM derived_session_transcript_turns t
                    JOIN productive_episodes e ON e.id = t.episode_id
