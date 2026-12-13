@@ -38,9 +38,13 @@ function localDate(value: string) {
 export function DisputesChat({ initialDisputes, projects, initialMessages = [], demoMode = false, isAdmin = false, unavailable }: { initialDisputes: Dispute[]; projects: DisputeProject[]; initialMessages?: Message[]; demoMode?: boolean; isAdmin?: boolean; unavailable: boolean }) {
   const [items, setItems] = useState(initialDisputes)
   const [selectedId, setSelectedId] = useState<number | null>(initialDisputes[0]?.id ?? null)
-  const [thread, setThread] = useState<{ id: number; messages: Message[]; failed: boolean } | null>(() => demoMode && initialDisputes[0] ? { id: initialDisputes[0].id, messages: initialMessages, failed: false } : null)
+  const [thread, setThread] = useState<{ id: number; messages: Message[]; failed: boolean } | null>(null)
   const messageRequest = useRef<AbortController | null>(null)
-  const messages = thread?.id === selectedId ? thread?.messages ?? [] : []
+  const demoThread = demoMode && selectedId != null
+    ? { id: selectedId, messages: selectedId === initialDisputes[0]?.id ? initialMessages : [], failed: false }
+    : null
+  const activeThread = demoMode ? demoThread : thread
+  const messages = activeThread?.id === selectedId ? activeThread.messages : []
   const [draft, setDraft] = useState("")
   const [subject, setSubject] = useState("")
   const [opening, setOpening] = useState(false)
@@ -76,15 +80,12 @@ export function DisputesChat({ initialDisputes, projects, initialMessages = [], 
   useEffect(() => { if (demoMode) return; const timer = window.setInterval(() => { void refreshItems() }, 15000); return () => window.clearInterval(timer) }, [demoMode, refreshItems])
   useEffect(() => {
     if (!selectedId) return
+    // This starts an async fetch; its state updates happen only after the response.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     void refreshMessages(selectedId)
     const timer = window.setInterval(() => { void refreshMessages(selectedId) }, 10000)
     return () => { window.clearInterval(timer); messageRequest.current?.abort() }
   }, [selectedId, refreshMessages])
-
-  useEffect(() => {
-    if (!demoMode || selectedId == null) return
-    setThread({ id: selectedId, messages: selectedId === initialDisputes[0]?.id ? initialMessages : [], failed: false })
-  }, [demoMode, selectedId, initialDisputes, initialMessages])
 
   async function createDispute(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -145,7 +146,7 @@ export function DisputesChat({ initialDisputes, projects, initialMessages = [], 
           <span className="mt-1 block truncate text-xs text-muted-foreground">{item.latest_message ?? "No messages yet"}</span>
           <span className="mt-2 block text-xs text-muted-foreground">{item.program_name ? `${item.program_name} · ` : ""}{localDate(item.updated_at)}</span>
         </button>)}
-        {!items.length && !opening && <div className="p-5 text-sm text-muted-foreground">{projects.length ? "No project discussions yet. Start one when something needs clarification." : "No projects are available to discuss. Project owners can contact assigned reviewers after sharing the project for review."}</div>}
+        {!items.length && !opening && <div className="p-5 text-sm text-muted-foreground">{projects.length ? "No project discussions yet. An admin will open a thread if a project needs clarification." : "No project discussions yet."}</div>}
       </div>
     </Card>
 
@@ -162,17 +163,17 @@ export function DisputesChat({ initialDisputes, projects, initialMessages = [], 
               <p className="m-0 whitespace-pre-wrap break-words text-sm leading-relaxed">{message.body}</p>
             </div>
           </div>)}
-          {thread?.id !== selectedId && <div role="status" aria-label="Loading conversation" className="grid gap-4 motion-reduce:[&>*]:animate-none">
+          {activeThread?.id !== selectedId && <div role="status" aria-label="Loading conversation" className="grid gap-4 motion-reduce:[&>*]:animate-none">
             <Skeleton className="h-16 w-2/3 rounded-3xl" />
             <Skeleton className="ml-auto h-12 w-1/2 rounded-3xl" />
           </div>}
-          {thread?.id === selectedId && !messages.length && <div className="flex h-full min-h-40 flex-col items-center justify-center text-center text-sm text-muted-foreground"><MessageSquareText className="mb-2 size-6" /><p>{thread.failed ? "Couldn’t load this conversation. Retrying shortly." : "No messages yet."}</p></div>}
+          {activeThread?.id === selectedId && !messages.length && <div className="flex h-full min-h-40 flex-col items-center justify-center text-center text-sm text-muted-foreground"><MessageSquareText className="mb-2 size-6" /><p>{activeThread.failed ? "Couldn’t load this conversation. Retrying shortly." : "No messages yet."}</p></div>}
         </div>
         {demoMode ? <p className="m-0 border-t px-4 py-3 text-xs text-muted-foreground">Example conversation · sample data only. Replies are disabled in demo mode.</p> : <form onSubmit={sendMessage} className="flex items-end gap-2 border-t p-3 sm:p-4">
           <Textarea value={newMessage} onChange={event => setNewMessage(event.target.value)} placeholder="Reply to this project thread…" maxLength={5000} rows={2} className="min-h-12 resize-y" aria-label="Reply" required />
           <Button type="submit" size="icon" aria-label="Send reply" disabled={busy || !newMessage.trim()}><Send /></Button>
         </form>}
-      </> : <CardContent className="flex flex-1 flex-col items-center justify-center p-8 text-center"><MessageSquareText className="mb-3 size-8 text-muted-foreground" /><h2 className="text-lg font-semibold">Project clarification</h2><p className="mt-2 max-w-sm text-sm text-muted-foreground">Review questions, missing context, and follow-ups stay together with the project they’re about.</p>{items.length === 0 && <Button className="mt-4" onClick={() => setOpening(true)} disabled={!projects.length}><Plus /> Start a discussion</Button>}</CardContent>}
+      </> : <CardContent className="flex flex-1 flex-col items-center justify-center p-8 text-center"><MessageSquareText className="mb-3 size-8 text-muted-foreground" /><h2 className="text-lg font-semibold">Project clarification</h2><p className="mt-2 max-w-sm text-sm text-muted-foreground">Admins can open a thread when project time or data needs clarification. Replies stay together with the project they’re about.</p>{isAdmin && !demoMode && items.length === 0 && <Button className="mt-4" onClick={() => setOpening(true)} disabled={!projects.length}><Plus /> Start a discussion</Button>}</CardContent>}
       {error && <p role="alert" className="border-t px-4 py-2 text-sm text-destructive">{error}</p>}
       {unavailable && <p className="border-t px-4 py-2 text-sm text-muted-foreground">Live dispute data is unavailable right now. The list will retry automatically.</p>}
     </Card>

@@ -8,7 +8,12 @@ const subscribeToTimeZone = () => () => {}
 
 function parseTimestamp(value: string) {
   if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return new Date(`${value}T12:00:00`)
-  const withZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value) ? value : `${value.replace(" ", "T")}Z`
+  const normalized = value.trim().replace(" ", "T")
+  // PostgreSQL's `to_char(..., 'OF')` emits offsets such as `+00`, while
+  // JavaScript's ISO parser requires the minutes to be present (`+00:00`).
+  const hourOnlyOffset = /([+-]\d{2})$/.exec(normalized)
+  const withMinutes = hourOnlyOffset ? `${normalized}:00` : normalized
+  const withZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(withMinutes) ? withMinutes : `${withMinutes}Z`
   return new Date(withZone)
 }
 
