@@ -21,7 +21,7 @@ export function ChooseUsername() {
         body: JSON.stringify({ username }),
       })
       if (response.ok) {
-        window.location.assign("/downloads?setup=1")
+        window.location.assign(new URL("/downloads?setup=1", window.location.origin).toString())
         return
       }
       setMessage(response.status === 409 ? "That username is taken. Try another." :

@@ -5,6 +5,7 @@ import { buttonVariants } from "@/components/ui/button"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { cn } from "@/lib/utils"
 import Link from "next/link"
+import { LocalizedDateTime } from "@/components/localized-date-time"
 
 interface ProjectDetail {
   id: string
@@ -27,10 +28,6 @@ interface EpisodeSummary {
   credited_seconds: number
   resolved: boolean
   attempts: number
-}
-
-function formatDate(value: string | null): string {
-  return value ? new Date(value).toLocaleString() : "—"
 }
 
 function formatDuration(seconds: number): string {
@@ -73,7 +70,7 @@ export default async function ProjectPage({ params }: { params: Promise<{ name: 
         <p className="eyebrow">Project detail</p>
         <h1 style={{ fontSize: "1.75rem", letterSpacing: "-0.04em", margin: "0 0 0.5rem" }}>{project.name}</h1>
         <div className="text-sm text-muted-foreground">
-          {project.episodes} episodes · Last active: {formatDate(project.last_active)}
+          {project.episodes} episodes · Last active: {project.last_active ? <LocalizedDateTime value={project.last_active} /> : "—"}
         </div>
       </div>
 
@@ -112,7 +109,7 @@ export default async function ProjectPage({ params }: { params: Promise<{ name: 
                       {ep.resolved ? "Completed" : "In progress"} · {ep.attempts} pass{ep.attempts === 1 ? "" : "es"}
                     </div>
                     <div className="text-xs text-muted-foreground">
-                      {new Date(ep.started_at).toLocaleString()} · {formatEpisodeDuration(ep.duration)}
+                      <LocalizedDateTime value={ep.started_at} /> · {formatEpisodeDuration(ep.duration)}
                     </div>
                   </div>
                   <div className="text-right">

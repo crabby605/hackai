@@ -6,6 +6,7 @@ import { Card, CardContent } from "@/components/ui/card"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Input } from "@/components/ui/input"
 import Link from "next/link"
+import { LocalizedDateTime } from "@/components/localized-date-time"
 
 interface ProjectSummary {
   id: number
@@ -15,14 +16,6 @@ interface ProjectSummary {
   agent_seconds: number
   last_active: string | null
   avg_pesdo_score_permille?: number | null
-}
-
-function formatDate(value: string | null): string {
-  if (!value) return "—"
-  const date = new Date(value)
-  return /^\d{4}-\d{2}-\d{2}$/.test(value)
-    ? date.toLocaleDateString(undefined, { timeZone: "UTC" })
-    : date.toLocaleString()
 }
 
 function formatDuration(seconds: number): string {
@@ -118,7 +111,7 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
                 <CardContent className="flex min-w-0 flex-wrap items-center justify-between gap-3">
                   <div>
                     <div className="break-words font-semibold">{p.name}</div>
-                    <div className="text-xs text-muted-foreground">Last active: {formatDate(p.last_active)}</div>
+                    <div className="text-xs text-muted-foreground">Last active: {p.last_active ? <LocalizedDateTime value={p.last_active} /> : "—"}</div>
                   </div>
                   <div className="min-w-0 sm:text-right">
                     {p.avg_pesdo_score_permille != null && <Badge variant="outline">Hacker Score {p.avg_pesdo_score_permille / 10}%</Badge>}

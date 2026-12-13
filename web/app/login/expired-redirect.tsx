@@ -1,23 +1,26 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useSyncExternalStore } from "react"
+
+const subscribeToSessionStorage = () => () => {}
+
+function hasRetried(key: string) {
+  try { return window.sessionStorage.getItem(key) === "1" } catch { return false }
+}
 
 export default function ExpiredRedirect({ continueUrl }: { continueUrl: string }) {
-  const [retried, setRetried] = useState(false)
+  const key = `auth_retry_${continueUrl}`
+  const retried = useSyncExternalStore(subscribeToSessionStorage, () => hasRetried(key), () => false)
 
   useEffect(() => {
-    const key = `auth_retry_${continueUrl}`
-    const alreadyRetried = sessionStorage.getItem(key)
-    if (!alreadyRetried) {
-      sessionStorage.setItem(key, "1")
+    if (!hasRetried(key)) {
+      try { window.sessionStorage.setItem(key, "1") } catch { return }
       const timer = window.setTimeout(() => {
-        window.location.assign(`/auth/login?continue=${continueUrl}`)
+        window.location.assign(new URL(`/auth/login?continue=${continueUrl}`, window.location.origin).toString())
       }, 900)
       return () => window.clearTimeout(timer)
-    } else {
-      setRetried(true)
     }
-  }, [continueUrl])
+  }, [continueUrl, key])
 
   return (
     <p role="status" className="login-expired">

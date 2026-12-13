@@ -8,9 +8,10 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Search, X } from "lucide-react"
 import Link from "next/link"
+import { parseTimestamp } from "@/lib/local-time"
 
 function localDayKey(value: string) {
-  const date = new Date(value)
+  const date = parseTimestamp(value)
   if (Number.isNaN(date.getTime())) return "unknown"
   return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-")
 }
@@ -25,7 +26,7 @@ function formatDay(key: string) {
 }
 
 function formatTime(value: string) {
-  const date = new Date(value)
+  const date = parseTimestamp(value)
   return Number.isNaN(date.getTime()) ? "" : new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }).format(date)
 }
 

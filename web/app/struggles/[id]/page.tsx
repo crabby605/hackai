@@ -6,6 +6,7 @@ import { TechnologyMark } from "@/components/technology-mark"
 import Link from "next/link"
 import { getDemoSession } from "@/app/lib/demo-sessions"
 import { LocalizedDateTime } from "@/components/localized-date-time"
+import { parseTimestamp } from "@/lib/local-time"
 
 type SessionImprovement = {
   activity_seconds?: ActivitySeconds | null
@@ -81,8 +82,8 @@ export default async function SessionImprovementPage({ params }: { params: Promi
 
   const recordedSeconds = session.human_seconds + session.agent_seconds
   const humanPercent = recordedSeconds > 0 ? session.human_seconds / recordedSeconds * 100 : 0
-  const start = session.started_at ? new Date(session.started_at) : null
-  const end = session.ended_at ? new Date(session.ended_at) : null
+  const start = session.started_at ? parseTimestamp(session.started_at) : null
+  const end = session.ended_at ? parseTimestamp(session.ended_at) : null
   const elapsed = start && end ? Math.max(0, Math.floor((end.getTime() - start.getTime()) / 1000)) : null
 
   return <section className="data-page w-full min-w-0 space-y-6">

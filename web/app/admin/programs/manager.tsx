@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { LocalizedDateTime } from "@/components/localized-date-time"
 
 type Program = { id: number; slug: string; name: string; available?: boolean }
 type Reviewer = { id: number; username: string }
@@ -45,7 +46,7 @@ export function ProgramManager({ initial }: { initial: State | null }) {
 
   return <div className="space-y-6">
     <Card><CardContent className="flex flex-wrap items-center justify-between gap-3">
-      <div><h2 className="font-semibold">Official YSWS program directory</h2><p className="text-sm text-muted-foreground">Program names sync from Hack Club’s shared directory. Projects stay linked when the directory refreshes.</p>{data.catalog_synced_at && <p className="mt-1 text-xs text-muted-foreground">Last refreshed {new Date(data.catalog_synced_at).toLocaleString()}</p>}</div>
+      <div><h2 className="font-semibold">Official YSWS program directory</h2><p className="text-sm text-muted-foreground">Program names sync from Hack Club’s shared directory. Projects stay linked when the directory refreshes.</p>{data.catalog_synced_at && <p className="mt-1 text-xs text-muted-foreground">Last refreshed <LocalizedDateTime value={data.catalog_synced_at} /></p>}</div>
       <Button variant="outline" disabled={Boolean(pending)} onClick={() => void refresh(true).catch(() => setError("Could not refresh the program directory."))}>Refresh directory</Button>
     </CardContent></Card>
 

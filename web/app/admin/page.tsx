@@ -5,6 +5,7 @@ import { PreInitReview, type PreInitEpisode } from "./pre-init-review"
 import { SearchableRows } from "@/components/searchable-rows"
 import { Badge } from "@/components/ui/badge"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { LocalizedDateTime } from "@/components/localized-date-time"
 
 type Me = { is_admin: boolean; is_ultra_admin?: boolean }
 type AdminInsights = {
@@ -100,12 +101,12 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
       </ul> : <p className="mt-3 text-sm text-muted-foreground">{sources ? "No tagged visits yet." : "Referral data is unavailable."}</p>}
     </section>
 
-    <section className="mt-10"><div className="section-heading"><div><h2>Last active</h2><p>The 10 most recently active accounts</p></div></div><div className="review-table-wrap mt-3"><Table className="review-table"><TableHeader><TableRow><TableHead>Account</TableHead><TableHead>Credited</TableHead><TableHead>Last active</TableHead></TableRow></TableHeader><TableBody>{insights?.recently_active.length ? insights.recently_active.map((account) => <TableRow key={account.id}><TableCell><a className="underline underline-offset-4" href={`/admin/users/${encodeURIComponent(account.id)}`}>{account.display_name ?? account.username}</a></TableCell><TableCell>{duration(account.credited_seconds)}</TableCell><TableCell>{account.last_active ? new Date(account.last_active).toLocaleString() : "—"}</TableCell></TableRow>) : <TableRow><TableCell colSpan={3} className="admin-empty">No activity recorded.</TableCell></TableRow>}</TableBody></Table></div></section>
+    <section className="mt-10"><div className="section-heading"><div><h2>Last active</h2><p>The 10 most recently active accounts</p></div></div><div className="review-table-wrap mt-3"><Table className="review-table"><TableHeader><TableRow><TableHead>Account</TableHead><TableHead>Credited</TableHead><TableHead>Last active</TableHead></TableRow></TableHeader><TableBody>{insights?.recently_active.length ? insights.recently_active.map((account) => <TableRow key={account.id}><TableCell><a className="underline underline-offset-4" href={`/admin/users/${encodeURIComponent(account.id)}`}>{account.display_name ?? account.username}</a></TableCell><TableCell>{duration(account.credited_seconds)}</TableCell><TableCell>{account.last_active != null ? <LocalizedDateTime value={new Date(account.last_active).toISOString()} /> : "—"}</TableCell></TableRow>) : <TableRow><TableCell colSpan={3} className="admin-empty">No activity recorded.</TableCell></TableRow>}</TableBody></Table></div></section>
 
 
     <section className="mt-10"><div className="section-heading"><div><h2>Logs</h2><p>Most recent recorded activity</p></div></div><div className="mt-3"><SearchableRows label="Search logs" headers={["When", "Account", "Event"]} rows={(activity ?? []).map(item => ({
       id: item.id, search: `${item.username} ${item.kind} ${item.occurred_at}`,
-      content: <><TableCell>{item.occurred_at}</TableCell><TableCell>{item.username}</TableCell><TableCell>{item.kind}</TableCell></>,
+      content: <><TableCell><LocalizedDateTime value={item.occurred_at} /></TableCell><TableCell>{item.username}</TableCell><TableCell>{item.kind}</TableCell></>,
     }))} /></div></section>
 
     <section className="mt-10">
@@ -117,7 +118,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
       <div className="section-heading"><div><h2>Projects</h2><p>Most recently active projects across every account</p></div></div>
       <div className="mt-3"><SearchableRows label="Search projects" headers={["Project", "Owner", "Sessions", "Credited", "Last active"]} rows={(insights?.projects_list ?? []).map(project => ({
         id: project.id, search: [project.name, project.username, project.display_name, ...(project.harnesses ?? [])].join(" "),
-        content: <><TableCell className="font-medium">{project.name}{!!project.harnesses?.length && <div className="mt-1 flex flex-wrap gap-1">{project.harnesses.map((harness) => <Badge key={harness} variant="outline">{harness}</Badge>)}</div>}</TableCell><TableCell><a className="underline underline-offset-4" href={`/admin/users/${encodeURIComponent(project.owner_id)}`}>{project.display_name ?? project.username}</a></TableCell><TableCell>{project.episodes}</TableCell><TableCell>{duration(project.credited_seconds)}</TableCell><TableCell>{project.last_active ? new Date(project.last_active).toLocaleString() : "—"}</TableCell></>,
+        content: <><TableCell className="font-medium">{project.name}{!!project.harnesses?.length && <div className="mt-1 flex flex-wrap gap-1">{project.harnesses.map((harness) => <Badge key={harness} variant="outline">{harness}</Badge>)}</div>}</TableCell><TableCell><a className="underline underline-offset-4" href={`/admin/users/${encodeURIComponent(project.owner_id)}`}>{project.display_name ?? project.username}</a></TableCell><TableCell>{project.episodes}</TableCell><TableCell>{duration(project.credited_seconds)}</TableCell><TableCell>{project.last_active != null ? <LocalizedDateTime value={new Date(project.last_active).toISOString()} /> : "—"}</TableCell></>,
       }))} /></div>
     </section>
 

@@ -9,6 +9,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { cn } from "@/lib/utils"
 import Link from "next/link"
 import { notFound } from "next/navigation"
+import { LocalizedDateTime } from "@/components/localized-date-time"
 
 interface ProjectDetail {
   private?: boolean
@@ -43,14 +44,6 @@ interface EpisodeSummary {
   pesdo_score_permille: number | null
 }
 
-function formatDate(value: string | null): string {
-  if (!value) return "—"
-  const date = new Date(value)
-  return /^\d{4}-\d{2}-\d{2}$/.test(value)
-    ? date.toLocaleDateString(undefined, { timeZone: "UTC" })
-    : date.toLocaleString()
-}
-
 function formatDuration(seconds: number): string {
   const h = Math.floor(seconds / 3600)
   const m = Math.floor((seconds % 3600) / 60)
@@ -70,7 +63,7 @@ function PesdoHistory({ episodes }: { episodes: EpisodeSummary[] }) {
   const chartData = points.map((point, index) => ({
     episode: `#${index + 1}`,
     score: point.pesdo_score_permille / 10,
-    recordedAt: formatDate(point.started_at),
+    recordedAt: point.started_at,
   }))
   const latest = points.at(-1)?.pesdo_score_permille ?? 0
   const previous = points.at(-2)?.pesdo_score_permille
@@ -108,11 +101,11 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
 
   return <section className="project-detail">
     <Link href="/projects" className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "project-back")}>← Projects</Link>
-    <header className="project-header"><div><p className="eyebrow">Project</p><h1>{project.name}</h1><p>{project.episodes} sessions · Last active {formatDate(project.last_active)}</p>{!!project.harnesses?.length && <div className="mt-2 flex flex-wrap gap-1" aria-label="Harnesses used">{project.harnesses.map((harness) => <Badge key={harness} variant="outline">{harness}</Badge>)}</div>}</div><div className="project-header-actions"><ProjectSettings projectId={project.id} initialName={project.name} initialGitUrl={project.git_url} initialStatsShared={project.stats_shared ?? null} yswsProgram={project.ysws_program} initialYswsProgramId={project.ysws_program_id ?? null} initialYswsOptIn={project.ysws_review_opt_in} /><strong>{formatDuration(recordedSeconds)}<small> recorded · {formatDuration(project.total_seconds)} credited</small></strong></div></header>
+    <header className="project-header"><div><p className="eyebrow">Project</p><h1>{project.name}</h1><p>{project.episodes} sessions · Last active {project.last_active ? <LocalizedDateTime value={project.last_active} /> : "—"}</p>{!!project.harnesses?.length && <div className="mt-2 flex flex-wrap gap-1" aria-label="Harnesses used">{project.harnesses.map((harness) => <Badge key={harness} variant="outline">{harness}</Badge>)}</div>}</div><div className="project-header-actions"><ProjectSettings projectId={project.id} initialName={project.name} initialGitUrl={project.git_url} initialStatsShared={project.stats_shared ?? null} yswsProgram={project.ysws_program} initialYswsProgramId={project.ysws_program_id ?? null} initialYswsOptIn={project.ysws_review_opt_in} /><strong>{formatDuration(recordedSeconds)}<small> recorded · {formatDuration(project.total_seconds)} credited</small></strong></div></header>
     <PesdoHistory episodes={recordedEpisodes} />
     <div className="project-stats" aria-label="Project activity summary"><Card><CardHeader><CardDescription>Human time</CardDescription><CardTitle>{formatDuration(project.human_seconds)}</CardTitle></CardHeader><CardContent>{humanPct}% of recorded time</CardContent></Card><Card><CardHeader><CardDescription>Agent time</CardDescription><CardTitle>{formatDuration(project.agent_seconds)}</CardTitle></CardHeader><CardContent>{agentPct}% of recorded time</CardContent></Card><Card><CardHeader><CardDescription>Sessions</CardDescription><CardTitle>{project.episodes}</CardTitle></CardHeader><CardContent>{recordedEpisodes.filter((episode) => episode.resolved).length} resolved</CardContent></Card></div>
     <Separator />
-    <Card className="project-section" aria-labelledby="session-heading"><CardHeader><CardTitle id="session-heading">Sessions</CardTitle></CardHeader><CardContent>{recordedEpisodes.length ? <div className="episode-list">{recordedEpisodes.map((episode, index) => { const older = recordedEpisodes[index + 1]?.pesdo_score_permille ?? undefined; const pendingReview = episode.pre_init_review_status === "pending"; return <article key={episode.id}><div><Badge variant={pendingReview ? "outline" : episode.resolved ? "secondary" : "outline"} className={pendingReview ? "pending-review-badge" : ""}>{pendingReview ? "Needs authenticity review" : episode.resolved ? "Resolved" : "Needs review"}</Badge><span>{formatDate(episode.started_at)} · {episode.attempts} pass{episode.attempts === 1 ? "" : "es"}</span></div><div><b>{formatDuration(episode.human_seconds + episode.agent_seconds)} recorded</b>{pendingReview ? <span className="pending-review-label">{formatDuration(Math.min(episode.pending_review_seconds ?? 0, episode.human_seconds))} pending admin review</span> : <span>{formatDuration(episode.credited_seconds)} credited</span>}<span>{episode.pesdo_score_permille == null ? "Not scored" : `${episode.pesdo_score_permille / 10}% · ${scoreDelta(episode.pesdo_score_permille, older)}`}</span></div></article> })}</div> : <p className="empty">No sessions recorded for this project.</p>}</CardContent></Card>
+    <Card className="project-section" aria-labelledby="session-heading"><CardHeader><CardTitle id="session-heading">Sessions</CardTitle></CardHeader><CardContent>{recordedEpisodes.length ? <div className="episode-list">{recordedEpisodes.map((episode, index) => { const older = recordedEpisodes[index + 1]?.pesdo_score_permille ?? undefined; const pendingReview = episode.pre_init_review_status === "pending"; return <article key={episode.id}><div><Badge variant={pendingReview ? "outline" : episode.resolved ? "secondary" : "outline"} className={pendingReview ? "pending-review-badge" : ""}>{pendingReview ? "Needs authenticity review" : episode.resolved ? "Resolved" : "Needs review"}</Badge><span><LocalizedDateTime value={episode.started_at} display="date" /> · {episode.attempts} pass{episode.attempts === 1 ? "" : "es"}</span></div><div><b>{formatDuration(episode.human_seconds + episode.agent_seconds)} recorded</b>{pendingReview ? <span className="pending-review-label">{formatDuration(Math.min(episode.pending_review_seconds ?? 0, episode.human_seconds))} pending admin review</span> : <span>{formatDuration(episode.credited_seconds)} credited</span>}<span>{episode.pesdo_score_permille == null ? "Not scored" : `${episode.pesdo_score_permille / 10}% · ${scoreDelta(episode.pesdo_score_permille, older)}`}</span></div></article> })}</div> : <p className="empty">No sessions recorded for this project.</p>}</CardContent></Card>
     {project.rollups.length > 0 && <Card className="project-section" aria-labelledby="rollups-heading"><CardHeader><CardTitle id="rollups-heading">Daily activity</CardTitle><CardDescription>Recorded time combines estimated human activity and agent runtime. Credited time is calculated separately.</CardDescription></CardHeader><CardContent><Table><TableHeader><TableRow><TableHead>Day</TableHead><TableHead>Recorded</TableHead><TableHead>Human</TableHead><TableHead>Agent</TableHead><TableHead>Credited</TableHead></TableRow></TableHeader><TableBody>{project.rollups.map((rollup) => <TableRow key={rollup.day}><TableCell>{rollup.day}</TableCell><TableCell>{formatDuration(rollup.human_seconds + rollup.agent_seconds)}</TableCell><TableCell>{formatDuration(rollup.human_seconds)}</TableCell><TableCell>{formatDuration(rollup.agent_seconds)}</TableCell><TableCell>{formatDuration(rollup.total_seconds)}</TableCell></TableRow>)}</TableBody></Table></CardContent></Card>}
   </section>
 }

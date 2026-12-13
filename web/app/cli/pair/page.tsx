@@ -21,7 +21,9 @@ export default function CliPairPage() {
       })
       if (response.status === 401) {
         const continuePath = `${window.location.pathname}${window.location.search}`
-        window.location.assign(`/login?and=${encodeURIComponent(continuePath)}`)
+        const loginUrl = new URL("/login", window.location.origin)
+        loginUrl.searchParams.set("and", continuePath)
+        window.location.assign(loginUrl.toString())
         return
       }
       setStatus(response.ok ? "approved" : "error")

@@ -3,6 +3,7 @@
 import { useState } from "react"
 import { ChartContainer, ChartLegend, ChartLegendContent, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
 import { Bar, CartesianGrid, ComposedChart, Line, XAxis, YAxis } from "recharts"
+import { parseTimestamp } from "@/lib/local-time"
 
 const chartConfig = {
   human: { label: "Human time", color: "#22c55e" },
@@ -54,7 +55,10 @@ export function ActivityOverviewChart({ data }: { data: ActivityOverviewPoint[] 
       <YAxis yAxisId="score" orientation="right" domain={[0, 100]} ticks={[0, 50, 100]} tickFormatter={(value) => `${value}%`} tickLine={false} axisLine={false} tickMargin={8} width={40} />
       <ChartTooltip cursor={false} content={<ChartTooltipContent labelFormatter={(_, payload) => {
         const point: ActivityOverviewPoint | undefined = payload[0]?.payload
-        return point ? `${point.title} · #${point.id} · ${point.harness.replaceAll("-", " ")} · ${new Date(point.startedAt).toLocaleString()}` : ""
+        if (!point) return ""
+        const date = parseTimestamp(point.startedAt)
+        const localTime = Number.isNaN(date.getTime()) ? "Date unavailable" : date.toLocaleString()
+        return `${point.title} · #${point.id} · ${point.harness.replaceAll("-", " ")} · ${localTime}`
       }} />} />
       <Bar yAxisId="time" dataKey="human" stackId="time" barSize={14} fill="var(--color-human)" radius={[3, 3, 0, 0]} />
       <Bar yAxisId="time" dataKey="agent" stackId="time" barSize={14} fill="var(--color-agent)" radius={[3, 3, 0, 0]} />

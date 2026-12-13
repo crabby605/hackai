@@ -10,9 +10,10 @@ import { DASHBOARD_SYNC_EVENT } from "@/components/dashboard-live-updates"
 import { TechnologyMark } from "@/components/technology-mark"
 import { ChartContainer, type ChartConfig } from "@/components/ui/chart"
 import { Bar, BarChart, CartesianGrid, Tooltip, XAxis, YAxis } from "recharts"
+import { parseTimestamp } from "@/lib/local-time"
 
 type Range = "7d" | "30d" | "today" | "all" | "custom"
-type UsageSnapshot = { usage: DashboardUsage; partial: boolean; range: Range; rangeBounds: ReturnType<typeof bounds> }
+type UsageSnapshot = { usage: DashboardUsage; partial: boolean }
 const harnessColors: Record<string, string> = { "claude code": "#d97757", codex: "#8b75e5", "gemini cli": "#4285f4", opencode: "#9ca3af", cursor: "#22c55e", windsurf: "#38bdf8", aider: "#f59e0b" }
 const usageTrendConfig = {
   credited: { label: "Human credit" },
@@ -40,18 +41,15 @@ export function DashboardUsageOverview({ initial, initialPartial = false, demo =
   const [snapshot, setSnapshot] = useState<UsageSnapshot>(() => ({
     usage: initial,
     partial: initialPartial,
-    range: "7d" as Range,
-    rangeBounds: bounds("7d", 7),
   }))
-  const { usage, range, rangeBounds } = snapshot
+  const rangeBounds = bounds(selectedRange, customDays)
+  const usage = demo ? getDemoUsage(rangeBounds.from, rangeBounds.to) : snapshot.usage
+  const range = selectedRange
+  const partial = demo ? false : snapshot.partial
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(false)
   useEffect(() => {
-    if (demo) {
-      const selected = bounds(selectedRange, customDays)
-      setSnapshot({ usage: getDemoUsage(selected.from, selected.to), range: selectedRange, rangeBounds: selected, partial: false })
-      return
-    }
+    if (demo) return
 
     let request: AbortController | undefined
     const refreshUsage = async () => {
@@ -75,7 +73,7 @@ export function DashboardUsageOverview({ initial, initialPartial = false, demo =
         })
         if (!response.ok) throw new Error("Unable to load dashboard activity")
         const next: DashboardUsage = await response.json()
-        if (!controller.signal.aborted) setSnapshot({ usage: next, range: selectedRange, rangeBounds: selected, partial: false })
+        if (!controller.signal.aborted) setSnapshot({ usage: next, partial: false })
       } catch {
         if (!controller.signal.aborted) setError(true)
       } finally {
@@ -110,7 +108,7 @@ export function DashboardUsageOverview({ initial, initialPartial = false, demo =
     const hasDailyRollups = (usage.days?.length ?? 0) > 0
     const byDay = new Map((usage.days ?? []).map(day => [day.day, day]))
     if (!hasDailyRollups) for (const session of sessions) {
-      const date = new Date(session.started_at)
+      const date = parseTimestamp(session.started_at)
       if (Number.isNaN(date.getTime())) continue
       const key = localDay(date)
       const existing = byDay.get(key)
@@ -129,12 +127,12 @@ export function DashboardUsageOverview({ initial, initialPartial = false, demo =
     const firstDay = range === "all"
       ? localDay(recentStart)
       : rangeBounds.from == null
-        ? (usage.days ?? []).at(0)?.day ?? sessions.map(session => localDay(new Date(session.started_at))).sort()[0]
+        ? (usage.days ?? []).at(0)?.day ?? sessions.map(session => localDay(parseTimestamp(session.started_at))).sort()[0]
         : localDay(new Date(rangeBounds.from))
     const lastDay = range === "all"
       ? latestLocalDay
       : rangeBounds.to == null
-        ? (usage.days ?? []).at(-1)?.day ?? sessions.map(session => localDay(new Date(session.started_at))).sort().at(-1)
+        ? (usage.days ?? []).at(-1)?.day ?? sessions.map(session => localDay(parseTimestamp(session.started_at))).sort().at(-1)
         : localDay(new Date(rangeBounds.to - 1))
     if (!firstDay || !lastDay) return []
     const start = new Date(`${firstDay}T12:00:00`)
@@ -199,7 +197,7 @@ export function DashboardUsageOverview({ initial, initialPartial = false, demo =
   return <div className="dashboard-usage" data-range={range} aria-busy={loading}>
     <section className="usage-hero" aria-labelledby="usage-title">
       <header className="usage-heading">
-        <div><div className="usage-heading-kicker"><p className="usage-eyebrow">WORKSPACE / OVERVIEW</p><div className="usage-heading-status">{demo && <span>Demo data</span>}<span>{loading ? "Updating" : error ? "Couldn’t refresh. Showing the last update." : syncLabel}</span></div></div><ActivityHeading id="usage-title">Activity</ActivityHeading><p>{snapshot.partial ? "Recent sessions · partial data" : rangeLabel} · {usage.session_count} {usage.session_count === 1 ? "session" : "sessions"}</p>
+        <div><div className="usage-heading-kicker"><p className="usage-eyebrow">WORKSPACE / OVERVIEW</p><div className="usage-heading-status">{demo && <span>Demo data</span>}<span>{loading ? "Updating" : error ? "Couldn’t refresh. Showing the last update." : syncLabel}</span></div></div><ActivityHeading id="usage-title">Activity</ActivityHeading><p>{partial ? "Recent sessions · partial data" : rangeLabel} · {usage.session_count} {usage.session_count === 1 ? "session" : "sessions"}</p>
           {(usage.main_language || usage.auxiliary_languages.length > 0) && <div className="usage-language-identity" aria-label="Languages used in this range">
             {usage.main_language && <span><TechnologyMark kind="language" value={usage.main_language} className="size-4"/>{usage.main_language}</span>}
             {usage.auxiliary_languages.map(language => <span key={language}><TechnologyMark kind="language" value={language} className="size-4"/>{language}</span>)}

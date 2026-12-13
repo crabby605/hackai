@@ -2,6 +2,7 @@ import { notFound } from "next/navigation"
 import { getJson } from "@/app/lib/api"
 import { SearchableRows } from "@/components/searchable-rows"
 import { TableCell } from "@/components/ui/table"
+import { LocalizedDateTime } from "@/components/localized-date-time"
 
 type Me = { is_admin: boolean; is_ultra_admin?: boolean }
 type Entry = { id: number; action: string; details: Record<string, unknown> | null; ip_address: string | null; user_agent: string | null; created_at: string; actor_username: string | null; target_username: string | null }
@@ -23,14 +24,14 @@ export default async function AdminAuditPage({ searchParams }: { searchParams: P
     <div className="mt-6"><SearchableRows label="Search audit log" headers={["When", "Actor", "Action", "Target", "Details", "Origin"]} rows={entries.map(entry => ({
       id: String(entry.id),
       search: [entry.created_at, entry.actor_username, entry.action, entry.target_username, JSON.stringify(entry.details), entry.ip_address, entry.user_agent].join(" "),
-      content: <><TableCell>{new Date(entry.created_at).toLocaleString()}</TableCell><TableCell>{entry.actor_username ?? "Deleted account"}</TableCell><TableCell className="font-medium">{entry.action}</TableCell><TableCell>{entry.target_username ?? "—"}</TableCell><TableCell><code className="text-xs">{entry.details ? JSON.stringify(entry.details) : "—"}</code></TableCell><TableCell><span>{entry.ip_address ?? "—"}</span>{entry.user_agent && <small className="block max-w-xs truncate" title={entry.user_agent}>{entry.user_agent}</small>}</TableCell></>,
+      content: <><TableCell><LocalizedDateTime value={entry.created_at} /></TableCell><TableCell>{entry.actor_username ?? "Deleted account"}</TableCell><TableCell className="font-medium">{entry.action}</TableCell><TableCell>{entry.target_username ?? "—"}</TableCell><TableCell><code className="text-xs">{entry.details ? JSON.stringify(entry.details) : "—"}</code></TableCell><TableCell><span>{entry.ip_address ?? "—"}</span>{entry.user_agent && <small className="block max-w-xs truncate" title={entry.user_agent}>{entry.user_agent}</small>}</TableCell></>,
     }))} /></div>
     {!entries.length && <p className="mt-4 text-sm text-muted-foreground">No audit events recorded yet.</p>}
     {result?.next_after_id && <a className="mt-4 inline-flex rounded-lg border px-4 py-2 text-sm hover:bg-muted" href={`/admin/audit?after_id=${result.next_after_id}`}>Load older events</a>}
     <section className="mt-10"><div className="section-heading"><div><h2>YSWS review access</h2><p>Every reviewer lookup of a shared project summary, with reviewer, program, project, target account, time, and request origin.</p></div></div>
       <div className="mt-3"><SearchableRows label="Search YSWS review access" headers={["When", "Reviewer", "Program", "Project", "Account reviewed", "Origin"]} rows={(reviews?.entries ?? []).map(entry => ({
         id: String(entry.id), search: [entry.accessed_at, entry.reviewer, entry.program, entry.project, entry.subject, entry.ip_address, entry.user_agent].join(" "),
-        content: <><TableCell>{new Date(entry.accessed_at).toLocaleString()}</TableCell><TableCell>{entry.reviewer}</TableCell><TableCell>{entry.program}</TableCell><TableCell>{entry.project ?? "Program overview"}</TableCell><TableCell>{entry.subject}</TableCell><TableCell><span>{entry.ip_address ?? "—"}</span>{entry.user_agent && <small className="block max-w-xs truncate" title={entry.user_agent}>{entry.user_agent}</small>}</TableCell></>,
+        content: <><TableCell><LocalizedDateTime value={entry.accessed_at} /></TableCell><TableCell>{entry.reviewer}</TableCell><TableCell>{entry.program}</TableCell><TableCell>{entry.project ?? "Program overview"}</TableCell><TableCell>{entry.subject}</TableCell><TableCell><span>{entry.ip_address ?? "—"}</span>{entry.user_agent && <small className="block max-w-xs truncate" title={entry.user_agent}>{entry.user_agent}</small>}</TableCell></>,
       }))} /></div>
       {!reviews?.entries.length && <p className="mt-4 text-sm text-muted-foreground">No project review access recorded yet.</p>}
       {reviews?.next_after_id && <a className="mt-4 inline-flex rounded-lg border px-4 py-2 text-sm hover:bg-muted" href={`/admin/audit?review_after=${reviews.next_after_id}`}>Load older review access</a>}

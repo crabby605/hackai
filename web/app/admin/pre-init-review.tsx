@@ -4,6 +4,7 @@ import { useMemo, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
+import { LocalizedDateTime } from "@/components/localized-date-time"
 
 export type PreInitEpisode = {
   id: number; user_id: number; username: string; display_name: string | null
@@ -68,7 +69,7 @@ export function PreInitReview({ initialItems }: { initialItems: PreInitEpisode[]
       {visibleGroups.length ? <div className="mt-3 space-y-2">{visibleGroups.map(group => <details key={`${group.owner.user_id}-${group.owner.project_name}-${group.owner.harness ?? "other"}`} className="rounded-xl border bg-card">
         <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden"><span className="min-w-0"><a className="font-medium underline" href={`/admin/users/${encodeURIComponent(group.owner.user_id)}`} onClick={event => event.stopPropagation()}>{group.owner.display_name ?? group.owner.username}</a><span className="text-muted-foreground"> · {group.owner.project_name} · {group.owner.harness ?? "Unknown harness"}</span></span><span className="flex shrink-0 items-center gap-3 text-sm"><span>{group.items.length} {group.items.length === 1 ? "session" : "sessions"}</span><strong className="pending-review-label tabular-nums">{duration(group.held)} held</strong></span></summary>
         <div className="divide-y border-t">{group.items.sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at)).map(item => <div key={item.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <div className="min-w-0"><p className="font-medium">{item.session_titles.join(" · ") || "Untitled session"}</p><p className="text-xs text-muted-foreground">{new Date(item.started_at).toLocaleString()} · {duration(item.human_seconds)} human · {duration(item.agent_seconds)} agent</p><p className="text-xs pending-review-label">Imported · {duration(item.candidate_credit_seconds)} awaits review</p></div>
+          <div className="min-w-0"><p className="font-medium">{item.session_titles.join(" · ") || "Untitled session"}</p><p className="text-xs text-muted-foreground"><LocalizedDateTime value={item.started_at} /> · {duration(item.human_seconds)} human · {duration(item.agent_seconds)} agent</p><p className="text-xs pending-review-label">Imported · {duration(item.candidate_credit_seconds)} awaits review</p></div>
           <div className="flex gap-2"><Button size="sm" variant="outline" disabled={pending === item.id} onClick={() => decide(item, "reject")}>{pending === item.id ? "Saving…" : "Reject"}</Button><Button size="sm" disabled={pending === item.id} onClick={() => decide(item, "approve")}>{pending === item.id ? "Saving…" : "Approve human time"}</Button></div>
         </div>)}</div>
       </details>)}</div> : <p className="mt-3 text-sm text-muted-foreground">No imported sessions match “{query}”.</p>}
