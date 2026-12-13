@@ -21,6 +21,12 @@ const nextConfig = {
     config.resolve.alias["@"] = __dirname
     return config
   },
+  async redirects() {
+    return [
+      { source: "/sessions", destination: "/struggles", permanent: true },
+      { source: "/sessions/:path*", destination: "/struggles/:path*", permanent: true },
+    ]
+  },
   async rewrites() {
     return [
       { source: "/auth/:path*", destination: `${apiUrl}/auth/:path*` },
