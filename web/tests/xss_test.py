@@ -1,27 +1,32 @@
 #!/usr/bin/env python3
 """XSS corpus test for HackAI.
 
-Injects synthetic, non-sensitive XSS payloads via the Rust API endpoints and
-verifies that every server-rendered page reflects them HTML-encoded, never as
-raw executable HTML/JS. Reports PASS/FAIL per payload per page.
+Injects synthetic XSS payloads into the authenticated WakaTime-compatible
+heartbeat endpoint, then checks server-rendered pages for raw executable
+reflection. Requires a disposable local API key; production API targets are
+rejected by default.
 
 Requires both servers running before execution:
     Rust Axum API   -> http://127.0.0.1:3000
     Next.js WebUI   -> http://localhost:3001
 
 Usage:
-    python3 web/tests/xss_test.py
+    HACKAI_XSS_TOKEN=<disposable-local-key> python3 web/tests/xss_test.py
 
 Stdlib only (urllib, json, html). No external dependencies.
 """
+import base64
+import hashlib
 import html
+import ipaddress
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 API = os.environ.get("HACKAI_XSS_API", "http://127.0.0.1:3000")
 UI = os.environ.get("HACKAI_XSS_UI", "http://127.0.0.1:3001")
@@ -40,6 +45,23 @@ MARKERS = [
 ]
 
 TIMEOUT = 8
+API_TOKEN = os.environ.get("HACKAI_XSS_TOKEN", "")
+
+
+def require_local_api():
+    """Keep synthetic XSS records out of production unless explicitly opted in."""
+    host = (urlparse(API).hostname or "").lower()
+    try:
+        is_loopback = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        is_loopback = host == "localhost"
+    if not is_loopback and os.environ.get("HACKAI_XSS_ALLOW_REMOTE") != "1":
+        raise RuntimeError(
+            "refusing to inject synthetic payloads into a non-local API; "
+            "use a loopback HACKAI_XSS_API or explicitly set HACKAI_XSS_ALLOW_REMOTE=1"
+        )
+    if not API_TOKEN:
+        raise RuntimeError("set HACKAI_XSS_TOKEN to a disposable local API key")
 
 
 def http(method, url, body=None, headers=None):
@@ -77,16 +99,15 @@ def is_executable(payload):
     return any(marker in low for marker in MARKERS)
 
 
-def inject(api, payload):
-    """Best-effort injection of payload into text fields via the API."""
-    results = {}
-
-    # POST /v1/events with kind
-    st, body, _ = http("POST", f"{api}/v1/events", {"kind": payload})
-    results["events"] = (st, body)
-
-    # POST WakaTime heartbeats.bulk with payload across text fields.
+def inject(api, payload, index):
+    """Insert a synthetic payload through the authenticated WakaTime API."""
+    # /v1/events only accepts an enum kind, so arbitrary text must go through
+    # a text-bearing endpoint. WakaTime accepts Basic auth with the API key as
+    # the username and requires both a timestamp and a dedupe key.
+    digest = hashlib.sha256(f"{index}:{payload}".encode("utf-8")).hexdigest()
     batch = [{
+        "time": time.time(),
+        "dedupe_key": f"hackai-xss-{digest}",
         "category": payload,
         "language": payload,
         "editor": payload,
@@ -96,10 +117,13 @@ def inject(api, payload):
         "machine_hash": payload,
         "operating_system": payload,
     }]
-    st, body, _ = http("POST", f"{api}/api/hackatime/v1/users/current/heartbeats.bulk", batch)
-    results["heartbeats.bulk"] = (st, body)
-
-    return results
+    credential = base64.b64encode(API_TOKEN.encode("utf-8")).decode("ascii")
+    return http(
+        "POST",
+        f"{api}/api/hackatime/v1/users/current/heartbeats.bulk",
+        batch,
+        {"Authorization": f"Basic {credential}"},
+    )
 
 
 def check_payload_on_page(body, payload):
@@ -121,17 +145,36 @@ def check_payload_on_page(body, payload):
 
 
 def main():
+    try:
+        require_local_api()
+    except RuntimeError as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 2
+
     with CORPUS.open(encoding="utf-8") as f:
         corpus = json.load(f)
 
     records = []
 
     # --- 1. Inject every payload into text fields via the API ---
+    injection_failures = []
+    injection_accepted = 0
+    injection_rejected_as_invalid = 0
+    injection_count = 0
     for group, items in corpus.items():
         for item in items:
             payload = item["payload"]
-            results = inject(API, payload)
-            records.append(("inject", item["id"], payload, group, results))
+            status, body, _ = inject(API, payload, injection_count)
+            injection_count += 1
+            records.append(("inject", item["id"], payload, group, status, body))
+            if status == 201:
+                injection_accepted += 1
+            elif status == 400 and "\x00" in payload:
+                # PostgreSQL text cannot contain NUL; a clear client error is
+                # the expected safe rejection for this one corpus case.
+                injection_rejected_as_invalid += 1
+            else:
+                injection_failures.append((item["id"], status, body))
 
     # --- 2. Build the page list, including profile paths with payload as username ---
     pages = list(PAGES)
@@ -159,10 +202,9 @@ def main():
     fails = [r for r in records if r[0] == "page" and r[5] is False]
     page_checks = [r for r in records if r[0] == "page"]
     api_unavailable = [
-        (r[1], endpoint)
+        (r[1], "heartbeats.bulk")
         for r in records if r[0] == "inject"
-        for endpoint, result in r[4].items()
-        if result[0] is None
+        if r[4] is None
     ]
     page_unavailable = sorted({
         (r[2], r[7]) for r in records
@@ -178,21 +220,11 @@ def main():
     print(f"Payloads:   {sum(len(v) for v in corpus.values())}")
     print(f"Pages:      {len(seen_pages)}")
     print(f"Page checks:{len(page_checks)}  PASS: {len(page_checks) - len(fails)}  FAIL: {len(fails)}")
-    print(f"Unavailable API injections: {len(api_unavailable)}; unavailable pages: {len(page_unavailable)}")
-    print("-" * 72)
-
-    for r in records:
-        if r[0] == "inject":
-            _, pid, payload, group, results = r
-            ev = results.get("events", (None, ""))[0]
-            hb = results.get("heartbeats.bulk", (None, ""))[0]
-            print(f"[inject] {pid:22} [{group:18}] /v1/events={ev} heartbeats.bulk={hb} :: {payload!r}")
-        else:
-            _, pid, page, group, payload, passed, detail, pstatus = r
-            flag = "PASS" if passed else "FAIL"
-            print(f"[{flag}] {pid:22} on {page:28} [{group:18}] {pstatus:14} :: {detail}")
-
-    print("-" * 72)
+    print(
+        f"API accepted: {injection_accepted}/{injection_count}; "
+        f"rejected invalid NUL: {injection_rejected_as_invalid}; "
+        f"unavailable requests: {len(api_unavailable)}"
+    )
     if fails:
         print(f"RESULT: {len(fails)} FAILURE(S) — raw executable payload leaked:")
         for r in fails:
@@ -200,15 +232,16 @@ def main():
             print(f"  - {pid} on {page} [{group}]: {detail} :: {payload!r}")
     else:
         print("RESULT: ALL PASS — no raw executable payload reflected on any page.")
-    if api_unavailable:
-        print("API injection could not run: one or more API requests failed to connect.")
+    if injection_failures:
+        print(f"API injection failures: {len(injection_failures)}")
+        for pid, status, body in injection_failures:
+            print(f"  - {pid}: HTTP {status}; {body[:200]}")
     if page_unavailable:
-        print("Page checks could not run:")
+        print("Unavailable pages:")
         for page, status in page_unavailable:
             print(f"  - {page}: {status}")
     print("=" * 72)
-
-    return 1 if fails or api_unavailable or page_unavailable else 0
+    return 1 if fails or injection_failures or page_unavailable else 0
 
 
 if __name__ == "__main__":

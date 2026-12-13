@@ -40,6 +40,8 @@ ships it; do not rely on commit history as release notes.
 
 ### Fixed
 
+- Reject NUL bytes in WakaTime-compatible heartbeat text fields with HTTP 400,
+  instead of surfacing a PostgreSQL text error as HTTP 500.
 - CLI browser pairing now transfers the one-time installation credential to
   the polling CLI atomically, instead of consuming an approved pairing before
   the token could be returned.

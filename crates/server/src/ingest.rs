@@ -157,9 +157,7 @@ async fn waka_heartbeats_bulk(
             .get("time")
             .and_then(|v| v.as_f64())
             .ok_or(StatusCode::BAD_REQUEST)?;
-        let dedupe_key = record
-            .get("dedupe_key")
-            .and_then(|v| v.as_str())
+        let dedupe_key = heartbeat_text(record, "dedupe_key")?
             .ok_or(StatusCode::BAD_REQUEST)?
             .to_string();
 
@@ -174,21 +172,21 @@ async fn waka_heartbeats_bulk(
         .bind(user_id)
         .bind(time)
         .bind(dedupe_key)
-        .bind(record.get("category").and_then(|v| v.as_str()))
-        .bind(record.get("language").and_then(|v| v.as_str()))
-        .bind(record.get("editor").and_then(|v| v.as_str()))
+        .bind(heartbeat_text(record, "category")?)
+        .bind(heartbeat_text(record, "language")?)
+        .bind(heartbeat_text(record, "editor")?)
         .bind(record.get("is_write").and_then(|v| v.as_bool()))
         .bind(record.get("line_additions").and_then(|v| v.as_i64()).map(|v| v as i32))
         .bind(record.get("line_deletions").and_then(|v| v.as_i64()).map(|v| v as i32))
-        .bind(record.get("ai_model").and_then(|v| v.as_str()))
-        .bind(record.get("ai_session").and_then(|v| v.as_str()))
+        .bind(heartbeat_text(record, "ai_model")?)
+        .bind(heartbeat_text(record, "ai_session")?)
         .bind(record.get("ai_prompt_length").and_then(|v| v.as_i64()).map(|v| v as i32))
         .bind(record.get("ai_line_changes").and_then(|v| v.as_i64()).map(|v| v as i32))
         .bind(record.get("human_line_changes").and_then(|v| v.as_i64()).map(|v| v as i32))
-        .bind(record.get("source").and_then(|v| v.as_str()).unwrap_or("hackai"))
-        .bind(record.get("source_type").and_then(|v| v.as_str()).unwrap_or("manual"))
-        .bind(record.get("machine_hash").and_then(|v| v.as_str()))
-        .bind(record.get("operating_system").and_then(|v| v.as_str()))
+        .bind(heartbeat_text(record, "source")?.unwrap_or("hackai"))
+        .bind(heartbeat_text(record, "source_type")?.unwrap_or("manual"))
+        .bind(heartbeat_text(record, "machine_hash")?)
+        .bind(heartbeat_text(record, "operating_system")?)
         .execute(&mut *tx)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -198,6 +196,20 @@ async fn waka_heartbeats_bulk(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(StatusCode::CREATED)
+}
+
+/// PostgreSQL text values cannot contain NUL bytes. Reject such heartbeat
+/// fields as malformed input instead of turning a database constraint error
+/// into an HTTP 500.
+fn heartbeat_text<'a>(
+    record: &'a serde_json::Value,
+    field: &str,
+) -> Result<Option<&'a str>, StatusCode> {
+    let value = record.get(field).and_then(serde_json::Value::as_str);
+    if value.is_some_and(|text| text.contains('\0')) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(value)
 }
 
 async fn get_or_create_user(
@@ -222,5 +234,28 @@ async fn get_or_create_user(
             .await?;
             Ok(row.try_get::<i64, _>("id")?)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::heartbeat_text;
+    use axum::http::StatusCode;
+    use serde_json::json;
+
+    #[test]
+    fn heartbeat_text_rejects_postgres_nul_values() {
+        let record = json!({ "category": "bad\0value" });
+        assert_eq!(
+            heartbeat_text(&record, "category"),
+            Err(StatusCode::BAD_REQUEST)
+        );
+    }
+
+    #[test]
+    fn heartbeat_text_preserves_valid_optional_values() {
+        let record = json!({ "category": "Rust" });
+        assert_eq!(heartbeat_text(&record, "category"), Ok(Some("Rust")));
+        assert_eq!(heartbeat_text(&record, "editor"), Ok(None));
     }
 }
