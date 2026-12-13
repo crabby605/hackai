@@ -4,6 +4,7 @@ import { cookies, headers } from "next/headers"
 // This module is server-only. Keep server rendering on the local/private API
 // route instead of sending authenticated requests back through the public edge.
 const API_BASE = process.env.INTERNAL_API_URL || "http://127.0.0.1:3000"
+const API_REQUEST_TIMEOUT_MS = 10_000
 
 // HTTPS sets __Host-hackai_session (Secure); local HTTP sets hackai_session
 // (non-Secure). Read/send whichever cookie the browser actually holds.
@@ -78,6 +79,7 @@ export async function getJsonResult<T>(path: string): Promise<ApiResult<T>> {
     const res = await fetch(`${API_BASE}${path}`, {
       headers: reqHeaders,
       cache: "no-store",
+      signal: AbortSignal.timeout(API_REQUEST_TIMEOUT_MS),
     })
     if (!res.ok) return { ok: false, status: res.status }
     return { ok: true, data: await res.json() as T }
