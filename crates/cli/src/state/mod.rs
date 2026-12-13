@@ -421,6 +421,10 @@ fn open_state_file_locked(directory: &Path, name: &str, nonblocking: bool) -> io
         };
         let mut options = fs::OpenOptions::new();
         options.write(true).append(true);
+        // Windows' LockFileEx needs a read or write-data handle. An
+        // append-only handle is insufficient and fails with ERROR_ACCESS_DENIED.
+        #[cfg(windows)]
+        options.read(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -3383,6 +3387,7 @@ mod tests {
             serde_json::json!({"id":"paused","occurred_at":start-1,"source":"Codex","session":"test"}),
         ];
         assert_eq!(super::append_normalized_events(&root, &events)?, 1);
+        drop(db);
         fs::remove_dir_all(root)?;
         Ok(())
     }

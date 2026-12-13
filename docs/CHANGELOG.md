@@ -4,6 +4,13 @@ This is the human-readable record of changes that affect users, deployments,
 data collection, or the public API. Add an entry here in the same change that
 ships it; do not rely on commit history as release notes.
 
+## 0.4.10
+
+### Fixed
+
+- Open Windows state-log handles with the access required by native file locks.
+- Close the pause-history test database before deleting its temporary directory.
+
 ## 0.4.9
 
 ### Fixed
