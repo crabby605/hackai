@@ -1,8 +1,10 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useSyncExternalStore } from "react"
 
 type Display = "date" | "time" | "datetime"
+
+const subscribeToTimeZone = () => () => {}
 
 function parseTimestamp(value: string) {
   if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return new Date(`${value}T12:00:00`)
@@ -14,9 +16,11 @@ function format(value: string, display: Display, timeZone?: string) {
   const date = parseTimestamp(value)
   if (Number.isNaN(date.getTime())) return "Date unavailable"
   if (display === "time") return new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", timeZone }).format(date)
-  const currentYear = new Date().getFullYear()
+  const yearOptions: Intl.DateTimeFormatOptions = { year: "numeric", timeZone }
+  const currentYear = Number(new Intl.DateTimeFormat("en", yearOptions).format(new Date()))
   const dateOptions: Intl.DateTimeFormatOptions = { day: "numeric", month: "short", timeZone }
-  if (date.getFullYear() !== currentYear) dateOptions.year = "numeric"
+  const dateYear = Number(new Intl.DateTimeFormat("en", yearOptions).format(date))
+  if (dateYear !== currentYear) dateOptions.year = "numeric"
   const dateText = new Intl.DateTimeFormat(undefined, dateOptions).format(date)
   if (display === "date") return dateText
   const timeText = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", timeZone }).format(date)
@@ -24,9 +28,12 @@ function format(value: string, display: Display, timeZone?: string) {
 }
 
 export function LocalizedDateTime({ value, display = "datetime", className }: { value: string; display?: Display; className?: string }) {
-  const [ready, setReady] = useState(false)
-  useEffect(() => setReady(true), [])
+  const timeZone = useSyncExternalStore(
+    subscribeToTimeZone,
+    () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+    () => "UTC",
+  )
   return <time dateTime={value} className={className} suppressHydrationWarning>
-    {ready ? format(value, display) : format(value, display, "UTC")}
+    {format(value, display, timeZone)}
   </time>
 }
