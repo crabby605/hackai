@@ -51,6 +51,7 @@ export default async function LoginPage({
       </h1>
       <Button
         render={<a href={`/auth/login?continue=${continueUrl}`} />}
+        nativeButton={false}
         size="lg"
       >
         Continue <span>→</span>

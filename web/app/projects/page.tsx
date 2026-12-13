@@ -49,7 +49,7 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
         <h1 style={{ fontSize: "1.75rem", letterSpacing: "-0.04em", margin: "0 0 1rem" }}>
           Sign in to see your projects.
         </h1>
-        <Button size="lg" render={<a href="/login" />}>Sign in <span>→</span></Button>
+        <Button size="lg" nativeButton={false} render={<a href="/login" />}>Sign in <span>→</span></Button>
       </section>
     )
   }
@@ -60,7 +60,7 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
         <p className="eyebrow">Projects unavailable</p>
         <h1>Your data is safe.</h1>
         <p>Your project summary is temporarily unavailable. Please try again in a moment.</p>
-        <Button variant="outline" render={<a href="/projects" />}>Try again</Button>
+        <Button variant="outline" nativeButton={false} render={<a href="/projects" />}>Try again</Button>
       </section>
     )
   }

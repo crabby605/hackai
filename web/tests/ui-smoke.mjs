@@ -1,5 +1,5 @@
-// Run against a local development server (which supplies preview data):
-// PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs node web/tests/ui-smoke.mjs
+// Run against `bun run dev:demo` on localhost:3001. Install Chromium once
+// with `bunx playwright install chromium`; CHROMIUM_PATH can select a system browser.
 import assert from "node:assert/strict"
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright")
 const browser = await chromium.launch({

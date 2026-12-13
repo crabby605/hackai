@@ -217,7 +217,7 @@ export function DashboardUsageOverview({ initial, initialPartial = false, demo =
           </div>}
           {(hasChartActivity || (range === "today" && chartData.length > 0)) ? <>
             <div className="usage-chart-heading"><span>{range === "today" ? "Active minutes by hour" : range === "all" ? "You vs. agent · last 30 days" : "You vs. agent"}</span>{range === "today" && peakActivity && <span>Peak · {peakActivity.label}</span>}</div>
-            <ChartContainer config={usageTrendConfig} className="h-full w-full min-h-0" initialDimension={{ width: 640, height: 180 }}><BarChart key={`${range}-${rangeBounds.from}-${rangeBounds.to}`} accessibilityLayer data={chartData} barGap={4} margin={{ top: 10, right: 12, bottom: 0, left: 4 }}>
+            <ChartContainer config={usageTrendConfig} className="h-full w-full min-h-0"><BarChart key={`${range}-${rangeBounds.from}-${rangeBounds.to}`} accessibilityLayer data={chartData} barGap={4} margin={{ top: 10, right: 12, bottom: 0, left: 4 }}>
               <defs>
                 <pattern id={`${chartId}-pending-review`} width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
                   <rect width="8" height="8" fill="#473119" />

@@ -66,7 +66,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   return (
     <html lang="en" className={cn("dark font-sans")}>
       <body>
-        <WorkspaceShell hasSession={Boolean((cookie || localApiPreview) && viewer)} sidebar={
+        <WorkspaceShell hasSession={Boolean(cookie && viewer)} sidebar={
           <Sidebar className="workspace-sidebar" collapsible="icon">
             <SidebarHeader>
               <SidebarMenu>
