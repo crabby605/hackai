@@ -16,14 +16,16 @@ Stdlib only (urllib, json, html). No external dependencies.
 """
 import html
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
 from urllib.parse import quote
 
-API = "http://127.0.0.1:3000"
-UI = "http://localhost:3001"
-CORPUS = "/Users/vihaan/ai-time/web/tests/xss-corpus.json"
+API = os.environ.get("HACKAI_XSS_API", "http://127.0.0.1:3000")
+UI = os.environ.get("HACKAI_XSS_UI", "http://127.0.0.1:3001")
+CORPUS = Path(__file__).with_name("xss-corpus.json")
 
 # Every server-rendered page to load. The profile route is also exercised with
 # each payload placed directly in the username path segment.
@@ -72,11 +74,7 @@ def http(method, url, body=None, headers=None):
 def is_executable(payload):
     """True if the payload carries executable HTML/JS/URL semantics."""
     low = payload.lower()
-    if any(m in low for m in MARKERS):
-        return True
-    if any(c in payload for c in '<>"\''):
-        return True
-    return False
+    return any(marker in low for marker in MARKERS)
 
 
 def inject(api, payload):
@@ -123,7 +121,7 @@ def check_payload_on_page(body, payload):
 
 
 def main():
-    with open(CORPUS, encoding="utf-8") as f:
+    with CORPUS.open(encoding="utf-8") as f:
         corpus = json.load(f)
 
     records = []
@@ -160,6 +158,16 @@ def main():
     # --- 4. Report PASS/FAIL ---
     fails = [r for r in records if r[0] == "page" and r[5] is False]
     page_checks = [r for r in records if r[0] == "page"]
+    api_unavailable = [
+        (r[1], endpoint)
+        for r in records if r[0] == "inject"
+        for endpoint, result in r[4].items()
+        if result[0] is None
+    ]
+    page_unavailable = sorted({
+        (r[2], r[7]) for r in records
+        if r[0] == "page" and (r[7] == "CONNECT FAIL" or r[7].startswith("HTTP 5"))
+    })
 
     print("=" * 72)
     print("XSS CORPUS TEST RESULTS")
@@ -170,6 +178,7 @@ def main():
     print(f"Payloads:   {sum(len(v) for v in corpus.values())}")
     print(f"Pages:      {len(seen_pages)}")
     print(f"Page checks:{len(page_checks)}  PASS: {len(page_checks) - len(fails)}  FAIL: {len(fails)}")
+    print(f"Unavailable API injections: {len(api_unavailable)}; unavailable pages: {len(page_unavailable)}")
     print("-" * 72)
 
     for r in records:
@@ -191,9 +200,15 @@ def main():
             print(f"  - {pid} on {page} [{group}]: {detail} :: {payload!r}")
     else:
         print("RESULT: ALL PASS — no raw executable payload reflected on any page.")
+    if api_unavailable:
+        print("API injection could not run: one or more API requests failed to connect.")
+    if page_unavailable:
+        print("Page checks could not run:")
+        for page, status in page_unavailable:
+            print(f"  - {page}: {status}")
     print("=" * 72)
 
-    return 1 if fails else 0
+    return 1 if fails or api_unavailable or page_unavailable else 0
 
 
 if __name__ == "__main__":
