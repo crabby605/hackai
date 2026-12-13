@@ -7,7 +7,11 @@ use hackai_schema::{
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::{
+    fs::File,
+    io::{self, BufRead, BufReader},
+    path::Path,
+};
 
 /// Hard input bounds prevent a hostile or corrupted transcript from consuming
 /// unbounded memory before features are extracted.
@@ -17,6 +21,9 @@ pub const MAX_JSONL_RECORDS: usize = 100_000;
 // accepting current real-world rollouts (the largest observed one was 4.8
 // MiB).
 pub const MAX_JSONL_LINE_BYTES: usize = 8 * 1_024 * 1_024;
+/// A single Codex rollout can grow for months. Stream it with a separate
+/// record bound instead of rejecting it solely because the file is large.
+const MAX_CODEX_FILE_RECORDS: usize = 2_000_000;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ParseError {
@@ -34,6 +41,10 @@ pub enum ParseError {
     LineTooLong { line: usize },
     #[error("could not read OpenCode database: {0}")]
     OpenCodeDatabase(String),
+    #[error("could not read transcript: {0}")]
+    TranscriptIo(#[from] io::Error),
+    #[error("transcript at line {0} is not valid UTF-8")]
+    InvalidUtf8(usize),
 }
 #[derive(Deserialize)]
 struct ClaudeLine {
@@ -869,6 +880,252 @@ pub fn codex_token_usage(
             output_tokens,
         },
     )
+}
+
+/// Stream a Codex rollout from disk. Raw records are parsed one at a time and
+/// dropped immediately; only derived, privacy-safe events are retained.
+pub fn parse_codex_jsonl_file<P: Clone, I: Clone>(
+    path: &Path,
+    project: I,
+    rel_path: Option<P>,
+    session: String,
+) -> Result<Vec<NormalizedEvent<P, I>>, ParseError> {
+    let file = File::open(path)?;
+    let mut events = Vec::new();
+    for_each_jsonl_record(
+        BufReader::new(file),
+        |line_number, line, overlong, terminated| {
+            if overlong || line.iter().all(u8::is_ascii_whitespace) {
+                return Ok(true);
+            }
+            let line = match std::str::from_utf8(line) {
+                Ok(line) => line,
+                Err(_) if !terminated => return Ok(true),
+                Err(_) => return Err(ParseError::InvalidUtf8(line_number)),
+            };
+            let record = if terminated {
+                format!("{line}\n")
+            } else {
+                line.to_owned()
+            };
+            let parsed = match parse_codex_jsonl(
+                &record,
+                project.clone(),
+                rel_path.clone(),
+                session.clone(),
+            ) {
+                Ok(parsed) => parsed,
+                Err(ParseError::Json { .. }) if !terminated => return Ok(true),
+                Err(ParseError::Json { source, .. }) => {
+                    return Err(ParseError::Json {
+                        line: line_number,
+                        source,
+                    });
+                }
+                Err(error) => return Err(error),
+            };
+            for mut event in parsed {
+                if events.len() >= MAX_JSONL_RECORDS {
+                    return Err(ParseError::TooManyRecords);
+                }
+                event.id = hackai_schema::EventId(format!(
+                    "codex-{session}-{}",
+                    line_number.saturating_sub(1)
+                ));
+                events.push(event);
+            }
+            Ok(true)
+        },
+    )?;
+    Ok(events)
+}
+
+/// Stream a Codex rollout and look only for structured working-directory
+/// metadata. The supplied predicate applies the caller's project-boundary
+/// policy without exposing transcript text.
+pub fn codex_jsonl_file_matches_directory<F>(
+    path: &Path,
+    mut matches: F,
+) -> Result<bool, ParseError>
+where
+    F: FnMut(&str) -> bool,
+{
+    let file = File::open(path)?;
+    let mut found = false;
+    for_each_jsonl_record(
+        BufReader::new(file),
+        |_line_number, line, overlong, _terminated| {
+            if overlong {
+                return Ok(true);
+            }
+            let Ok(record) = serde_json::from_slice::<Value>(line) else {
+                return Ok(true);
+            };
+            if contains_working_directory(&record, &mut matches) {
+                found = true;
+            }
+            Ok(!found)
+        },
+    )?;
+    Ok(found)
+}
+
+/// Return token counts from the last cumulative Codex sample while streaming
+/// the source file, avoiding a full transcript allocation.
+pub fn codex_token_usage_file(
+    path: &Path,
+    fallback_session: &str,
+    pauses: &[(i64, i64)],
+) -> Result<Option<hackai_schema::SessionTokenUsage>, ParseError> {
+    let file = File::open(path)?;
+    let mut session = fallback_session.to_owned();
+    let mut latest = None;
+    let mut session_start = None;
+    for_each_jsonl_record(
+        BufReader::new(file),
+        |_line_number, line, overlong, _terminated| {
+            if overlong {
+                return Ok(true);
+            }
+            let Ok(record) = serde_json::from_slice::<Value>(line) else {
+                return Ok(true);
+            };
+            let payload = &record["payload"];
+            if record["type"] == "session_meta"
+                && let Some(id) = payload["id"].as_str()
+            {
+                session = id.to_owned();
+                session_start = parse_timestamp(record.get("timestamp").cloned());
+            }
+            if record["type"] != "event_msg" || payload["type"] != "token_count" {
+                return Ok(true);
+            }
+            if !pauses.is_empty() {
+                let Some((start, end)) =
+                    session_start.zip(parse_timestamp(record.get("timestamp").cloned()))
+                else {
+                    return Ok(true);
+                };
+                if end < start
+                    || pauses
+                        .iter()
+                        .any(|&(from, until)| from <= end && start < until)
+                {
+                    return Ok(true);
+                }
+            }
+            let usage = &payload["info"]["total_token_usage"];
+            if let (Some(input), Some(output)) = (
+                usage["input_tokens"].as_u64(),
+                usage["output_tokens"].as_u64(),
+            ) {
+                latest = Some((input, output));
+            }
+            Ok(true)
+        },
+    )?;
+    Ok(latest.map(
+        |(input_tokens, output_tokens)| hackai_schema::SessionTokenUsage {
+            session_digest: format!(
+                "{:x}",
+                <Sha256 as Digest>::digest(format!("codex:{session}").as_bytes())
+            ),
+            input_tokens,
+            output_tokens,
+        },
+    ))
+}
+
+fn for_each_jsonl_record<R, F>(mut reader: R, mut visit: F) -> Result<(), ParseError>
+where
+    R: BufRead,
+    F: FnMut(usize, &[u8], bool, bool) -> Result<bool, ParseError>,
+{
+    let mut line_number = 0_usize;
+    let mut record_count = 0_usize;
+    while let Some((line, overlong, terminated)) = read_bounded_jsonl_line(&mut reader)? {
+        line_number = line_number.saturating_add(1);
+        if !overlong && line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        record_count = record_count.saturating_add(1);
+        if record_count > MAX_CODEX_FILE_RECORDS {
+            return Err(ParseError::TooManyRecords);
+        }
+        if !visit(line_number, &line, overlong, terminated)? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn read_bounded_jsonl_line<R: BufRead>(
+    reader: &mut R,
+) -> Result<Option<(Vec<u8>, bool, bool)>, io::Error> {
+    let mut line = Vec::new();
+    let mut overlong = false;
+    let mut read_any = false;
+    let mut terminated = false;
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            break;
+        }
+        read_any = true;
+        let length =
+            available
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .map_or(available.len(), |index| {
+                    terminated = true;
+                    index + 1
+                });
+        if !overlong {
+            if line.len().saturating_add(length) <= MAX_JSONL_LINE_BYTES + 1 {
+                line.extend_from_slice(&available[..length]);
+            } else {
+                line.clear();
+                overlong = true;
+            }
+        }
+        reader.consume(length);
+        if terminated {
+            break;
+        }
+    }
+    if !read_any {
+        return Ok(None);
+    }
+    if !overlong {
+        if line.last() == Some(&b'\n') {
+            line.pop();
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+        }
+        if line.len() > MAX_JSONL_LINE_BYTES {
+            overlong = true;
+            line.clear();
+        }
+    }
+    Ok(Some((line, overlong, terminated)))
+}
+
+fn contains_working_directory<F>(value: &Value, matches: &mut F) -> bool
+where
+    F: FnMut(&str) -> bool,
+{
+    match value {
+        Value::Object(fields) => fields.iter().any(|(key, value)| {
+            (matches!(key.as_str(), "cwd" | "workdir" | "working_directory")
+                && value.as_str().is_some_and(&mut *matches))
+                || contains_working_directory(value, matches)
+        }),
+        Value::Array(values) => values
+            .iter()
+            .any(|value| contains_working_directory(value, matches)),
+        _ => false,
+    }
 }
 
 /// Codex CLI rollout adapter.  Rollouts include metadata, compaction, state,
@@ -1936,6 +2193,37 @@ mod tests {
         );
         let encoded = serde_json::to_string(&events).unwrap_or_else(|_| unreachable!());
         assert!(!encoded.contains("PRIVATE_"));
+    }
+
+    #[test]
+    fn streams_codex_rollouts_and_preserves_source_line_ids()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let path = std::env::temp_dir().join(format!(
+            "hackai-parser-codex-stream-{}.jsonl",
+            std::process::id()
+        ));
+        let transcript = concat!(
+            "{\"type\":\"turn_context\",\"payload\":{\"cwd\":\"/work/project\"}}\n",
+            "{\"type\":\"response_item\",\"timestamp\":2,\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":\"PRIVATE_PROMPT\"}}\n",
+            "{\"type\":\"event_msg\",\"timestamp\":3,\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":17,\"output_tokens\":4}}}}"
+        );
+        std::fs::write(&path, transcript)?;
+        let events = parse_codex_jsonl_file(&path, "project", None::<String>, "stream".into())?;
+        let matches =
+            codex_jsonl_file_matches_directory(&path, |candidate| candidate == "/work/project")?;
+        let usage = codex_token_usage_file(&path, "stream", &[])?;
+        std::fs::remove_file(&path)?;
+
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].id.0, "codex-stream-1");
+        assert!(matches);
+        assert_eq!(
+            usage.map(|usage| (usage.input_tokens, usage.output_tokens)),
+            Some((17, 4))
+        );
+        let encoded = serde_json::to_string(&events)?;
+        assert!(!encoded.contains("PRIVATE_PROMPT"));
+        Ok(())
     }
     #[test]
     fn ignores_a_partial_final_jsonl_record() {

@@ -198,6 +198,7 @@ pub enum ConfidenceBucket {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentState {
+    AwaitingResponse,
     Asked,
     Planned,
     Explained,
@@ -821,6 +822,44 @@ mod tests {
             ]
         });
         assert!(serde_json::from_value::<EvidenceBundleRequest>(value).is_ok());
+    }
+
+    #[test]
+    fn accepts_all_current_dialogue_agent_states() {
+        let value = serde_json::json!({
+            "bundle_id":"bundle-awaiting-response",
+            "schema_version":1,
+            "processor_version":"v1",
+            "processor_hash":"a".repeat(64),
+            "formula_version":"v1",
+            "client_version":"v1",
+            "generated_at_unix_ms":1,
+            "preview_approved":true,
+            "events":[{
+                "event_id":"evt-1",
+                "ts_utc_ms":1,
+                "ts_seq_idx":0,
+                "source_kind":"transcript",
+                "harness":"codex",
+                "event_kind":"prompt_submit",
+                "session_id_hash":"x".repeat(32),
+                "dialogue":{
+                    "user_act":"specify",
+                    "act_confidence_bucket":"medium",
+                    "ctx_evidence":false,
+                    "ctx_expectation":false,
+                    "ctx_location":false,
+                    "agent_state":"awaiting_response",
+                    "verification":"none",
+                    "files_changed_bucket":"zero",
+                    "tool_errors":0,
+                    "rule_version":"v1"
+                }
+            }]
+        });
+        let request: EvidenceBundleRequest =
+            serde_json::from_value(value).unwrap_or_else(|_| unreachable!());
+        assert!(validate_bundle(&request).is_ok());
     }
 
     #[test]

@@ -63,7 +63,9 @@ case "$url" in
         ;;
     *.tar.gz.sha256)
         printf 'HTTP/1.1 200 OK\r\n\r\n' > "$headers"
-        cat "$INSTALL_TEST_FIXTURE/hackai-macos-aarch64.tar.gz.sha256"
+        asset="${url##*/}"
+        asset="${asset%.sha256}"
+        printf '%s  %s\n' "$INSTALL_TEST_SHA" "$asset"
         ;;
     *.tar.gz)
         printf 'HTTP/1.1 200 OK\r\n\r\n' > "$headers"
@@ -83,8 +85,10 @@ FAKE_CURL
 chmod +x "$FAKE_BIN_DIR/curl"
 INSTALL_TEST_FIXTURE="$FIXTURE_DIR"
 INSTALL_TEST_REQUESTS="$TEST_DIR/requests.log"
+INSTALL_TEST_SHA="$FIXTURE_SHA"
 export INSTALL_TEST_FIXTURE
 export INSTALL_TEST_REQUESTS
+export INSTALL_TEST_SHA
 ORIGINAL_PATH="$PATH"
 PATH="$FAKE_BIN_DIR:$PATH"
 export PATH
@@ -212,6 +216,15 @@ install_binary "$DOWNLOADED_BINARY_PATH" "$INSTALL_DIR"
 FULL_INSTALL_DIR="$TEST_DIR/full-install"
 PATH="$FAKE_BIN_DIR:$ORIGINAL_PATH"
 export PATH
+cat > "$FAKE_BIN_DIR/uname" <<'FAKE_UNAME'
+#!/usr/bin/env bash
+case "${1:-}" in
+    -s) printf 'Linux\n' ;;
+    -m) printf 'x86_64\n' ;;
+    *) exit 1 ;;
+esac
+FAKE_UNAME
+chmod +x "$FAKE_BIN_DIR/uname"
 bash "$SCRIPT_DIR/../install-cli.sh" \
     --version v0.4.5 --dir "$FULL_INSTALL_DIR" --force
 [[ -x "$FULL_INSTALL_DIR/hackai" ]]

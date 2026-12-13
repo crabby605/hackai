@@ -1,8 +1,11 @@
 use crate::{TranscriptHarness, state};
 use hackai_gitx;
+#[cfg(test)]
+use hackai_parser::codex_token_usage;
 use hackai_parser::{
-    codex_token_usage, gemini_token_usage, opencode_sqlite_token_usage, parse_aider_markdown,
-    parse_codex_jsonl, parse_gemini_jsonl, parse_opencode_sqlite_for_directory,
+    codex_jsonl_file_matches_directory, codex_token_usage_file, gemini_token_usage,
+    opencode_sqlite_token_usage, parse_aider_markdown, parse_codex_jsonl_file, parse_gemini_jsonl,
+    parse_opencode_sqlite_for_directory,
 };
 use hackai_schema::NormalizedEvent;
 use serde_json::Value;
@@ -79,15 +82,21 @@ pub fn cmd_collect(repo: &Path, backfill_amp: bool) -> io::Result<()> {
     // Codex stores every rollout in one global tree. Match project metadata before importing.
     let codex_sources: Vec<PathBuf> = state::discover_codex_rollouts()?
         .into_iter()
-        .filter(|src| match state::read_transcript_file(src) {
-            Ok(transcript) => codex_rollout_matches_root(&transcript, &root),
-            Err(error) => {
-                failures += 1;
-                eprintln!(
-                    "Skipped transcript {}: {error}",
-                    state::safe_terminal(&src.file_name().unwrap_or_default().to_string_lossy(),)
-                );
-                false
+        .filter(|src| {
+            match codex_jsonl_file_matches_directory(src, |candidate| {
+                same_or_nested_directory(candidate, &root)
+            }) {
+                Ok(matches) => matches,
+                Err(error) => {
+                    failures += 1;
+                    eprintln!(
+                        "Skipped transcript {}: {error}",
+                        state::safe_terminal(
+                            &src.file_name().unwrap_or_default().to_string_lossy(),
+                        )
+                    );
+                    false
+                }
             }
         })
         .collect();
@@ -95,8 +104,8 @@ pub fn cmd_collect(repo: &Path, backfill_amp: bool) -> io::Result<()> {
     let mut token_usage = Vec::new();
     let codex_sources_refs: Vec<&Path> = codex_sources.iter().map(|s| s.as_ref()).collect();
     let (stored, skipped) = state::import_collected_events(&root, &codex_sources_refs, |src| {
-        let transcript = state::read_transcript_file(src)?;
-        if let Some(usage) = codex_token_usage(&transcript, &discovered_session_name(src), &pauses)
+        if let Some(usage) = codex_token_usage_file(src, &discovered_session_name(src), &pauses)
+            .map_err(io::Error::other)?
         {
             token_usage.push(usage);
         }
@@ -106,7 +115,7 @@ pub fn cmd_collect(repo: &Path, backfill_amp: bool) -> io::Result<()> {
             .and_then(|name| name.to_str())
             .unwrap_or("project")
             .to_owned();
-        let events = parse_codex_jsonl(&transcript, project, None::<String>, session)
+        let events = parse_codex_jsonl_file(src, project, None::<String>, session)
             .map_err(io::Error::other)?;
         Ok(events
             .into_iter()
@@ -545,6 +554,7 @@ fn amp_thread_has_project_path(thread: &Value) -> bool {
 
 /// Match Codex only on a structured working-directory field. Arbitrary
 /// transcript text could mention a project path while working elsewhere.
+#[cfg(test)]
 fn codex_rollout_matches_root(transcript: &str, root: &Path) -> bool {
     transcript
         .lines()
@@ -564,6 +574,7 @@ fn gemini_session_matches_root(transcript: &str, root: &Path) -> bool {
         .any(|value| value.get("projectHash").and_then(Value::as_str) == Some(expected.as_str()))
 }
 
+#[cfg(test)]
 fn contains_matching_working_directory(value: &Value, root: &Path) -> bool {
     match value {
         Value::Object(fields) => fields.iter().any(|(key, value)| {

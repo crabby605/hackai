@@ -4,6 +4,15 @@ This is the human-readable record of changes that affect users, deployments,
 data collection, or the public API. Add an entry here in the same change that
 ships it; do not rely on commit history as release notes.
 
+## 0.4.8
+
+### Fixed
+
+- Stream large Codex rollout files record by record, so older history can be
+  collected without allocating the entire transcript in memory.
+- Accept the `awaiting_response` dialogue state in the redacted evidence API;
+  this was causing valid evidence bundles to receive HTTP 422.
+
 ## 0.4.7
 
 ### Fixed
