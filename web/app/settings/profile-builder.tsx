@@ -48,6 +48,7 @@ export default function ProfileBuilder({ initialProfile }: { initialProfile: Pro
   const [availability, setAvailability] = useState<Availability>("idle")
   const normalizedUsername = username.trim().toLowerCase()
   const validation = useMemo(() => usernameError(normalizedUsername), [normalizedUsername])
+  const displayedAvailability = validation || normalizedUsername === savedProfile.username ? "idle" : availability
   const normalizedCountryCode = countryCode.trim().toUpperCase()
   const countryValid = !normalizedCountryCode || /^[A-Z]{2}$/.test(normalizedCountryCode)
   const changed = normalizedUsername !== savedProfile.username || isPublic !== savedProfile.profile_public || leaderboardOptOut !== savedProfile.leaderboard_opt_out || normalizedCountryCode !== (savedProfile.country_code ?? "")
@@ -58,10 +59,7 @@ export default function ProfileBuilder({ initialProfile }: { initialProfile: Pro
   }, [initialProfile.country_code])
 
   useEffect(() => {
-    if (validation || normalizedUsername === savedProfile.username) {
-      setAvailability("idle")
-      return
-    }
+    if (validation || normalizedUsername === savedProfile.username) return
     const controller = new AbortController()
     const timer = window.setTimeout(async () => {
       setAvailability("checking")
@@ -69,7 +67,7 @@ export default function ProfileBuilder({ initialProfile }: { initialProfile: Pro
         const response = await fetch(`/api/v1/me/username-availability/${encodeURIComponent(normalizedUsername)}`, { credentials: "include", signal: controller.signal })
         if (!response.ok) throw new Error("availability unavailable")
         const body = await response.json() as { may_be_available: boolean }
-        setAvailability(body.may_be_available ? "may-available" : "may-taken")
+        if (!controller.signal.aborted) setAvailability(body.may_be_available ? "may-available" : "may-taken")
       } catch {
         if (!controller.signal.aborted) setAvailability("idle")
       }
@@ -117,8 +115,8 @@ export default function ProfileBuilder({ initialProfile }: { initialProfile: Pro
           <CardHeader className="settings-card-heading"><div><h2>Your profile</h2><p>This is the name attached to your public profile.</p></div><Avatar className="profile-avatar profile-builder-avatar"><AvatarFallback>{(initialProfile.display_name ?? normalizedUsername).slice(0, 2).toUpperCase()}</AvatarFallback>{initialProfile.avatar_url && <AvatarImage src={initialProfile.avatar_url} alt="" referrerPolicy="no-referrer" />}</Avatar></CardHeader>
           <CardContent>
           <label className="field-label" htmlFor="username">Username</label>
-          <InputGroup aria-invalid={validation ? "true" : undefined}><InputGroupAddon>/profile/</InputGroupAddon><InputGroupInput id="username" name="username" value={username} onChange={(event) => { setUsername(event.target.value.toLowerCase()); setState("idle"); setMessage("") }} autoCapitalize="none" autoCorrect="off" spellCheck="false" aria-describedby="username-help" /></InputGroup>
-          <p className={`field-help${validation ? " field-error" : ""}${availability === "may-available" ? " field-success" : ""}`} id="username-help">{validation ?? (availability === "checking" ? "Checking availability…" : availability === "may-available" ? "Likely available. We’ll confirm it when you save." : availability === "may-taken" ? "This name may already be in use. You can still save to confirm." : "Lowercase letters, numbers, and hyphens. You can change this later.")}</p>
+          <InputGroup aria-invalid={validation ? "true" : undefined}><InputGroupAddon>/profile/</InputGroupAddon><InputGroupInput id="username" name="username" value={username} onChange={(event) => { setUsername(event.target.value.toLowerCase()); setAvailability("idle"); setState("idle"); setMessage("") }} autoCapitalize="none" autoCorrect="off" spellCheck="false" aria-describedby="username-help" /></InputGroup>
+          <p className={`field-help${validation ? " field-error" : ""}${displayedAvailability === "may-available" ? " field-success" : ""}`} id="username-help">{validation ?? (displayedAvailability === "checking" ? "Checking availability…" : displayedAvailability === "may-available" ? "Likely available. We’ll confirm it when you save." : displayedAvailability === "may-taken" ? "This name may already be in use. You can still save to confirm." : "Lowercase letters, numbers, and hyphens. You can change this later.")}</p>
           <label className="field-label profile-country-label" htmlFor="country-code">Country <span>optional</span></label>
           <NativeSelect className="w-full max-w-sm" id="country-code" name="country-code" value={countryCode} onChange={(event) => { setCountryCode(event.target.value); setState("idle"); setMessage("") }} aria-describedby="country-help">
             <NativeSelectOption value="">No country selected</NativeSelectOption>

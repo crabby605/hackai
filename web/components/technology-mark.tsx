@@ -1,3 +1,5 @@
+import Image from "next/image"
+
 type TechnologyKind = "harness" | "language"
 
 const harnessAssets: Record<string, string> = {
@@ -37,10 +39,13 @@ export function TechnologyMark({ kind, value, className = "size-5" }: { kind: Te
   const asset = kind === "harness" ? harnessAssets[key] : languageAssets[key]
 
   if (asset) {
-    const image = <img
+    const image = <Image
       src={`/icons/${kind === "harness" ? "harnesses" : "languages"}/${asset}.svg`}
       alt=""
       aria-hidden="true"
+      width={24}
+      height={24}
+      unoptimized
       className={`shrink-0 object-contain ${key === "aider" ? "technology-mark-aider" : ""} ${className}`}
       loading="lazy"
     />
