@@ -15,6 +15,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .max_connections(1)
         .connect(&database_url)
         .await?;
-    sqlx::migrate!("./migrations").run(&pool).await?;
+    let migrator = sqlx::migrate!("./migrations");
+    let mut args = std::env::args().skip(1);
+    match (args.next().as_deref(), args.next(), args.next()) {
+        (None, ..) => migrator.run(&pool).await?,
+        (Some("--undo-to"), Some(target), None) => {
+            let target: i64 = target.parse()?;
+            // sqlx silently skips migrations that have no `.down.sql`, so check
+            // first that every one of them can be undone.
+            let applied: Vec<i64> =
+                sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE version > $1")
+                    .bind(target)
+                    .fetch_all(&pool)
+                    .await?;
+            for version in applied {
+                if !migrator
+                    .iter()
+                    .any(|m| m.version == version && m.migration_type.is_down_migration())
+                {
+                    return Err(format!("migration {version} cannot be undone").into());
+                }
+            }
+            migrator.undo(&pool, target).await?;
+        }
+        _ => return Err("usage: hackai-migrate [--undo-to <version>]".into()),
+    }
     Ok(())
 }

@@ -36,6 +36,18 @@ named `postgres-data` volume. Back it up before a major upgrade:
 docker compose exec -T db pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB" > hackai.sql
 ```
 
+On the systemd host, `deploy/backup.sh` saves the database, programs and web
+bundle before each deploy and keeps the last five. To return to one:
+
+```bash
+ssh <host> bash -s -- <backup name> < deploy/rollback.sh
+```
+
+This undoes newer migrations and keeps data synced since the deploy. Add
+`--restore-data` after the name to also restore the data from the backup; anything written
+after it is then lost from the live database. The rollback first saves the
+current database next to the backups.
+
 ## Auth
 
 Hack Club OIDC via `HC_AUTH_CLIENT_ID`/`HC_AUTH_CLIENT_SECRET`. Cookie-based sessions with `hackai_session`.

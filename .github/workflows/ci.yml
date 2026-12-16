@@ -137,6 +137,14 @@ jobs:
           cargo run --locked -p hackai-server --bin hackai-migrate
           cargo run --locked -p hackai-server --bin hackai-migrate
 
+      # 66 is the last migration without an undo file. A new migration that
+      # lacks one fails here.
+      - name: Undo and reapply migrations
+        run: |
+          cargo run --locked -p hackai-server --bin hackai-migrate -- --undo-to 66
+          test "$(psql "$DATABASE_URL" -Atc 'SELECT max(version) FROM _sqlx_migrations')" = 66
+          cargo run --locked -p hackai-server --bin hackai-migrate
+
   docker:
     name: Docker Image (${{ matrix.target }})
     runs-on: ubuntu-latest
