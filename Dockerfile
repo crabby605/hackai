@@ -3,6 +3,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends cmake nasm && r
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+COPY annotations ./annotations
 RUN cargo build --release -p hackai-server --bin hackai-server --bin hackai-migrate
 
 FROM node:24-bookworm-slim AS web-builder
