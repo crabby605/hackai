@@ -1,0 +1,1 @@
+DROP INDEX productive_episodes_session_group_idx;

@@ -1,0 +1,1 @@
+DROP VIEW productive_episode_sessions;

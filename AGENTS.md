@@ -42,7 +42,7 @@ This file tells AI agents how to work in this codebase.
 - All IDs: `BIGSERIAL` (not UUID)
 - Booleans: `BOOLEAN` (not INTEGER 0/1)
 - JSON: `JSONB` columns, queried via `sqlx::types::Json`
-- Migrations: `sqlx migrate run` (idempotent, forward-only)
+- Migrations: `hackai-migrate` (idempotent). Each new `NNNN_name.sql` needs an `NNNN_name.down.sql` that undoes it; never edit an applied migration
 
 ---
 
@@ -103,7 +103,7 @@ cd web && INTERNAL_API_URL=http://127.0.0.1:3000 bun run dev
 5. Update `docs/API.md`
 
 ### Add a database column
-1. Create migration: `sqlx migrate add -r add_column_name`
+1. Create `crates/server/migrations/NNNN_add_column_name.sql` and its `.down.sql`
 2. Write `ALTER TABLE ... ADD COLUMN ...`
 3. Run `sqlx migrate run`
 4. Update Rust structs and SQL queries
