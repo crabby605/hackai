@@ -36,8 +36,7 @@ const capabilities = [
 export default function CompatibilityPage() {
   return <main className="mx-auto max-w-5xl px-5 py-12 sm:px-8">
     <Link href="/downloads" className="text-sm text-muted-foreground underline underline-offset-4">Back to downloads</Link>
-    <p className="mt-8 text-xs font-semibold uppercase tracking-[0.18em] text-muted-foreground">Compatibility</p>
-    <h1 className="mt-3 text-4xl font-medium tracking-tight">Works with your tools.</h1>
+    <h1 className="mt-8 text-4xl font-medium tracking-tight">Works with your tools.</h1>
     <p className="mt-3 max-w-2xl text-sm leading-6 text-muted-foreground">Integration depth varies. Hooks capture live signals; history imports read supported local transcript formats. An import adapter does not mean the harness has native hooks.</p>
 
     <CompatibilityChecker />

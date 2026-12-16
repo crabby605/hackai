@@ -78,9 +78,10 @@ function PesdoHistory({ episodes }: { episodes: EpisodeSummary[] }) {
 
 export default async function ProjectPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
-  let [project, episodes] = await Promise.all([
+  let [project, episodes, me] = await Promise.all([
     getJson<ProjectDetail>(`/api/v1/projects/${encodeURIComponent(id)}/detail`),
     getJson<EpisodeSummary[]>(`/api/v1/projects/${encodeURIComponent(id)}/episodes`),
+    getJson<{ is_admin?: boolean; is_ultra_admin?: boolean }>("/api/v1/me"),
   ])
 
   if ((await isDemoModeEnabled()) && !project) {
@@ -95,13 +96,14 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
 
   if (!project) notFound()
   const recordedEpisodes = episodes ?? []
+  const adminView = Boolean(me?.is_admin || me?.is_ultra_admin)
   const recordedSeconds = project.human_seconds + project.agent_seconds
   const humanPct = recordedSeconds > 0 ? Math.round((project.human_seconds / recordedSeconds) * 100) : 0
   const agentPct = recordedSeconds > 0 ? 100 - humanPct : 0
 
   return <section className="project-detail">
     <Link href="/projects" className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "project-back")}>← Projects</Link>
-    <header className="project-header"><div><p className="eyebrow">Project</p><h1>{project.name}</h1><p>{project.episodes} sessions · Last active {project.last_active ? <LocalizedDateTime value={project.last_active} /> : "—"}</p>{!!project.harnesses?.length && <div className="mt-2 flex flex-wrap gap-1" aria-label="Harnesses used">{project.harnesses.map((harness) => <Badge key={harness} variant="outline">{harness}</Badge>)}</div>}</div><div className="project-header-actions"><ProjectSettings projectId={project.id} initialName={project.name} initialGitUrl={project.git_url} initialStatsShared={project.stats_shared ?? null} yswsProgram={project.ysws_program} initialYswsProgramId={project.ysws_program_id ?? null} initialYswsOptIn={project.ysws_review_opt_in} /><strong>{formatDuration(recordedSeconds)}<small> recorded · {formatDuration(project.total_seconds)} credited</small></strong></div></header>
+    <header className="project-header"><div><h1>{project.name}</h1><p>{project.episodes} sessions · Last active {project.last_active ? <LocalizedDateTime value={project.last_active} /> : "—"}</p>{!!project.harnesses?.length && <div className="mt-2 flex flex-wrap gap-1" aria-label="Harnesses used">{project.harnesses.map((harness) => <Badge key={harness} variant="outline">{harness}</Badge>)}</div>}</div><div className="project-header-actions">{adminView ? <Badge variant="outline">Read-only admin view</Badge> : <ProjectSettings projectId={project.id} initialName={project.name} initialGitUrl={project.git_url} initialStatsShared={project.stats_shared ?? null} yswsProgram={project.ysws_program} initialYswsProgramId={project.ysws_program_id ?? null} initialYswsOptIn={project.ysws_review_opt_in} />}<strong>{formatDuration(recordedSeconds)}<small> recorded · {formatDuration(project.total_seconds)} credited</small></strong></div></header>
     <PesdoHistory episodes={recordedEpisodes} />
     <div className="project-stats" aria-label="Project activity summary"><Card><CardHeader><CardDescription>Human time</CardDescription><CardTitle>{formatDuration(project.human_seconds)}</CardTitle></CardHeader><CardContent>{humanPct}% of recorded time</CardContent></Card><Card><CardHeader><CardDescription>Agent time</CardDescription><CardTitle>{formatDuration(project.agent_seconds)}</CardTitle></CardHeader><CardContent>{agentPct}% of recorded time</CardContent></Card><Card><CardHeader><CardDescription>Sessions</CardDescription><CardTitle>{project.episodes}</CardTitle></CardHeader><CardContent>{recordedEpisodes.filter((episode) => episode.resolved).length} resolved</CardContent></Card></div>
     <Separator />

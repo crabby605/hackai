@@ -14,8 +14,47 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
+/// Windows canonical paths start with `\\?\`, which harness transcripts never do.
+fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path,
+    }
+}
+
 pub fn root(input: &Path) -> io::Result<PathBuf> {
-    let start = input.canonicalize()?;
+    let root = find_root(input)?;
+    adopt_standalone_state(&root);
+    Ok(root)
+}
+
+/// State moves from `.hackai` to `.git/hackai` when a tracked folder becomes a
+/// Git repository. Carry it over so tracking, consent and queued data survive.
+pub fn adopt_standalone_state(root: &Path) {
+    let old = root.join(".hackai");
+    let new = state_dir(root);
+    if new == old || new.symlink_metadata().is_ok() || !regular_file(&old.join("tracked")) {
+        return;
+    }
+    // A cloned repository can contain a committed `.hackai`. Its consent files
+    // are the author's, not this user's, so never adopt anything Git tracks.
+    let committed = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-files", "--", ".hackai"])
+        .output();
+    if !committed.is_ok_and(|output| output.status.success() && output.stdout.is_empty()) {
+        return;
+    }
+    if fs::symlink_metadata(&old).is_ok_and(|metadata| metadata.is_dir())
+        && let Err(error) = fs::rename(&old, &new)
+    {
+        eprintln!("Could not move HackAI state into the new Git repository: {error}");
+    }
+}
+
+fn find_root(input: &Path) -> io::Result<PathBuf> {
+    let start = without_verbatim_prefix(input.canonicalize()?);
     let start = if start.is_file() {
         start.parent().map(Path::to_path_buf).ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "input has no parent directory")
@@ -39,7 +78,7 @@ pub fn root(input: &Path) -> io::Result<PathBuf> {
 /// their repository root; standalone folders are independent projects even
 /// when they are nested inside another tracked standalone folder.
 pub fn tracking_root(input: &Path) -> io::Result<PathBuf> {
-    let start = input.canonicalize()?;
+    let start = without_verbatim_prefix(input.canonicalize()?);
     let start = if start.is_file() {
         start.parent().map(Path::to_path_buf).ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "input has no parent directory")
@@ -54,6 +93,7 @@ pub fn tracking_root(input: &Path) -> io::Result<PathBuf> {
         .find(|path| path.join(".git").exists())
         .map(Path::to_path_buf)
         .unwrap_or(start))
+    .inspect(|root: &PathBuf| adopt_standalone_state(root))
 }
 
 /// Describe how a folder will be grouped for tracking in CLI onboarding.
@@ -279,6 +319,8 @@ fn is_submodule_gitdir(gitdir: &Path) -> bool {
 /// Create and protect HackAI's per-project state directory. It contains local
 /// feedback, event metadata, and queued upload payloads.
 pub fn ensure_state_directory(root: &Path) -> io::Result<PathBuf> {
+    // Adopt first: creating the new directory would strand the old state.
+    adopt_standalone_state(root);
     let directory = state_dir(root);
     ensure_private_directory(&directory)?;
     Ok(directory)
@@ -625,6 +667,12 @@ pub fn replace_file(temporary: &Path, destination: &Path) -> io::Result<()> {
             Err(error) => Err(error),
         }
     }
+}
+
+/// True only when the folder is present and readable but not tracked. An
+/// unmounted drive or unreadable state is not an answer.
+pub fn is_definitely_untracked(root: &Path) -> bool {
+    root.is_dir() && matches!(read_state_file_limited(root, "tracked", 16), Ok(None))
 }
 
 pub fn is_tracked(root: &Path) -> bool {
@@ -974,12 +1022,8 @@ pub fn read_event_log_since(
     }
     let content =
         read_state_file_limited(repo_root, name, MAX_EVENT_LOG_BYTES)?.unwrap_or_default();
-    let anchor = |offset: usize| {
-        format!(
-            "{:x}",
-            Sha256::digest(&content[offset.saturating_sub(256)..offset])
-        )
-    };
+    let anchor =
+        |offset: usize| hex::encode(Sha256::digest(&content[offset.saturating_sub(256)..offset]));
     let start = if cursor.offset <= content.len() && cursor.anchor == anchor(cursor.offset) {
         cursor.offset
     } else {
@@ -1478,7 +1522,7 @@ impl QueueStreamState {
         let mut outer = Sha256::new();
         outer.update(&self.outer_key);
         outer.update(self.inner.clone().finalize());
-        format!("{:x}", outer.finalize())
+        hex::encode(outer.finalize())
     }
 }
 
@@ -2012,16 +2056,13 @@ fn compact_queue_json(json: &str) -> Vec<u8> {
 }
 
 pub fn queue_destination(server: &str, token: &str) -> String {
-    format!(
-        "{:x}",
-        Sha256::digest(format!("{server}\n{token}").as_bytes())
-    )
+    hex::encode(Sha256::digest(format!("{server}\n{token}").as_bytes()))
 }
 
 const MAX_WIRE_FORMAT_BYTES: u64 = 65_536;
 
 fn wire_format_key(server_url: &str) -> String {
-    format!("{:x}", Sha256::digest(server_url.as_bytes()))
+    hex::encode(Sha256::digest(server_url.as_bytes()))
 }
 
 /// Whether this server accepts the numeric transcript wire codes. Defaults to
@@ -2117,7 +2158,7 @@ fn queue_mac(key: &[u8], payload: &[u8]) -> String {
     let mut outer = Sha256::new();
     outer.update(&outer_key);
     outer.update(inner.finalize());
-    format!("{:x}", outer.finalize())
+    hex::encode(outer.finalize())
 }
 
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
@@ -2397,7 +2438,7 @@ pub fn save_token_usage(
 fn session_title_path(root: &Path, session: &str) -> PathBuf {
     state_dir(root)
         .join("session-titles")
-        .join(format!("{:x}", Sha256::digest(session.as_bytes())))
+        .join(hex::encode(Sha256::digest(session.as_bytes())))
 }
 
 pub fn save_claude_session_title(root: &Path, session: &str, transcript: &str) -> io::Result<()> {
@@ -2497,17 +2538,60 @@ pub fn discover_claude_transcripts(repo_root: &Path) -> io::Result<Vec<PathBuf>>
     let Some(home) = dirs::home_dir() else {
         return Ok(Vec::new());
     };
-    let directory = home
-        .join(".claude/projects")
-        .join(claude_project_key(repo_root));
-    discover_jsonl_files(&directory, true)
+    let key = claude_project_key(repo_root);
+    let projects = match fs::read_dir(home.join(".claude/projects")) {
+        Ok(projects) => projects,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut files = Vec::new();
+    for project in projects {
+        let project = project?;
+        let name = project.file_name();
+        let Some(rest) = name.to_str().and_then(|name| name.strip_prefix(&key)) else {
+            continue;
+        };
+        // `<key>-sub` is either a subfolder of this project or a neighbour with
+        // a similar name; `my.app` and `my-app` even share one key. The folder
+        // recorded in the transcript settles it.
+        if (rest.is_empty() || rest.starts_with('-')) && project.file_type()?.is_dir() {
+            files.extend(
+                discover_jsonl_files(&project.path(), true)?
+                    .into_iter()
+                    .filter(|file| claude_session_started_in(file, repo_root, rest.is_empty())),
+            );
+        }
+    }
+    files.sort();
+    Ok(files)
 }
 
+/// Compare the first folder a Claude session recorded. `unknown` is the answer
+/// for transcripts that record none.
+fn claude_session_started_in(file: &Path, root: &Path, unknown: bool) -> bool {
+    let mut answer = None;
+    let scanned = hackai_parser::codex_jsonl_file_matches_directory(file, |folder| {
+        answer.get_or_insert_with(|| {
+            crate::commands::collect::same_or_nested_directory(folder, root)
+        });
+        true
+    });
+    // Unreadable files stay in the list so the import reports them.
+    answer.unwrap_or(unknown || scanned.is_err())
+}
+
+/// Claude Code replaces every UTF-16 unit that is not an ASCII letter or digit.
+/// ponytail: Claude also shortens keys over 200 characters with a hash; add that
+/// if projects with very long paths need history import.
 fn claude_project_key(repo_root: &Path) -> String {
     repo_root
         .to_string_lossy()
-        .replace(['/', '\\'], "-")
-        .to_owned()
+        .encode_utf16()
+        .map(|unit| match u8::try_from(unit) {
+            Ok(byte) if byte.is_ascii_alphanumeric() => char::from(byte),
+            _ => '-',
+        })
+        .collect()
 }
 
 /// Locate Codex rollout files below `$CODEX_HOME/sessions`, falling back to
@@ -2879,27 +2963,59 @@ pub fn append_normalized_events(root: &Path, events: &[serde_json::Value]) -> io
     Ok(inserted)
 }
 
-/// Replace one harness' derived history during discovery. Transcript event
-/// IDs are stable, but a previous CLI version associated Codex rollouts using
-/// a loose text search. Rebuilding only that harness preserves all git and
-/// other-harness observations.
-#[allow(dead_code)]
-pub fn remove_events_from_source(root: &Path, source: &str) -> io::Result<usize> {
+/// Raise this when a parser fix must replace events that are already stored.
+const IMPORT_VERSION: &str = "2";
+
+/// Older versions stored injected Codex context, subagent messages and Aider
+/// output as human prompts. Stored events are never updated, so those sessions
+/// need one clean re-import.
+pub fn needs_reimport(root: &Path) -> io::Result<bool> {
+    let Some(database) = open_event_store_readonly(root)? else {
+        return Ok(false);
+    };
+    database
+        .query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM event_store_meta
+             WHERE key = 'import_version' AND value = ?1)",
+            [IMPORT_VERSION],
+            |row| row.get(0),
+        )
+        .map_err(|error| io::Error::other(format!("read event store version: {error}")))
+}
+
+pub fn mark_reimported(root: &Path) -> io::Result<()> {
     let Some(database) = open_state_database(root, "events.sqlite", false)? else {
-        return Ok(0);
+        return Ok(());
     };
     database
         .execute(
-            "DELETE FROM normalized_events WHERE source = ?1",
-            rusqlite::params![source],
+            "INSERT OR REPLACE INTO event_store_meta (key, value) VALUES ('import_version', ?1)",
+            [IMPORT_VERSION],
         )
+        .map(|_| ())
+        .map_err(|error| io::Error::other(format!("write event store version: {error}")))
+}
+
+/// Remove the stored events of one session.
+pub fn remove_events(root: &Path, source: &str, session: &str) -> io::Result<()> {
+    let Some(database) = open_state_database(root, "events.sqlite", false)? else {
+        return Ok(());
+    };
+    database
+        .execute(
+            "DELETE FROM normalized_events WHERE source = ?1 AND session_id = ?2",
+            rusqlite::params![source, session],
+        )
+        .map(|_| ())
         .map_err(|error| io::Error::other(format!("remove harness events: {error}")))
 }
 
 /// Import sources independently so a malformed transcript cannot drop its peers.
+/// `replace` drops each session's stored events once its file has been parsed.
 pub fn import_collected_events<F>(
     root: &Path,
     sources: &[&Path],
+    replace: bool,
     mut parser: F,
 ) -> io::Result<(usize, usize)>
 where
@@ -2916,7 +3032,11 @@ where
                 continue;
             }
         };
-        if !events.is_empty() {
+        if let Some(event) = events.first() {
+            if replace {
+                let source = serde_json::to_value(event.source).map_err(io::Error::other)?;
+                remove_events(root, source.as_str().unwrap_or_default(), &event.session)?;
+            }
             let records = events
                 .iter()
                 .map(serde_json::to_value)
@@ -2959,6 +3079,53 @@ mod tests {
             std::env::temp_dir().join(format!("hackai-state-{label}-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&directory).unwrap_or_else(|_| unreachable!());
         directory
+    }
+
+    #[test]
+    fn verbatim_windows_drive_paths_become_plain() {
+        for (input, expected) in [
+            (r"\\?\C:\work", r"C:\work"),
+            (r"\\?\UNC\host\share", r"\\?\UNC\host\share"),
+            ("/work", "/work"),
+        ] {
+            assert_eq!(
+                super::without_verbatim_prefix(PathBuf::from(input)),
+                PathBuf::from(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn git_init_keeps_tracking_state() -> std::io::Result<()> {
+        let root = temporary_directory("git-init");
+        fs::create_dir(root.join(".hackai"))?;
+        fs::write(root.join(".hackai/tracked"), b"v1\n")?;
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .output()
+        };
+        git(&["init", "-q"])?;
+        // A committed `.hackai` came with the repository and is not trusted.
+        git(&["add", "-f", ".hackai"])?;
+        assert!(!super::is_tracked(&super::root(&root)?));
+        git(&["rm", "-rq", "--cached", ".hackai"])?;
+        let found = super::root(&root)?;
+        assert!(super::is_tracked(&found));
+        assert!(!root.join(".hackai").exists());
+        fs::remove_dir_all(&root)?;
+        assert!(!super::is_definitely_untracked(&root));
+        Ok(())
+    }
+
+    #[test]
+    fn claude_project_key_matches_claude_code() {
+        assert_eq!(
+            super::claude_project_key(std::path::Path::new("/Users/me/my.app_v2 é")),
+            "-Users-me-my-app-v2--"
+        );
     }
 
     #[cfg(unix)]

@@ -28,7 +28,8 @@ Use `hackai login --device` for manual pairing. The first sync runs after author
 per-user background worker syncs every opted-in project on this device. To stop collection temporarily, use
 `hackai pause --minutes 30` (1–1440 minutes) and
 `hackai resume`. To stop tracking, use `hackai untrack`; `--local-only` skips
-the dashboard deletion prompt. `hackai purge` and `hackai uninstall` are local
+the dashboard deletion prompt. `--dashboard` deletes the project named after the GitHub
+repository, or after the folder when there is no GitHub remote; if that fails, local data is kept. `hackai purge` and `hackai uninstall` are local
 state removal aliases.
 
 ## How HackAI calculates time
@@ -104,6 +105,11 @@ signature, repository and version, then compares the downloaded binary's size
 and SHA-256 digest with the signed manifest. Downloads are size-capped and
 staged beside the executable before an atomic replacement. Source builds do
 not contain the release verification key and cannot self-update.
+
+Terminal commands check for a new release once a day and ask before installing.
+The background worker also checks daily and shows one desktop notice per release
+on macOS and Linux; it never installs by itself. It restarts itself after an
+update. Set `HACKAI_NO_UPDATE_CHECK=1` to turn the checks off.
 
 Installers validate release tags and cap downloaded assets before extracting
 them. They use HTTPS and the release checksum sidecars for the initial install;
@@ -231,6 +237,7 @@ happened or that time was approved.
 - `hackai acp proxy --repo <project> -- <agent-command> [args...]` — proxy a local ACP stdio agent.
 - `hackai api --path /api/v1/...` — call an authenticated API endpoint; add
   `--method POST` and `--body '{"key":"value"}'` when the endpoint needs a body.
-- `hackai update` — check for and install the latest release binary.
+- `hackai update` — check for and install the latest release binary; `--check`
+  only reports whether one exists.
 - `hackai queue list|process|clear` — inspect, retry, or discard offline syncs.
 - `hackai --help` and `hackai <command> --help` — authoritative option help.

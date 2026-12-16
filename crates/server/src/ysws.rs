@@ -7,7 +7,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Json},
-    routing::{get, put},
+    routing::{delete, get, post, put},
 };
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
@@ -47,6 +47,7 @@ struct ProgramProjectRow {
 #[derive(Serialize, sqlx::FromRow)]
 struct SessionRow {
     id: i64,
+    session_id: i64,
     project_id: i64,
     project_name: String,
     harness: Option<String>,
@@ -125,6 +126,14 @@ pub fn routes() -> axum::Router<crate::AppState> {
         .route(
             "/api/v1/admin/ysws/programs/{program_id}/projects/{project_id}/reviewers/{reviewer_id}",
             put(assign_reviewer).delete(remove_reviewer),
+        )
+        .route(
+            "/api/v1/admin/ysws/programs/{program_id}/reviewers",
+            post(add_program_reviewer),
+        )
+        .route(
+            "/api/v1/admin/ysws/programs/{program_id}/reviewers/{reviewer_id}",
+            delete(remove_program_reviewer),
         )
         .route("/api/v1/admin/ysws/review-access-log", get(review_access_log))
 }
@@ -416,7 +425,7 @@ async fn ensure_subject_access(
               AND p.ysws_review_opt_in = TRUE
               AND ($5::BIGINT IS NULL OR p.id = $5)
               AND ($3 OR EXISTS (
-                  SELECT 1 FROM ysws_project_reviewers r
+                  SELECT 1 FROM ysws_reviewer_access r
                   WHERE r.user_id = $1 AND r.project_id = p.id
               ))
         )",
@@ -441,11 +450,12 @@ async fn list_programs(
 ) -> Result<impl IntoResponse, StatusCode> {
     let (reviewer_id, is_admin) = actor(&state, &headers).await?;
     let rows = sqlx::query(
-        "SELECT DISTINCT p.id, p.slug, p.name
+        "SELECT p.id, p.slug, p.name
          FROM ysws_programs p
-         LEFT JOIN projects pr ON pr.ysws_program_id = p.id
-         LEFT JOIN ysws_project_reviewers r ON r.project_id = pr.id
-         WHERE $1 OR (r.user_id = $2 AND pr.ysws_review_opt_in = TRUE)
+         WHERE $1
+            OR EXISTS (SELECT 1 FROM ysws_program_reviewers r WHERE r.program_id = p.id AND r.user_id = $2)
+            OR EXISTS (SELECT 1 FROM ysws_project_reviewers r JOIN projects pr ON pr.id = r.project_id
+                       WHERE r.user_id = $2 AND pr.ysws_program_id = p.id AND pr.ysws_review_opt_in = TRUE AND pr.deleted_at IS NULL)
          ORDER BY p.name, p.id",
     )
     .bind(is_admin)
@@ -493,14 +503,15 @@ async fn program_projects(
     let program = program_for_slug(&state, &slug).await?;
     let rows = sqlx::query_as::<_, ProgramProjectRow>(
         "SELECT p.id, p.name, p.owner_id, u.username,
-            COUNT(e.id)::BIGINT AS episodes,
+            COUNT(DISTINCT s.session_id)::BIGINT AS episodes,
             COALESCE(SUM(e.human_edit_seconds), 0)::BIGINT AS human_seconds,
             COALESCE(SUM(e.agent_edit_seconds), 0)::BIGINT AS agent_seconds,
             COALESCE(SUM(LEAST(e.credited_seconds, e.human_edit_seconds)), 0)::BIGINT AS credited_seconds
          FROM projects p JOIN users u ON u.id = p.owner_id
          LEFT JOIN productive_episodes e ON e.project_id = p.id AND e.user_id = p.owner_id
+         LEFT JOIN productive_episode_sessions s ON s.episode_id = e.id AND s.user_id = e.user_id
          WHERE p.ysws_program_id = $1 AND p.deleted_at IS NULL AND p.ysws_review_opt_in = TRUE
-           AND ($2 OR EXISTS (SELECT 1 FROM ysws_project_reviewers r WHERE r.project_id = p.id AND r.user_id = $3))
+           AND ($2 OR EXISTS (SELECT 1 FROM ysws_reviewer_access r WHERE r.project_id = p.id AND r.user_id = $3))
          GROUP BY p.id, p.name, p.owner_id, u.username ORDER BY p.name, p.id",
     )
     .bind(program.id)
@@ -529,14 +540,15 @@ async fn program_stats(
     ensure_subject_access(&state, reviewer_id, is_admin, program.id, user_id, None).await?;
     let rows = sqlx::query_as::<_, ProgramProjectRow>(
         "SELECT p.id, p.name, p.owner_id, u.username,
-            COUNT(e.id)::BIGINT AS episodes,
+            COUNT(DISTINCT s.session_id)::BIGINT AS episodes,
             COALESCE(SUM(e.human_edit_seconds), 0)::BIGINT AS human_seconds,
             COALESCE(SUM(e.agent_edit_seconds), 0)::BIGINT AS agent_seconds,
             COALESCE(SUM(LEAST(e.credited_seconds, e.human_edit_seconds)), 0)::BIGINT AS credited_seconds
          FROM projects p JOIN users u ON u.id = p.owner_id
          LEFT JOIN productive_episodes e ON e.project_id = p.id AND e.user_id = p.owner_id
+         LEFT JOIN productive_episode_sessions s ON s.episode_id = e.id AND s.user_id = e.user_id
          WHERE p.owner_id = $1 AND p.ysws_program_id = $2 AND p.deleted_at IS NULL AND p.ysws_review_opt_in = TRUE
-           AND ($3 OR EXISTS (SELECT 1 FROM ysws_project_reviewers r WHERE r.project_id = p.id AND r.user_id = $4))
+           AND ($3 OR EXISTS (SELECT 1 FROM ysws_reviewer_access r WHERE r.project_id = p.id AND r.user_id = $4))
          GROUP BY p.id, p.name, p.owner_id, u.username ORDER BY p.name, p.id",
     )
     .bind(user_id)
@@ -608,20 +620,21 @@ async fn program_review(
     .ok_or(StatusCode::NOT_FOUND)?;
     let params = (reviewer_id, is_admin, program.id, user_id, query.project_id);
     let totals = sqlx::query(
-        "SELECT COUNT(*)::BIGINT AS session_count,
+        "SELECT COUNT(DISTINCT s.session_id)::BIGINT AS session_count,
             COALESCE(SUM(LEAST(e.credited_seconds, e.human_edit_seconds)), 0)::BIGINT AS credited_seconds,
             COALESCE(SUM(e.human_edit_seconds), 0)::BIGINT AS human_seconds,
             COALESCE(SUM(e.agent_edit_seconds), 0)::BIGINT AS agent_seconds
          FROM productive_episodes e JOIN projects p ON p.id = e.project_id
-         WHERE e.user_id = $4 AND p.ysws_program_id = $3 AND p.ysws_review_opt_in = TRUE
-           AND ($2 OR EXISTS (SELECT 1 FROM ysws_project_reviewers r WHERE r.user_id = $1 AND r.project_id = p.id))
+         JOIN productive_episode_sessions s ON s.episode_id = e.id AND s.user_id = $4
+         WHERE e.user_id = $4 AND p.ysws_program_id = $3 AND p.deleted_at IS NULL AND p.ysws_review_opt_in = TRUE
+           AND ($2 OR EXISTS (SELECT 1 FROM ysws_reviewer_access r WHERE r.user_id = $1 AND r.project_id = p.id))
            AND ($5::BIGINT IS NULL OR p.id = $5)",
     )
     .bind(params.0).bind(params.1).bind(params.2).bind(params.3).bind(params.4)
     .fetch_one(&state.db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let limit = query.limit.unwrap_or(100).clamp(1, 500) as usize;
     let mut sessions = sqlx::query_as::<_, SessionRow>(
-        "SELECT e.id, e.project_id, p.name AS project_name, e.harness,
+        "SELECT e.id, s.session_id, e.project_id, p.name AS project_name, e.harness,
             (EXTRACT(EPOCH FROM e.started_at) * 1000)::BIGINT AS started_at_ms,
             (EXTRACT(EPOCH FROM e.ended_at) * 1000)::BIGINT AS ended_at_ms,
             LEAST(e.credited_seconds, e.human_edit_seconds)::BIGINT AS credited_seconds,
@@ -629,8 +642,9 @@ async fn program_review(
             COALESCE(e.agent_edit_seconds, 0)::BIGINT AS agent_seconds,
             e.activity_seconds
          FROM productive_episodes e JOIN projects p ON p.id = e.project_id
-         WHERE e.user_id = $4 AND p.ysws_program_id = $3 AND p.ysws_review_opt_in = TRUE AND e.id > $6
-           AND ($2 OR EXISTS (SELECT 1 FROM ysws_project_reviewers r WHERE r.user_id = $1 AND r.project_id = p.id))
+         JOIN productive_episode_sessions s ON s.episode_id = e.id AND s.user_id = $4
+         WHERE e.user_id = $4 AND p.ysws_program_id = $3 AND p.deleted_at IS NULL AND p.ysws_review_opt_in = TRUE AND e.id > $6
+           AND ($2 OR EXISTS (SELECT 1 FROM ysws_reviewer_access r WHERE r.user_id = $1 AND r.project_id = p.id))
            AND ($5::BIGINT IS NULL OR p.id = $5)
          ORDER BY e.id LIMIT $7",
     )
@@ -702,9 +716,12 @@ async fn admin_programs(
     require_admin(&state, &headers).await?;
     refresh_program_catalog(&state, query.refresh.unwrap_or(false)).await?;
     let rows = sqlx::query(
-        "SELECT y.id, y.slug, y.name, (y.source_id IS NOT NULL AND y.is_listed) AS available
+        "SELECT y.id, y.slug, y.name, (y.source_id IS NOT NULL AND y.is_listed) AS available,
+                COALESCE((SELECT jsonb_agg(jsonb_build_object('id', u.id, 'username', u.username, 'display_name', u.display_name, 'slack_id', u.slack_id) ORDER BY u.username)
+                          FROM ysws_program_reviewers r JOIN users u ON u.id = r.user_id WHERE r.program_id = y.id), '[]'::jsonb) AS reviewers
          FROM ysws_programs y
          WHERE (y.source_id IS NOT NULL AND y.is_listed)
+            OR EXISTS (SELECT 1 FROM ysws_program_reviewers r WHERE r.program_id = y.id)
             OR EXISTS (SELECT 1 FROM projects p WHERE p.ysws_program_id = y.id AND p.deleted_at IS NULL)
          ORDER BY y.name, y.id",
     )
@@ -719,12 +736,13 @@ async fn admin_programs(
                 "slug": row.try_get::<String, _>("slug").unwrap_or_default(),
                 "name": row.try_get::<String, _>("name").unwrap_or_default(),
                 "available": row.try_get::<bool, _>("available").unwrap_or(false),
+                "reviewers": row.try_get::<serde_json::Value, _>("reviewers").unwrap_or_else(|_| serde_json::json!([])),
             })
         })
         .collect::<Vec<_>>();
     let projects = sqlx::query(
         "SELECT p.id, p.name, p.owner_id, u.username, p.ysws_program_id, p.ysws_review_opt_in,
-            COALESCE((SELECT jsonb_agg(jsonb_build_object('id', ru.id, 'username', ru.username) ORDER BY ru.username)
+            COALESCE((SELECT jsonb_agg(jsonb_build_object('id', ru.id, 'username', ru.username, 'display_name', ru.display_name, 'slack_id', ru.slack_id) ORDER BY ru.username)
                       FROM ysws_project_reviewers rr JOIN users ru ON ru.id = rr.user_id WHERE rr.project_id = p.id), '[]'::jsonb) AS reviewers
          FROM projects p JOIN users u ON u.id = p.owner_id
          WHERE p.deleted_at IS NULL ORDER BY p.name, p.id LIMIT 2000",
@@ -854,6 +872,83 @@ async fn remove_reviewer(
             Some(reviewer_id),
             "remove_ysws_reviewer",
             serde_json::json!({"program_id":program_id,"project_id":project_id}),
+            &headers,
+        )
+        .await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct NewProgramReviewer {
+    /// Slack ID or username, with or without a leading `@`.
+    reviewer: String,
+}
+
+async fn add_program_reviewer(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(program_id): Path<i64>,
+    Json(body): Json<NewProgramReviewer>,
+) -> Result<StatusCode, StatusCode> {
+    let admin_id = require_admin(&state, &headers).await?;
+    let reviewer = body.reviewer.trim().trim_start_matches('@');
+    if reviewer.is_empty() || reviewer.chars().count() > 128 {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let reviewer_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM users WHERE slack_id = upper($1) OR lower(username) = lower($1)
+         ORDER BY (slack_id = upper($1)) DESC NULLS LAST, (username = $1) DESC LIMIT 1",
+    )
+    .bind(reviewer)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .ok_or(StatusCode::NOT_FOUND)?;
+    let result = sqlx::query(
+        "INSERT INTO ysws_program_reviewers (user_id, program_id, assigned_by)
+         SELECT $1, id, $3 FROM ysws_programs WHERE id = $2 ON CONFLICT DO NOTHING",
+    )
+    .bind(reviewer_id)
+    .bind(program_id)
+    .bind(admin_id)
+    .execute(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if result.rows_affected() > 0 {
+        audit_admin_action(
+            &state,
+            admin_id,
+            Some(reviewer_id),
+            "assign_ysws_program_reviewer",
+            serde_json::json!({"program_id":program_id}),
+            &headers,
+        )
+        .await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove_program_reviewer(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((program_id, reviewer_id)): Path<(i64, i64)>,
+) -> Result<StatusCode, StatusCode> {
+    let admin_id = require_admin(&state, &headers).await?;
+    let result =
+        sqlx::query("DELETE FROM ysws_program_reviewers WHERE user_id = $1 AND program_id = $2")
+            .bind(reviewer_id)
+            .bind(program_id)
+            .execute(&state.db)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if result.rows_affected() > 0 {
+        audit_admin_action(
+            &state,
+            admin_id,
+            Some(reviewer_id),
+            "remove_ysws_program_reviewer",
+            serde_json::json!({"program_id":program_id}),
             &headers,
         )
         .await?;

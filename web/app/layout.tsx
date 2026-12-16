@@ -1,4 +1,6 @@
+import "@fontsource-variable/roboto-flex/standard.css"
 import "./globals.css"
+import "./theme.css"
 import { cookies } from "next/headers"
 import { getJson, isDemoModeEnabled } from "@/app/lib/api"
 import { cn } from "@/lib/utils";

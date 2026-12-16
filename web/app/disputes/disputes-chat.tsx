@@ -1,5 +1,6 @@
 "use client"
 
+import { LocalizedDateTime } from "@/components/localized-date-time"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Check, MessageSquareText, Plus, Send } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
@@ -22,7 +23,7 @@ export type Dispute = {
   latest_author_username: string | null
   is_owner: boolean
 }
-export type DisputeProject = { id: number; name: string; program_name: string | null; owner_username: string; is_owner: boolean }
+export type DisputeProject = { id: number; name: string; program_name: string | null; owner_username: string; is_owner: boolean; can_start_discussion?: boolean }
 type Message = { id: number; author_id: number; author_username: string; body: string; created_at: string; mine: boolean }
 
 function statusLabel(status: Dispute["status"], isOwner: boolean) {
@@ -30,12 +31,8 @@ function statusLabel(status: Dispute["status"], isOwner: boolean) {
   if (status === "waiting_on_builder") return isOwner ? "Your reply needed" : "Waiting on builder"
   return isOwner ? "Waiting on reviewer" : "Your reply needed"
 }
-function localDate(value: string) {
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? "" : new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(date)
-}
 
-export function DisputesChat({ initialDisputes, projects, initialMessages = [], demoMode = false, isAdmin = false, unavailable }: { initialDisputes: Dispute[]; projects: DisputeProject[]; initialMessages?: Message[]; demoMode?: boolean; isAdmin?: boolean; unavailable: boolean }) {
+export function DisputesChat({ initialDisputes, projects, initialMessages = [], demoMode = false, isAdmin = false, canStartDiscussion = false, initialProjectId, initialNew = false, unavailable }: { initialDisputes: Dispute[]; projects: DisputeProject[]; initialMessages?: Message[]; demoMode?: boolean; isAdmin?: boolean; canStartDiscussion?: boolean; initialProjectId?: number; initialNew?: boolean; unavailable: boolean }) {
   const [items, setItems] = useState(initialDisputes)
   const [selectedId, setSelectedId] = useState<number | null>(initialDisputes[0]?.id ?? null)
   const [thread, setThread] = useState<{ id: number; messages: Message[]; failed: boolean } | null>(null)
@@ -47,8 +44,11 @@ export function DisputesChat({ initialDisputes, projects, initialMessages = [], 
   const messages = activeThread?.id === selectedId ? activeThread.messages : []
   const [draft, setDraft] = useState("")
   const [subject, setSubject] = useState("")
-  const [opening, setOpening] = useState(false)
-  const [projectId, setProjectId] = useState(String(projects[0]?.id ?? ""))
+  const startProject = projects.find(project => project.id === initialProjectId && (isAdmin || project.can_start_discussion)) ?? projects.find(project => isAdmin || project.can_start_discussion)
+  const [opening, setOpening] = useState(initialNew && canStartDiscussion && !demoMode)
+  const [ownerUsername, setOwnerUsername] = useState(startProject?.owner_username ?? "")
+  const [programName, setProgramName] = useState(startProject?.program_name ?? "")
+  const [projectId, setProjectId] = useState(String(startProject?.id ?? ""))
   const [newMessage, setNewMessage] = useState("")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
@@ -92,7 +92,7 @@ export function DisputesChat({ initialDisputes, projects, initialMessages = [], 
     setBusy(true); setError("")
     try {
       const response = await fetch("/api/v1/disputes", { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ project_id: Number(projectId), subject, message: draft }) })
-      if (!response.ok) throw new Error(response.status === 403 ? "You can only start a thread on a project you own or review." : "Could not start the discussion. Check the subject and message.")
+      if (!response.ok) throw new Error(response.status === 403 ? "Only an admin or reviewer assigned to this shared project can start a discussion." : "Could not start the discussion. Check the subject and message.")
       const body = await response.json() as { id: number }
       setOpening(false); setSubject(""); setDraft(""); setSelectedId(body.id)
       await refreshItems()
@@ -127,12 +127,22 @@ export function DisputesChat({ initialDisputes, projects, initialMessages = [], 
     <Card className="flex min-h-[420px] min-w-0 flex-col overflow-hidden rounded-3xl">
       <CardHeader className="flex flex-row items-center justify-between gap-2 border-b px-4 py-3">
         <CardTitle className="text-base">Project threads</CardTitle>
-        {isAdmin && <Button type="button" size="sm" onClick={() => { setError(""); setOpening(value => !value) }} disabled={!projects.length || demoMode}><Plus /> New</Button>}
+        {canStartDiscussion && <Button type="button" size="sm" onClick={() => { setError(""); setOpening(value => !value) }} disabled={!projects.some(project => isAdmin || project.can_start_discussion) || demoMode}><Plus /> New</Button>}
       </CardHeader>
       {opening && <form onSubmit={createDispute} className="space-y-3 border-b p-4">
+        <label className="grid gap-1.5 text-sm font-medium">User
+          <select className="h-9 rounded-lg border border-input bg-background px-3 text-sm" value={ownerUsername} onChange={event => { const owner = event.target.value; const nextProgram = (projects.find(project => project.owner_username === owner && (isAdmin || project.can_start_discussion))?.program_name ?? ""); const nextProject = projects.find(project => project.owner_username === owner && (isAdmin || project.can_start_discussion) && (project.program_name ?? "") === nextProgram); setOwnerUsername(owner); setProgramName(nextProgram); setProjectId(String(nextProject?.id ?? "")) }} required>
+            {[...new Set(projects.filter(project => isAdmin || project.can_start_discussion).map(project => project.owner_username))].map(owner => <option key={owner} value={owner}>@{owner}</option>)}
+          </select>
+        </label>
+        <label className="grid gap-1.5 text-sm font-medium">YSWS program
+          <select className="h-9 rounded-lg border border-input bg-background px-3 text-sm" value={programName} onChange={event => { const nextProgram = event.target.value; const nextProject = projects.find(project => project.owner_username === ownerUsername && (isAdmin || project.can_start_discussion) && (project.program_name ?? "") === nextProgram); setProgramName(nextProgram); setProjectId(String(nextProject?.id ?? "")) }} required>
+            {[...new Set(projects.filter(project => project.owner_username === ownerUsername && (isAdmin || project.can_start_discussion)).map(project => project.program_name ?? ""))].map(program => <option key={program || "none"} value={program}>{program || "No YSWS program"}</option>)}
+          </select>
+        </label>
         <label className="grid gap-1.5 text-sm font-medium">Project
           <select className="h-9 rounded-lg border border-input bg-background px-3 text-sm" value={projectId} onChange={event => setProjectId(event.target.value)} required>
-            {projects.map(project => <option key={project.id} value={project.id}>{project.name}{project.program_name ? ` · ${project.program_name}` : ""}</option>)}
+            {projects.filter(project => project.owner_username === ownerUsername && (isAdmin || project.can_start_discussion) && (project.program_name ?? "") === programName).map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
           </select>
         </label>
         <Input value={subject} onChange={event => setSubject(event.target.value)} placeholder="What needs clarification?" maxLength={160} required aria-label="Discussion subject" />
@@ -144,9 +154,9 @@ export function DisputesChat({ initialDisputes, projects, initialMessages = [], 
           <div className="flex items-start justify-between gap-2"><span className="min-w-0 truncate font-semibold">{item.project_name}</span><Badge variant={item.status === "resolved" ? "secondary" : "outline"}>{statusLabel(item.status, item.is_owner)}</Badge></div>
           <span className="mt-1 block truncate text-sm">{item.subject}</span>
           <span className="mt-1 block truncate text-xs text-muted-foreground">{item.latest_message ?? "No messages yet"}</span>
-          <span className="mt-2 block text-xs text-muted-foreground">{item.program_name ? `${item.program_name} · ` : ""}{localDate(item.updated_at)}</span>
+          <span className="mt-2 block text-xs text-muted-foreground">{item.program_name ? `${item.program_name} · ` : ""}<LocalizedDateTime value={item.updated_at} /></span>
         </button>)}
-        {!items.length && !opening && <div className="p-5 text-sm text-muted-foreground">{projects.length ? "No project discussions yet. An admin will open a thread if a project needs clarification." : "No project discussions yet."}</div>}
+        {!items.length && !opening && <div className="p-5 text-sm text-muted-foreground">{projects.length ? "No project discussions yet. An assigned reviewer or admin can open one when something needs clarification." : "No project discussions yet."}</div>}
       </div>
     </Card>
 
@@ -159,7 +169,7 @@ export function DisputesChat({ initialDisputes, projects, initialMessages = [], 
         <div className="flex-1 space-y-4 overflow-y-auto bg-muted/15 p-4 sm:p-6" aria-live="polite" aria-label="Discussion messages">
           {messages.map(message => <div key={message.id} className={`flex ${message.mine ? "justify-end" : "justify-start"}`}>
             <div className={`max-w-[min(88%,42rem)] rounded-2xl border px-4 py-3 ${message.mine ? "rounded-br-md bg-primary/10" : "rounded-bl-md bg-card"}`}>
-              <div className="mb-1 flex items-center gap-2 text-xs text-muted-foreground"><b className="text-foreground">{message.mine ? "You" : `@${message.author_username}`}</b><span>{localDate(message.created_at)}</span></div>
+              <div className="mb-1 flex items-center gap-2 text-xs text-muted-foreground"><b className="text-foreground">{message.mine ? "You" : `@${message.author_username}`}</b><span><LocalizedDateTime value={message.created_at} /></span></div>
               <p className="m-0 whitespace-pre-wrap break-words text-sm leading-relaxed">{message.body}</p>
             </div>
           </div>)}
@@ -173,7 +183,7 @@ export function DisputesChat({ initialDisputes, projects, initialMessages = [], 
           <Textarea value={newMessage} onChange={event => setNewMessage(event.target.value)} placeholder="Reply to this project thread…" maxLength={5000} rows={2} className="min-h-12 resize-y" aria-label="Reply" required />
           <Button type="submit" size="icon" aria-label="Send reply" disabled={busy || !newMessage.trim()}><Send /></Button>
         </form>}
-      </> : <CardContent className="flex flex-1 flex-col items-center justify-center p-8 text-center"><MessageSquareText className="mb-3 size-8 text-muted-foreground" /><h2 className="text-lg font-semibold">Project clarification</h2><p className="mt-2 max-w-sm text-sm text-muted-foreground">Admins can open a thread when project time or data needs clarification. Replies stay together with the project they’re about.</p>{isAdmin && !demoMode && items.length === 0 && <Button className="mt-4" onClick={() => setOpening(true)} disabled={!projects.length}><Plus /> Start a discussion</Button>}</CardContent>}
+      </> : <CardContent className="flex flex-1 flex-col items-center justify-center p-8 text-center"><MessageSquareText className="mb-3 size-8 text-muted-foreground" /><h2 className="text-lg font-semibold">Project clarification</h2><p className="mt-2 max-w-sm text-sm text-muted-foreground">An assigned reviewer or admin can open a thread when project time or data needs clarification. Replies stay together with the project they’re about.</p>{canStartDiscussion && !demoMode && items.length === 0 && <Button className="mt-4" onClick={() => setOpening(true)} disabled={!projects.some(project => isAdmin || project.can_start_discussion)}><Plus /> Start a discussion</Button>}</CardContent>}
       {error && <p role="alert" className="border-t px-4 py-2 text-sm text-destructive">{error}</p>}
       {unavailable && <p className="border-t px-4 py-2 text-sm text-muted-foreground">Live dispute data is unavailable right now. The list will retry automatically.</p>}
     </Card>

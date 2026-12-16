@@ -503,11 +503,11 @@ pub async fn dashboard_usage(
                 COALESCE(SUM(agent_edit_seconds), 0)::BIGINT AS agent_seconds,
                 COALESCE(SUM(LEAST(credited_seconds, human_edit_seconds)), 0)::BIGINT AS credited_seconds,
                 COALESCE(SUM(CASE WHEN pre_init_review_status = 'pending' THEN LEAST(pre_init_candidate_credit_seconds, human_edit_seconds) ELSE 0 END), 0)::BIGINT AS pending_review_seconds,
-                COUNT(*)::BIGINT AS session_count,
+                COUNT(DISTINCT s.session_id)::BIGINT AS session_count,
                 COALESCE(SUM(attempts), 0)::BIGINT AS prompt_count,
                 ROUND((SUM(pesdo_score_permille::numeric * GREATEST(attempts, 1)) FILTER (WHERE (pesdo_score_permille <> 0 OR attempts > 0 OR human_edit_seconds > 0)) / NULLIF(SUM(GREATEST(attempts, 1)) FILTER (WHERE pesdo_score_permille IS NOT NULL AND (pesdo_score_permille <> 0 OR attempts > 0 OR human_edit_seconds > 0)), 0)))::BIGINT AS hacker_score_permille
-         FROM productive_episodes
-         WHERE user_id = $1
+         FROM productive_episodes e JOIN productive_episode_sessions s ON s.episode_id = e.id AND s.user_id = $1
+         WHERE e.user_id = $1
            AND ($2::double precision IS NULL OR started_at >= to_timestamp($2::double precision / 1000.0))
            AND ($3::double precision IS NULL OR started_at < to_timestamp($3::double precision / 1000.0))",
     )
@@ -699,9 +699,9 @@ pub async fn dashboard_usage(
 
     let harness_rows = sqlx::query(
         "SELECT COALESCE(NULLIF(trim(harness), ''), 'Other') AS harness,
-                SUM(LEAST(credited_seconds, human_edit_seconds))::BIGINT AS credited_seconds, COUNT(*)::BIGINT AS session_count
-         FROM productive_episodes
-         WHERE user_id = $1
+                SUM(LEAST(credited_seconds, human_edit_seconds))::BIGINT AS credited_seconds, COUNT(DISTINCT s.session_id)::BIGINT AS session_count
+         FROM productive_episodes e JOIN productive_episode_sessions s ON s.episode_id = e.id AND s.user_id = $1
+         WHERE e.user_id = $1
            AND ($2::double precision IS NULL OR started_at >= to_timestamp($2::double precision / 1000.0))
            AND ($3::double precision IS NULL OR started_at < to_timestamp($3::double precision / 1000.0))
          GROUP BY COALESCE(NULLIF(trim(harness), ''), 'Other')
@@ -787,11 +787,12 @@ pub async fn dashboard_usage(
     let project_rows = sqlx::query(
         "SELECT p.id, p.name, COALESCE(SUM(LEAST(e.credited_seconds, e.human_edit_seconds)), 0)::BIGINT AS credited_seconds,
                 ROUND((SUM(e.pesdo_score_permille::numeric * GREATEST(e.attempts, 1)) FILTER (WHERE (e.pesdo_score_permille <> 0 OR e.attempts > 0 OR e.human_edit_seconds > 0)) / NULLIF(SUM(GREATEST(e.attempts, 1)) FILTER (WHERE e.pesdo_score_permille IS NOT NULL AND (e.pesdo_score_permille <> 0 OR e.attempts > 0 OR e.human_edit_seconds > 0)), 0)))::BIGINT AS hacker_score_permille,
-                COUNT(e.id)::BIGINT AS episode_count
+                COUNT(DISTINCT s.session_id)::BIGINT AS episode_count
          FROM projects p LEFT JOIN productive_episodes e
            ON e.project_id = p.id AND e.user_id = $1
           AND ($2::double precision IS NULL OR e.started_at >= to_timestamp($2::double precision / 1000.0))
           AND ($3::double precision IS NULL OR e.started_at < to_timestamp($3::double precision / 1000.0))
+         LEFT JOIN productive_episode_sessions s ON s.episode_id = e.id AND s.user_id = $1
          WHERE p.owner_id = $1 AND p.deleted_at IS NULL
          GROUP BY p.id, p.name
          HAVING COUNT(e.id) > 0 OR EXISTS (
@@ -833,18 +834,22 @@ pub async fn dashboard_usage(
     }
 
     let comparison_rows = sqlx::query(
-        "SELECT e.id::TEXT AS id,
-                COALESCE(NULLIF(e.session_titles[1], ''), p.name, 'Session ' || e.id::TEXT) AS title,
-                COALESCE(NULLIF(trim(e.harness), ''), 'Unknown harness') AS harness,
-                to_char(e.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS started_at,
-                e.human_edit_seconds AS human_seconds,
-                LEAST(e.credited_seconds, e.human_edit_seconds) AS credited_seconds,
-                e.attempts, e.resolved, e.pesdo_score_permille AS hacker_score_permille
-         FROM productive_episodes e LEFT JOIN projects p ON p.id = e.project_id
+        "SELECT MAX(e.id)::TEXT AS id,
+                COALESCE((array_agg(NULLIF(e.session_titles[1], '') ORDER BY e.started_at DESC) FILTER (WHERE NULLIF(e.session_titles[1], '') IS NOT NULL))[1], MAX(p.name), 'Session ' || MAX(e.id)::TEXT) AS title,
+                COALESCE(NULLIF(trim(MAX(e.harness)), ''), 'Unknown harness') AS harness,
+                to_char(MIN(e.started_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS started_at,
+                SUM(e.human_edit_seconds)::BIGINT AS human_seconds,
+                SUM(LEAST(e.credited_seconds, e.human_edit_seconds))::BIGINT AS credited_seconds,
+                SUM(e.attempts)::INTEGER AS attempts,
+                (array_agg(e.resolved ORDER BY e.started_at DESC, e.id DESC))[1] AS resolved,
+                ROUND(SUM(e.pesdo_score_permille::numeric * GREATEST(e.attempts, 1)) / NULLIF(SUM(GREATEST(e.attempts, 1)) FILTER (WHERE e.pesdo_score_permille IS NOT NULL), 0))::INTEGER AS hacker_score_permille
+         FROM productive_episodes e JOIN productive_episode_sessions s ON s.episode_id = e.id AND s.user_id = $1
+         LEFT JOIN projects p ON p.id = e.project_id
          WHERE e.user_id = $1
            AND ($2::double precision IS NULL OR e.started_at >= to_timestamp($2::double precision / 1000.0))
            AND ($3::double precision IS NULL OR e.started_at < to_timestamp($3::double precision / 1000.0))
-         ORDER BY e.started_at DESC, e.id DESC LIMIT 2",
+         GROUP BY s.session_id
+         ORDER BY MAX(e.started_at) DESC, MAX(e.id) DESC LIMIT 2",
     )
     .bind(user_id)
     .bind(from_ms)

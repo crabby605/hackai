@@ -1,5 +1,6 @@
 "use client"
 
+import { LocalizedDateTime } from "@/components/localized-date-time"
 import { useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -14,6 +15,7 @@ export type ReviewTurn = {
 }
 
 type TurnAnnotation = { kind: "advisory" | "feedback"; label: string | null; note: string | null; recorded_at: string | null; applied: boolean }
+export type UnlinkedProjectFeedback = { feedback: string; label: string | null; recorded_at: string }
 
 type TurnGroup = { turns: ReviewTurn[]; first: ReviewTurn; last: ReviewTurn }
 
@@ -80,18 +82,9 @@ function annotationTurns(turnNumbers: number[]) {
   return `${sorted.length === 1 ? "Turn" : "Turns"} ${sorted.join(", ")}`
 }
 
-function annotationDate(value: string | null) {
-  if (!value) return ""
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ""
-  const options: Intl.DateTimeFormatOptions = { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }
-  if (date.getFullYear() !== new Date().getFullYear()) options.year = "numeric"
-  return new Intl.DateTimeFormat(undefined, options).format(date)
-}
-
 const PAGE_SIZE = 20
 
-export function TurnReview({ turns }: { turns: ReviewTurn[] }) {
+export function TurnReview({ turns, projectFeedback = [] }: { turns: ReviewTurn[]; projectFeedback?: UnlinkedProjectFeedback[] }) {
   const [selected, setSelected] = useState<string | null>(null)
   const [page, setPage] = useState(0)
   const groups = new Map<string, ReviewTurn[]>()
@@ -108,6 +101,18 @@ export function TurnReview({ turns }: { turns: ReviewTurn[] }) {
   if (!turns.length) return <p className="empty">No derived dialogue trace is stored for this session.</p>
 
   return <div className="space-y-4">
+    {projectFeedback.length > 0 && <Card>
+      <CardHeader><CardTitle>Project feedback · not linked to a specific turn</CardTitle></CardHeader>
+      <CardContent className="grid gap-3 sm:grid-cols-2">
+        {projectFeedback.map((item, index) => <article key={`${item.recorded_at}-${index}`} className="rounded-lg border bg-muted/30 p-3 text-sm">
+          <p className="mb-2 flex flex-wrap gap-2 text-xs text-muted-foreground">
+            <LocalizedDateTime value={item.recorded_at} />
+            {item.label && <span className="capitalize">{item.label}</span>}
+          </p>
+          <p className="m-0">{item.feedback}</p>
+        </article>)}
+      </CardContent>
+    </Card>}
     <Card>
       <CardHeader><CardTitle>Coaching patterns</CardTitle></CardHeader>
       <CardContent className="space-y-3">
@@ -126,7 +131,7 @@ export function TurnReview({ turns }: { turns: ReviewTurn[] }) {
             <span className="tabular-nums text-muted-foreground">{group.length} of {turns.length} turns</span>
           </span>
           <span className="mt-2 block h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
-            <span className="block h-full bg-violet-500" style={{ width: `${group.length / turns.length * 100}%` }} />
+            <span className="block h-full bg-primary" style={{ width: `${group.length / turns.length * 100}%` }} />
           </span>
         </button>)}
       </CardContent>
@@ -143,7 +148,7 @@ export function TurnReview({ turns }: { turns: ReviewTurn[] }) {
                 <summary className="cursor-pointer py-1 text-sm">
                   <strong>{groupTurns.length > 1 ? `Turns ${first.turn}–${last.turn}` : `Turn ${first.turn}`}</strong>
                   {groupTurns.length > 1 && <span className="ml-2 text-muted-foreground">{groupTurns.length} similar turns</span>}
-                  {annotationBadges(groupTurns).map(annotation => <span key={`${annotation.kind}-${annotation.label}`} className="ml-2 inline-flex rounded border border-violet-400/40 px-2 py-0.5 text-xs text-violet-200">{annotation.kind === "advisory" ? "Annotation" : "Feedback"}{annotation.label ? ` · ${annotation.label}` : ""}</span>)}
+                  {annotationBadges(groupTurns).map(annotation => <span key={`${annotation.kind}-${annotation.label}`} className="ml-2 inline-flex rounded border border-border px-2 py-0.5 text-xs text-primary">{annotation.kind === "advisory" ? "Annotation" : "Feedback"}{annotation.label ? ` · ${annotation.label}` : ""}</span>)}
                 </summary>
                 <div className="space-y-2 pb-2 pt-1 text-sm">
                   <p><strong>You</strong> {first.user_summary}</p>
@@ -155,7 +160,7 @@ export function TurnReview({ turns }: { turns: ReviewTurn[] }) {
             </div>
             {annotations.length > 0 && <aside className="space-y-2 md:pt-1" aria-label="Feedback and annotations for these turns">
               {annotations.map(({ annotation, turnNumbers }) => <div key={`${annotation.recorded_at}-${annotation.label}-${annotation.note}`} className="rounded-lg border bg-muted/30 p-3 text-sm">
-                <p className="m-0 text-xs font-medium text-muted-foreground">{annotation.kind === "advisory" ? "Annotation" : "Agent feedback"} · {annotationTurns(turnNumbers)}{annotation.kind === "advisory" ? ` · ${annotation.applied ? "Verified" : "Awaiting review"}` : ""}{annotationDate(annotation.recorded_at) ? ` · ${annotationDate(annotation.recorded_at)}` : ""}</p>
+                <p className="m-0 text-xs font-medium text-muted-foreground">{annotation.kind === "advisory" ? "Annotation" : "Agent feedback"} · {annotationTurns(turnNumbers)}{annotation.kind === "advisory" ? ` · ${annotation.applied ? "Verified" : "Awaiting review"}` : ""}{annotation.recorded_at && <> · <LocalizedDateTime value={annotation.recorded_at} /></>}</p>
                 {annotation.note && <p className="mb-0 mt-2">{annotation.note}</p>}
               </div>)}
             </aside>}

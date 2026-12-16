@@ -516,7 +516,12 @@ pub fn build_sync_payload_with(
     let (user_feedback, feedback_offset) =
         crate::state::read_event_log_since(repo_root, "user-feedback.jsonl", &cursors.feedback)?;
 
-    let remote_url = git_remote_url(repo_root).unwrap_or_default();
+    // The server only uses GitHub remotes. Others can hold local paths or
+    // passwords, so they stay on this device.
+    let remote_url = git_remote_url(repo_root)
+        .ok()
+        .filter(|url| crate::git::github_repo_name(url).is_some())
+        .unwrap_or_default();
     let head_sha = git_head_sha(repo_root).unwrap_or_default();
     let annotations = read_local_annotations(repo_root)?;
     let mut episodes = read_local_episodes(repo_root)?;
@@ -628,7 +633,7 @@ fn strip_local_prompt_features(mut event: Value) -> Value {
 }
 
 fn sha256_hex(value: &str) -> String {
-    format!("{:x}", Sha256::digest(value.as_bytes()))
+    hex::encode(Sha256::digest(value.as_bytes()))
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -730,7 +735,7 @@ fn cli_release_sha256() -> io::Result<String> {
         return Ok(value.to_string_lossy().to_ascii_lowercase());
     }
     let executable = std::env::current_exe()?;
-    Ok(format!("{:x}", Sha256::digest(fs::read(executable)?)))
+    Ok(hex::encode(Sha256::digest(fs::read(executable)?)))
 }
 
 fn adapter_sha256(repo_root: &Path) -> BTreeMap<String, String> {
@@ -750,7 +755,7 @@ fn adapter_sha256(repo_root: &Path) -> BTreeMap<String, String> {
             "harness adapter config",
         )
         .ok()
-        .map(|bytes| (harness.to_owned(), format!("{:x}", Sha256::digest(bytes))))
+        .map(|bytes| (harness.to_owned(), hex::encode(Sha256::digest(bytes))))
     })
     .collect()
 }
@@ -814,7 +819,7 @@ fn annotation_policy_sha256(repo_root: &Path) -> io::Result<String> {
         .or_else(|| dirs::home_dir().map(|home| home.join(".config/hackai/SKILL.md")))
         .unwrap_or_else(|| repo_root.join("annotations/SKILL.md"));
     let bytes = crate::state::read_regular_file_limited(&path, 1_048_576, "annotation policy")?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
+    Ok(hex::encode(Sha256::digest(bytes)))
 }
 
 const SYNC_PAYLOAD_LIMIT: usize = 4_718_592; // 4.5 MiB, leaves headroom under server 5 MiB limit
@@ -912,7 +917,7 @@ fn split_sync_payload(payload: SyncPayload, limit: usize) -> io::Result<(Vec<Syn
                 let mut hash = Sha256::new();
                 hash.update(index.to_string().as_bytes());
                 hash.update(bytes);
-                chunk["batch_id"] = json!(format!("{:x}", hash.finalize()));
+                chunk["batch_id"] = json!(hex::encode(hash.finalize()));
             }
             serde_json::from_value(chunk).map_err(io::Error::other)
         })
@@ -1152,8 +1157,8 @@ pub async fn api_delete_project(server_url: &str, token: &str, project_id: &str)
 pub async fn api_merge_projects(
     server_url: &str,
     token: &str,
-    source_id: &str,
-    target_id: &str,
+    source_id: i64,
+    target_id: i64,
 ) -> io::Result<Value> {
     validate_api_key(token, false)?;
     let client = user_api_client(Duration::from_secs(30))?;
@@ -1178,8 +1183,8 @@ fn save_upload_receipt(server: &str, receipt: &Value) -> io::Result<()> {
     fs::create_dir_all(&directory)?;
     let bytes = serde_json::to_vec_pretty(&json!({"server": server, "receipt": receipt}))
         .map_err(io::Error::other)?;
-    let digest = Sha256::digest(&bytes);
-    let path = directory.join(format!("{digest:x}.json"));
+    let digest = hex::encode(Sha256::digest(&bytes));
+    let path = directory.join(format!("{digest}.json"));
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -1203,17 +1208,17 @@ fn save_upload_receipt(server: &str, receipt: &Value) -> io::Result<()> {
 fn upload_key_path(server: &str, token: &str) -> io::Result<PathBuf> {
     let directory = dirs::data_local_dir()
         .ok_or_else(|| io::Error::other("local data directory unavailable"))?;
-    let identity = Sha256::digest(format!("{server}\0{token}").as_bytes());
+    let identity = hex::encode(Sha256::digest(format!("{server}\0{token}").as_bytes()));
     Ok(directory
         .join("hackai")
         .join("upload-keys")
-        .join(format!("{identity:x}.pk8")))
+        .join(format!("{identity}.pk8")))
 }
 
 fn upload_message(token: &str, method: &str, path: &str, body: &[u8]) -> Vec<u8> {
-    let token_hash = Sha256::digest(token.as_bytes());
-    let body_hash = Sha256::digest(body);
-    format!("hackai-upload-v3\n{method}\n{path}\n{token_hash:x}\n{body_hash:x}").into_bytes()
+    let token_hash = hex::encode(Sha256::digest(token.as_bytes()));
+    let body_hash = hex::encode(Sha256::digest(body));
+    format!("hackai-upload-v3\n{method}\n{path}\n{token_hash}\n{body_hash}").into_bytes()
 }
 
 pub fn generate_upload_key() -> io::Result<Vec<u8>> {

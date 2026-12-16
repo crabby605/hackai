@@ -7,6 +7,8 @@ const hasLocalDevApiToken = process.env.NODE_ENV === "development" && Boolean(pr
 
 const nextConfig = {
   reactStrictMode: true,
+  // Stops `next dev` from writing upgrade instructions for coding agents into AGENTS.md.
+  experimental: { agentUpgrade: false },
   output: "standalone",
   // Keep release builds isolated from a running `next dev` server. The deploy
   // script uses `.next-deploy`; local development continues using `.next`.

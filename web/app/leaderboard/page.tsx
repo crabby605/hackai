@@ -26,7 +26,7 @@ export default async function LeaderboardPage() {
   const totalUsers = Array.isArray(data) ? data.length : (data?.total_users ?? entries.length)
   return (
     <section className="data-page leaderboard-page">
-      <div className="page-heading"><div><p className="eyebrow">Leaderboard</p><h1>Builders</h1><p className="heading-copy">Top 100 by recorded human time · {totalUsers} participating {totalUsers === 1 ? "builder" : "builders"}.</p></div></div>
+      <div className="page-heading"><div><h1>Builders</h1><p className="heading-copy">Top 100 by recorded human time · {totalUsers} participating {totalUsers === 1 ? "builder" : "builders"}.</p></div></div>
       {!data ? <Card><CardContent><h2 className="font-semibold">The leaderboard is unavailable.</h2><p className="text-muted-foreground">Please try again shortly.</p></CardContent></Card> : entries.length === 0 ? <Card><CardContent><p className="text-muted-foreground">No public activity yet. Be the first builder to share a profile.</p></CardContent></Card> : <SearchableRows label="Search builders" headers={["Rank", "Builder", "Projects", "Human time"]} rows={entries.map(entry => ({
         id: entry.username,
         search: [entry.display_name, entry.username, entry.country_code].join(" "),

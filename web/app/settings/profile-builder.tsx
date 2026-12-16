@@ -104,7 +104,7 @@ export default function ProfileBuilder({ initialProfile }: { initialProfile: Pro
     <section className="settings-page">
       <div className="page-heading">
         <div>
-          <p className="eyebrow">Settings</p>
+
           <h1>Build your<br /><em>profile.</em></h1>
           <p className="heading-copy">Choose how people find you and whether your builder profile is visible outside HackAI.</p>
         </div>

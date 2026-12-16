@@ -206,7 +206,12 @@ pub fn process(root: &Path) -> io::Result<ProcessorOutput> {
                     &config,
                 );
                 episodes.push(EpisodeSummary {
-                    session_group: episode_id_for_group(&session_identity),
+                    // Hook and imported copies of a session share a group, which
+                    // lets the server replace the copy it already stored.
+                    session_group: episode_id_for_group(&format!(
+                        "{source_name}:{}",
+                        imported_session_id(episode_events[0].source, session_name)
+                    )),
                     episode_id,
                     started_at_unix_ms,
                     ended_at_unix_ms,
@@ -574,13 +579,34 @@ fn read_events(root: &Path) -> io::Result<Vec<NormalizedEvent<String, String>>> 
     // only project gets sessions and turns, not just detached telemetry rows.
     let imported_sessions: std::collections::HashSet<_> = events
         .iter()
-        .map(|event| (event.source, event.session.clone()))
+        .map(|event| {
+            (
+                event.source,
+                imported_session_id(event.source, &event.session),
+            )
+        })
         .collect();
     let mut hook_events = read_hook_events(root)?;
-    hook_events.retain(|event| !imported_sessions.contains(&(event.source, event.session.clone())));
+    hook_events
+        .retain(|event| !imported_sessions.contains(&(event.source, event.session.as_str())));
+    drop(imported_sessions);
     events.extend(hook_events);
     events.sort_by_key(|event| (event.occurred_at.0, event.id.0.clone()));
     Ok(events)
+}
+
+/// Imports name Codex sessions after the file (`rollout-<date>-<uuid>`), while
+/// hooks report the bare ID. Compare on the ID so a session seen by both is
+/// credited once. The stored name stays as is: changing it would duplicate
+/// episodes that were already synced.
+fn imported_session_id(source: EventSource, session: &str) -> &str {
+    if source != EventSource::Codex {
+        return session;
+    }
+    session
+        .strip_prefix("rollout-")
+        .and_then(|rest| rest.get(rest.len().checked_sub(36)?..))
+        .unwrap_or(session)
 }
 
 fn read_hook_events(root: &Path) -> io::Result<Vec<NormalizedEvent<String, String>>> {
@@ -680,7 +706,7 @@ fn read_hook_events(root: &Path) -> io::Result<Vec<NormalizedEvent<String, Strin
             hasher.update(timestamp.to_le_bytes());
             hasher.update((line_number as u64).to_le_bytes());
             hasher.update(id_source.as_bytes());
-            let id = format!("hook-{:x}", hasher.finalize());
+            let id = format!("hook-{}", hex::encode(hasher.finalize()));
             events.push(NormalizedEvent {
                 schema_version: 1,
                 id: EventId(id),
@@ -1340,14 +1366,14 @@ fn episode_id(session: &str, started_at: i64) -> String {
     let mut hasher = Sha256::new();
     hasher.update(session.as_bytes());
     hasher.update(started_at.to_le_bytes());
-    format!("ep-{:x}", hasher.finalize())
+    format!("ep-{}", hex::encode(hasher.finalize()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        classify_user_act, detect_failure_context, determine_agent_state, information_bucket,
-        load_formula,
+        classify_user_act, detect_failure_context, determine_agent_state, imported_session_id,
+        information_bucket, load_formula,
     };
     use hackai_schema::{
         ActorRole, AgentState, EventId, EventKind, EventSource, NormalizedEvent, PromptFeatures,
@@ -1355,6 +1381,15 @@ mod tests {
     };
     use hackai_scorer::{FormulaConfig, OutcomeMode};
     use std::io;
+
+    #[test]
+    fn imported_sessions_compare_by_harness_id() {
+        let id = "01a217ef-c31f-75c3-a9af-fd9ea988f729";
+        let codex = format!("rollout-2026-11-26T18-28-38-{id}");
+        assert_eq!(imported_session_id(EventSource::Codex, &codex), id);
+        assert_eq!(imported_session_id(EventSource::Codex, id), id);
+        assert_eq!(imported_session_id(EventSource::ClaudeCode, id), id);
+    }
 
     fn event(kind: EventKind) -> NormalizedEvent<String, String> {
         NormalizedEvent {

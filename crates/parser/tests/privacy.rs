@@ -1,4 +1,4 @@
-use hackai_parser::{ParseError, parse_claude_jsonl};
+use hackai_parser::parse_claude_jsonl;
 
 #[test]
 fn agent_git_commit_uploads_no_command_or_sha() {
@@ -36,14 +36,12 @@ fn fixture_text_is_not_serialized() {
 }
 
 #[test]
-fn malformed_fixture_is_rejected() {
-    assert!(matches!(
-        parse_claude_jsonl(
-            include_str!("fixtures/malformed.jsonl"),
-            (),
-            None::<()>,
-            "fixture".into()
-        ),
-        Err(ParseError::Json { line: 3, .. })
-    ));
+fn malformed_record_is_skipped() {
+    let events = parse_claude_jsonl(
+        include_str!("fixtures/malformed.jsonl"),
+        (),
+        None::<()>,
+        "fixture".into(),
+    );
+    assert!(events.is_ok_and(|events| events.len() == 2));
 }

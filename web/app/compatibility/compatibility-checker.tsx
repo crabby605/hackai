@@ -61,15 +61,14 @@ export function CompatibilityChecker() {
     <section className="mt-8" aria-labelledby="requirements-heading">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <p className="text-xs uppercase tracking-widest text-muted-foreground">Choose what matters</p>
-          <h2 id="requirements-heading" className="mt-1 text-xl font-medium">Your setup</h2>
+          <h2 id="requirements-heading" className="text-xl font-medium">Your setup</h2>
         </div>
         <button type="button" onClick={() => setSelected(new Set(requirements.map((item) => item.name)))} className="text-sm text-muted-foreground underline underline-offset-4">Select all</button>
       </div>
       <div className="mt-4 flex flex-wrap gap-2">
         {requirements.map((item) => {
           const active = selected.has(item.name)
-          return <button key={item.name} type="button" aria-pressed={active} onClick={() => toggle(item.name)} className={`rounded-full border px-3 py-1.5 text-xs transition-colors ${active ? "border-orange-500 bg-orange-500/10 text-foreground" : "text-muted-foreground hover:bg-muted/50"}`}>
+          return <button key={item.name} type="button" aria-pressed={active} onClick={() => toggle(item.name)} className={`rounded-full border px-3 py-1.5 text-xs transition-colors ${active ? "border-primary bg-secondary text-foreground" : "text-muted-foreground hover:bg-muted/50"}`}>
             <span aria-hidden="true" className="mr-1.5">{active ? "✓" : "+"}</span>{item.name}
           </button>
         })}
@@ -79,8 +78,7 @@ export function CompatibilityChecker() {
     <section className="mt-6 rounded-xl border bg-card p-5 sm:p-6" aria-live="polite" aria-labelledby="fit-heading">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <p className="text-xs uppercase tracking-widest text-muted-foreground">Best for your setup</p>
-          <h2 id="fit-heading" className="mt-1 text-2xl font-medium">HackAI</h2>
+          <h2 id="fit-heading" className="text-2xl font-medium">HackAI fit</h2>
           <p className="mt-2 max-w-2xl text-sm text-muted-foreground">Fit is based on the requirements you selected. Partial integrations count as half; unsupported integrations count as zero.</p>
         </div>
         <div className="text-right"><span className="text-4xl font-medium">{score === null ? "—" : `${score}%`}</span><p className="text-xs text-muted-foreground">{chosen.length} requirements</p></div>

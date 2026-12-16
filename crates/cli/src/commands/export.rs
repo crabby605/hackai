@@ -9,7 +9,7 @@ pub fn cmd_export(repo: &Path, preview: bool, upload: bool) -> io::Result<()> {
         ));
     }
     let root = state::root(repo)?;
-    let bundles = evidence_export::build(&root)?;
+    let bundles = evidence_export::build(&root, &Default::default())?;
     println!("Redacted evidence preview · {} bundle(s)", bundles.len());
     for bundle in &bundles {
         let sources = bundle

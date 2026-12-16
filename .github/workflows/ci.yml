@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # New advisories appear without a commit.
+  schedule:
+    - cron: '17 6 * * 1'
 
 permissions:
   contents: read
@@ -23,7 +26,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install nightly Rust
         uses: dtolnay/rust-toolchain@nightly
@@ -45,7 +48,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -65,11 +68,89 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run tests
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
 
       # Matches the feature set the release workflow actually ships.
       - name: Check release feature set
         run: cargo check --no-default-features --bin hackai
+
+  audit:
+    name: Dependency Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install audit tools
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit,cargo-deny
+
+      - name: Check Rust advisories
+        run: cargo audit
+
+      - name: Check Rust licenses and sources
+        run: cargo deny check
+
+      - name: Check web advisories
+        working-directory: ./web
+        run: npm audit --package-lock-only
+
+  migrations:
+    name: Database Migrations
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        # Same major version as docker-compose.yml.
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: hackai
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: hackai
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U hackai"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgres://hackai:ci-only@localhost:5432/hackai
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install native build dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake nasm
+
+      # The second run proves an already migrated database still starts.
+      - name: Apply migrations twice
+        run: |
+          cargo run --locked -p hackai-server --bin hackai-migrate
+          cargo run --locked -p hackai-server --bin hackai-migrate
+
+  docker:
+    name: Docker Image (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [api, migrate, web]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Build image
+        run: docker build --target ${{ matrix.target }} .
 
   platform-check:
     name: Check (${{ matrix.os }})
@@ -81,7 +162,7 @@ jobs:
         os: [macos-latest, windows-latest]
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Check Windows installer validation
         if: runner.os == 'Windows'
@@ -104,8 +185,7 @@ jobs:
       - name: Check release feature set
         run: cargo check --no-default-features --bin hackai
 
-      - name: Run CLI tests on Windows
-        if: runner.os == 'Windows'
+      - name: Run CLI tests
         run: cargo test --no-default-features -p hackai --bin hackai
 
   web:
@@ -117,10 +197,10 @@ jobs:
         working-directory: ./web
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
           cache: 'npm'
@@ -129,14 +209,14 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Non-blocking on purpose. Remove continue-on-error once lint is clean.
-      - name: Lint (non-blocking)
-        continue-on-error: true
+      - name: Lint
         run: npm run lint
 
-      # Runs only if a "typecheck" script exists in web/package.json.
       - name: Type check
-        run: npm run typecheck --if-present
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
 
       - name: Build
         run: npm run build

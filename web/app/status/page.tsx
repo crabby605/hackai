@@ -49,7 +49,7 @@ export default function StatusPage() {
   const label = state === "operational" ? "Operational" : state === "degraded" ? "Degraded" : "Checking"
 
   return <main className="page-content">
-    <p className="eyebrow">HackAI status</p>
+
     <h1>Service <em>health.</em></h1>
     <p className="muted">Live API and database checks. Historical uptime is not collected.</p>
     <Card style={{ marginTop: "2rem" }}>

@@ -21,9 +21,15 @@ pub const MAX_JSONL_RECORDS: usize = 100_000;
 // accepting current real-world rollouts (the largest observed one was 4.8
 // MiB).
 pub const MAX_JSONL_LINE_BYTES: usize = 8 * 1_024 * 1_024;
-/// A single Codex rollout can grow for months. Stream it with a separate
-/// record bound instead of rejecting it solely because the file is large.
-const MAX_CODEX_FILE_RECORDS: usize = 2_000_000;
+/// A single session can grow for months. Bound its records separately instead
+/// of rejecting it solely because the file is large.
+const MAX_FILE_RECORDS: usize = 2_000_000;
+
+fn report_skipped(records: usize) {
+    if records > 0 {
+        eprintln!("Skipped {records} unreadable transcript record(s); imported the rest.");
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum ParseError {
@@ -285,9 +291,8 @@ pub fn normalize_error_signature(output: &str) -> Option<String> {
 
 fn signature_hash(output: &str) -> Option<hackai_schema::ErrorSignatureHash> {
     let normalized = normalize_error_signature(output)?;
-    let digest = Sha256::digest(normalized.as_bytes());
-    let value = format!("{digest:x}");
-    hackai_schema::ErrorSignatureHash::parse(value).ok()
+    let digest = hex::encode(Sha256::digest(normalized.as_bytes()));
+    hackai_schema::ErrorSignatureHash::parse(digest).ok()
 }
 
 fn classify_tool(content: &str) -> ToolClass {
@@ -435,10 +440,7 @@ pub fn claude_token_usage(
         }
     }
     (input_tokens > 0 || output_tokens > 0).then(|| hackai_schema::SessionTokenUsage {
-        session_digest: format!(
-            "{:x}",
-            Sha256::digest(format!("claude:{session}").as_bytes())
-        ),
+        session_digest: hex::encode(Sha256::digest(format!("claude:{session}").as_bytes())),
         input_tokens,
         output_tokens,
     })
@@ -451,27 +453,26 @@ pub fn parse_claude_jsonl<P: Clone, I: Clone>(
     session: String,
 ) -> Result<Vec<NormalizedEvent<P, I>>, ParseError> {
     let mut parsed = Vec::new();
-    let line_count = jsonl.lines().count();
+    let mut skipped = 0_usize;
     let mut record_count = 0_usize;
     for (index, line) in jsonl.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
         if line.len() > MAX_JSONL_LINE_BYTES {
-            return Err(ParseError::LineTooLong { line: index + 1 });
+            skipped += 1;
+            continue;
         }
         record_count = record_count.saturating_add(1);
-        if record_count > MAX_JSONL_RECORDS {
+        if record_count > MAX_FILE_RECORDS {
             return Err(ParseError::TooManyRecords);
         }
         let record: ClaudeLine = match serde_json::from_str(line) {
             Ok(record) => record,
-            Err(_) if index + 1 == line_count && !jsonl.ends_with('\n') => continue,
-            Err(source) => {
-                return Err(ParseError::Json {
-                    line: index + 1,
-                    source,
-                });
+            // One damaged record must not hide the rest of the session.
+            Err(_) => {
+                skipped += 1;
+                continue;
             }
         };
         // Claude has several non-conversation envelope types (summary,
@@ -486,7 +487,10 @@ pub fn parse_claude_jsonl<P: Clone, I: Clone>(
         let Some(role) = envelope_role.filter(|_| known_message_type) else {
             continue;
         };
-        let time = parse_timestamp(record.timestamp).ok_or(ParseError::MissingTime(index + 1))?;
+        let Some(time) = parse_timestamp(record.timestamp) else {
+            skipped += 1;
+            continue;
+        };
         let content_value = record
             .message
             .as_ref()
@@ -645,6 +649,7 @@ pub fn parse_claude_jsonl<P: Clone, I: Clone>(
             commit: None,
         });
     }
+    report_skipped(skipped);
     Ok(parsed)
 }
 
@@ -671,27 +676,26 @@ fn parse_harness_jsonl_with_sessions<P: Clone, I: Clone>(
     sessions: &[Option<String>],
 ) -> Result<Vec<NormalizedEvent<P, I>>, ParseError> {
     let mut parsed = Vec::new();
-    let line_count = jsonl.lines().count();
+    let mut skipped = 0_usize;
     let mut record_count = 0_usize;
     for (index, line) in jsonl.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
         if line.len() > MAX_JSONL_LINE_BYTES {
-            return Err(ParseError::LineTooLong { line: index + 1 });
+            skipped += 1;
+            continue;
         }
         record_count = record_count.saturating_add(1);
-        if record_count > MAX_JSONL_RECORDS {
+        if record_count > MAX_FILE_RECORDS {
             return Err(ParseError::TooManyRecords);
         }
         let record: Value = match serde_json::from_str(line) {
             Ok(record) => record,
-            Err(_) if index + 1 == line_count && !jsonl.ends_with('\n') => continue,
-            Err(source) => {
-                return Err(ParseError::Json {
-                    line: index + 1,
-                    source,
-                });
+            // One damaged record must not hide the rest of the session.
+            Err(_) => {
+                skipped += 1;
+                continue;
             }
         };
         let Some(role) = find_role(&record) else {
@@ -754,6 +758,7 @@ fn parse_harness_jsonl_with_sessions<P: Clone, I: Clone>(
             commit: None,
         });
     }
+    report_skipped(skipped);
     Ok(parsed)
 }
 
@@ -872,10 +877,9 @@ pub fn codex_token_usage(
     }
     latest.map(
         |(input_tokens, output_tokens)| hackai_schema::SessionTokenUsage {
-            session_digest: format!(
-                "{:x}",
-                <sha2::Sha256 as sha2::Digest>::digest(format!("codex:{session}").as_bytes())
-            ),
+            session_digest: hex::encode(<sha2::Sha256 as sha2::Digest>::digest(
+                format!("codex:{session}").as_bytes(),
+            )),
             input_tokens,
             output_tokens,
         },
@@ -892,39 +896,25 @@ pub fn parse_codex_jsonl_file<P: Clone, I: Clone>(
 ) -> Result<Vec<NormalizedEvent<P, I>>, ParseError> {
     let file = File::open(path)?;
     let mut events = Vec::new();
+    let mut scan = CodexScan::default();
     for_each_jsonl_record(
         BufReader::new(file),
-        |line_number, line, overlong, terminated| {
-            if overlong || line.iter().all(u8::is_ascii_whitespace) {
-                return Ok(true);
-            }
-            let line = match std::str::from_utf8(line) {
-                Ok(line) => line,
-                Err(_) if !terminated => return Ok(true),
-                Err(_) => return Err(ParseError::InvalidUtf8(line_number)),
+        |line_number, line, overlong, _terminated| {
+            let record = match std::str::from_utf8(line) {
+                Ok(record) if !overlong => record,
+                _ => {
+                    scan.skipped += 1;
+                    return Ok(true);
+                }
             };
-            let record = if terminated {
-                format!("{line}\n")
-            } else {
-                line.to_owned()
-            };
-            let parsed = match parse_codex_jsonl(
-                &record,
+            let parsed = parse_codex_records(
+                record,
                 project.clone(),
                 rel_path.clone(),
                 session.clone(),
-            ) {
-                Ok(parsed) => parsed,
-                Err(ParseError::Json { .. }) if !terminated => return Ok(true),
-                Err(ParseError::Json { source, .. }) => {
-                    return Err(ParseError::Json {
-                        line: line_number,
-                        source,
-                    });
-                }
-                Err(error) => return Err(error),
-            };
-            for mut event in parsed {
+                &mut scan,
+            )?;
+            for (mut event, echo) in parsed {
                 if events.len() >= MAX_JSONL_RECORDS {
                     return Err(ParseError::TooManyRecords);
                 }
@@ -932,12 +922,13 @@ pub fn parse_codex_jsonl_file<P: Clone, I: Clone>(
                     "codex-{session}-{}",
                     line_number.saturating_sub(1)
                 ));
-                events.push(event);
+                events.push((event, echo));
             }
             Ok(true)
         },
     )?;
-    Ok(events)
+    report_skipped(scan.skipped);
+    Ok(settle_codex_prompts(events))
 }
 
 /// Stream a Codex rollout and look only for structured working-directory
@@ -1026,10 +1017,9 @@ pub fn codex_token_usage_file(
     )?;
     Ok(latest.map(
         |(input_tokens, output_tokens)| hackai_schema::SessionTokenUsage {
-            session_digest: format!(
-                "{:x}",
-                <Sha256 as Digest>::digest(format!("codex:{session}").as_bytes())
-            ),
+            session_digest: hex::encode(<Sha256 as Digest>::digest(
+                format!("codex:{session}").as_bytes(),
+            )),
             input_tokens,
             output_tokens,
         },
@@ -1049,7 +1039,7 @@ where
             continue;
         }
         record_count = record_count.saturating_add(1);
-        if record_count > MAX_CODEX_FILE_RECORDS {
+        if record_count > MAX_FILE_RECORDS {
             return Err(ParseError::TooManyRecords);
         }
         if !visit(line_number, &line, overlong, terminated)? {
@@ -1137,15 +1127,81 @@ pub fn parse_codex_jsonl<P: Clone, I: Clone>(
     rel_path: Option<P>,
     session: String,
 ) -> Result<Vec<NormalizedEvent<P, I>>, ParseError> {
+    let mut scan = CodexScan::default();
+    let records = parse_codex_records(jsonl, project, rel_path, session, &mut scan)?;
+    report_skipped(scan.skipped);
+    Ok(settle_codex_prompts(records))
+}
+
+/// Context that Codex writes as a user message although nobody typed it.
+fn is_injected_codex_message(content: &str) -> bool {
+    let content = content.trim_start();
+    [
+        "# AGENTS.md instructions",
+        "<codex_internal_context",
+        "<environment_context",
+        "<permissions",
+        "<subagent_notification",
+        "<turn_aborted",
+        "<user_instructions",
+        "<user_shell_command",
+    ]
+    .iter()
+    .any(|prefix| content.starts_with(prefix))
+}
+
+/// Keep the record on the timeline, so block boundaries do not move, but stop
+/// treating it as a human prompt.
+fn relabel_codex_prompt<P, I>(event: &mut NormalizedEvent<P, I>, role: ActorRole) {
+    event.kind = EventKind::Annotation;
+    event.role = role;
+    event.prompt = None;
+}
+
+/// Some Codex versions write each prompt twice, as a `response_item` and as an
+/// `event_msg`. Count the second form only when it is the only one present.
+fn settle_codex_prompts<P, I>(records: Vec<CodexRecord<P, I>>) -> Vec<NormalizedEvent<P, I>> {
+    let is_prompt = |event: &NormalizedEvent<P, I>| event.kind == EventKind::PromptSubmitted;
+    let has_primary = records
+        .iter()
+        .any(|(event, echo)| !echo && is_prompt(event));
+    records
+        .into_iter()
+        .map(|(mut event, echo)| {
+            if has_primary && echo && is_prompt(&event) {
+                relabel_codex_prompt(&mut event, ActorRole::Harness);
+            }
+            event
+        })
+        .collect()
+}
+
+/// The flag marks an `event_msg` record.
+type CodexRecord<P, I> = (NormalizedEvent<P, I>, bool);
+
+/// State kept between calls when a file is streamed line by line.
+#[derive(Default)]
+struct CodexScan {
+    /// Taken from the first session header.
+    subagent: Option<bool>,
+    skipped: usize,
+}
+
+fn parse_codex_records<P: Clone, I: Clone>(
+    jsonl: &str,
+    project: I,
+    rel_path: Option<P>,
+    session: String,
+    scan: &mut CodexScan,
+) -> Result<Vec<CodexRecord<P, I>>, ParseError> {
     let mut parsed = Vec::new();
-    let line_count = jsonl.lines().count();
     let mut record_count = 0_usize;
     for (index, line) in jsonl.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
         record_count = record_count.saturating_add(1);
-        if record_count > MAX_JSONL_RECORDS {
+        if record_count > MAX_FILE_RECORDS {
             return Err(ParseError::TooManyRecords);
         }
         if line.len() > MAX_JSONL_LINE_BYTES {
@@ -1157,12 +1213,10 @@ pub fn parse_codex_jsonl<P: Clone, I: Clone>(
         }
         let record: Value = match serde_json::from_str(line) {
             Ok(record) => record,
-            Err(_) if index + 1 == line_count && !jsonl.ends_with('\n') => continue,
-            Err(source) => {
-                return Err(ParseError::Json {
-                    line: index + 1,
-                    source,
-                });
+            // One damaged record must not hide the rest of the session.
+            Err(_) => {
+                scan.skipped += 1;
+                continue;
             }
         };
         let Some(record_type) = record.get("type").and_then(Value::as_str) else {
@@ -1171,6 +1225,10 @@ pub fn parse_codex_jsonl<P: Clone, I: Clone>(
         let Some(payload) = record.get("payload").or_else(|| record.get("item")) else {
             continue;
         };
+        if record_type == "session_meta" && scan.subagent.is_none() {
+            scan.subagent = Some(payload.pointer("/source/subagent").is_some());
+        }
+        let echo = record_type == "event_msg";
         let payload_type = value_type(payload);
         let message_role = codex_role(&record, record_type, payload_type);
         let tool_kind = codex_tool_kind(payload_type);
@@ -1187,7 +1245,7 @@ pub fn parse_codex_jsonl<P: Clone, I: Clone>(
         let id = hackai_schema::EventId(format!("codex-{session}-{index}"));
         if let Some(role) = message_role {
             let content = value_text(payload);
-            parsed.push(NormalizedEvent {
+            let mut event = NormalizedEvent {
                 schema_version: 1,
                 id,
                 occurred_at: UnixMillis(time),
@@ -1219,13 +1277,22 @@ pub fn parse_codex_jsonl<P: Clone, I: Clone>(
                 tool: None,
                 change: None,
                 commit: None,
-            });
+            };
+            if role == ActorRole::Human {
+                // A subagent's "user" is the agent that started it.
+                if scan.subagent == Some(true) {
+                    relabel_codex_prompt(&mut event, ActorRole::Agent);
+                } else if is_injected_codex_message(&content) {
+                    relabel_codex_prompt(&mut event, ActorRole::Harness);
+                }
+            }
+            parsed.push((event, echo));
         } else if let Some(kind) = tool_kind {
             let name =
                 find_named_string(payload, &["name", "tool_name", "command"]).unwrap_or_default();
             let output = value_text(payload);
             let class = classify_tool(name);
-            parsed.push(NormalizedEvent {
+            let event = NormalizedEvent {
                 schema_version: 1,
                 id,
                 occurred_at: UnixMillis(time),
@@ -1249,7 +1316,8 @@ pub fn parse_codex_jsonl<P: Clone, I: Clone>(
                 }),
                 change: None,
                 commit: None,
-            });
+            };
+            parsed.push((event, echo));
         }
     }
     Ok(parsed)
@@ -1266,26 +1334,20 @@ pub fn parse_gemini_jsonl<P: Clone, I: Clone>(
     let mut messages = std::collections::BTreeMap::<String, Value>::new();
     let mut record_count = 0_usize;
 
-    for (index, line) in jsonl.lines().enumerate() {
+    for line in jsonl.lines() {
         if line.trim().is_empty() {
             continue;
         }
         if line.len() > MAX_JSONL_LINE_BYTES {
-            return Err(ParseError::LineTooLong { line: index + 1 });
+            continue;
         }
         record_count = record_count.saturating_add(1);
-        if record_count > MAX_JSONL_RECORDS {
+        if record_count > MAX_FILE_RECORDS {
             return Err(ParseError::TooManyRecords);
         }
-        let record: Value = match serde_json::from_str(line) {
-            Ok(record) => record,
-            Err(_) if index + 1 == jsonl.lines().count() && !jsonl.ends_with('\n') => continue,
-            Err(source) => {
-                return Err(ParseError::Json {
-                    line: index + 1,
-                    source,
-                });
-            }
+        // The role-based pass below reports damaged records.
+        let Ok(record) = serde_json::from_str::<Value>(line) else {
+            continue;
         };
         if let Some(id) = record.get("sessionId").and_then(Value::as_str) {
             session_id = id.to_owned();
@@ -1483,10 +1545,7 @@ pub fn gemini_token_usage(
         });
     (input_tokens > 0 || output_tokens > 0)
         .then(|| hackai_schema::SessionTokenUsage {
-            session_digest: format!(
-                "{:x}",
-                Sha256::digest(format!("gemini:{session}").as_bytes())
-            ),
+            session_digest: hex::encode(Sha256::digest(format!("gemini:{session}").as_bytes())),
             input_tokens,
             output_tokens,
         })
@@ -1690,10 +1749,9 @@ pub fn opencode_sqlite_token_usage(
         .into_iter()
         .map(
             |(session, (input_tokens, output_tokens))| hackai_schema::SessionTokenUsage {
-                session_digest: format!(
-                    "{:x}",
-                    Sha256::digest(format!("opencode:{session}").as_bytes())
-                ),
+                session_digest: hex::encode(Sha256::digest(
+                    format!("opencode:{session}").as_bytes(),
+                )),
                 input_tokens,
                 output_tokens,
             },
@@ -1819,10 +1877,10 @@ fn sqlite_table_exists(connection: &rusqlite::Connection, table: &str) -> Result
         .map_err(|error| ParseError::OpenCodeDatabase(error.to_string()))
 }
 
-/// Aider's default markdown history has no per-message timestamps. Callers
-/// provide the session-header timestamp; prompts receive stable one-second
-/// offsets solely to preserve their ordering and must be treated as
-/// low-confidence timing evidence.
+/// Aider's markdown history marks prompts with `#### ` and records a time only
+/// per chat. Prompts therefore share their chat's start time, one millisecond
+/// apart to keep their order, and earn no time credit. `session_started_at`
+/// covers prompts above the first chat header.
 pub fn parse_aider_markdown<P: Clone, I: Clone>(
     markdown: &str,
     session_started_at: UnixMillis,
@@ -1830,45 +1888,68 @@ pub fn parse_aider_markdown<P: Clone, I: Clone>(
     rel_path: Option<P>,
     session: String,
 ) -> Vec<NormalizedEvent<P, I>> {
-    markdown
-        .lines()
-        .enumerate()
-        .filter_map(|(index, line)| {
-            let prompt = line.strip_prefix("> ")?;
-            let offset = i64::try_from(index)
-                .unwrap_or(i64::MAX)
-                .saturating_mul(1_000);
-            Some(NormalizedEvent {
-                schema_version: 1,
-                id: hackai_schema::EventId(format!("aider-{session}-{index}")),
-                occurred_at: UnixMillis(session_started_at.0.saturating_add(offset)),
-                kind: EventKind::PromptSubmitted,
-                role: ActorRole::Human,
-                source: EventSource::Aider,
-                project: project.clone(),
-                session: session.clone(),
-                rel_path: rel_path.clone(),
-                prompt: Some(PromptFeatures {
-                    char_len: prompt.chars().count().try_into().unwrap_or(u32::MAX),
-                    has_attachment: false,
-                    has_code_fence: prompt.contains("```"),
-                    fullcaps: is_fullcaps_prompt(prompt),
-                    is_approval: matches!(
-                        prompt.trim().to_ascii_lowercase().as_str(),
-                        "yes" | "y" | "approve" | "approved"
-                    ),
-                    is_hypothesis: is_hypothesis_prompt(prompt),
-                    is_low_effort: matches!(
-                        prompt.trim().to_ascii_lowercase().as_str(),
-                        "continue" | "fix it" | "try again" | "go on"
-                    ),
-                }),
-                tool: None,
-                change: None,
-                commit: None,
-            })
-        })
-        .collect()
+    let mut events = Vec::new();
+    let mut started_at = session_started_at.0;
+    let mut chat = session.clone();
+    let mut lines = markdown.lines().enumerate().peekable();
+    while let Some((index, line)) = lines.next() {
+        if let Some(local_time) = line.strip_prefix("# aider chat started at ") {
+            if let Some(time) = local_time_millis(local_time.trim()) {
+                started_at = time;
+                chat = format!("{session}-{time}");
+            }
+            continue;
+        }
+        let Some(first) = line.strip_prefix("####") else {
+            continue;
+        };
+        let mut prompt = first.trim().to_owned();
+        while let Some((_, next)) = lines.next_if(|(_, next)| next.starts_with("####")) {
+            prompt.push('\n');
+            prompt.push_str(next.trim_start_matches('#').trim());
+        }
+        let order = i64::try_from(events.len()).unwrap_or(i64::MAX);
+        let normalized = prompt.trim().to_ascii_lowercase();
+        events.push(NormalizedEvent {
+            schema_version: 1,
+            id: hackai_schema::EventId(format!("aider-{session}-{index}")),
+            occurred_at: UnixMillis(started_at.saturating_add(order)),
+            kind: EventKind::PromptSubmitted,
+            role: ActorRole::Human,
+            source: EventSource::Aider,
+            project: project.clone(),
+            session: chat.clone(),
+            rel_path: rel_path.clone(),
+            prompt: Some(PromptFeatures {
+                char_len: prompt.chars().count().try_into().unwrap_or(u32::MAX),
+                has_attachment: false,
+                has_code_fence: prompt.contains("```"),
+                fullcaps: is_fullcaps_prompt(&prompt),
+                is_approval: matches!(normalized.as_str(), "yes" | "y" | "approve" | "approved"),
+                is_hypothesis: is_hypothesis_prompt(&prompt),
+                is_low_effort: matches!(
+                    normalized.as_str(),
+                    "continue" | "fix it" | "try again" | "go on"
+                ),
+            }),
+            tool: None,
+            change: None,
+            commit: None,
+        });
+    }
+    events
+}
+
+/// Aider writes local wall-clock time. SQLite already knows the local zone.
+fn local_time_millis(value: &str) -> Option<i64> {
+    rusqlite::Connection::open_in_memory()
+        .ok()?
+        .query_row(
+            "SELECT CAST(strftime('%s', ?1, 'utc') AS INTEGER) * 1000",
+            [value],
+            |row| row.get::<_, Option<i64>>(0),
+        )
+        .ok()?
 }
 
 fn find_timestamp(record: &Value) -> Option<i64> {
@@ -2261,19 +2342,61 @@ mod tests {
         assert!(!encoded.contains("PRIVATE_GEMINI"));
     }
     #[test]
-    fn parses_aider_prompts_with_order_only_timestamps() {
+    fn parses_aider_prompts_without_inventing_time() {
         let events = parse_aider_markdown(
-            "# aider chat\n> PRIVATE_AIDER\nassistant reply\n> fix it",
+            "#### early\n# aider chat started at 2026-01-02 03:04:05\n> Tokens: 5 sent\n#### PRIVATE_AIDER\n#### second line\nassistant reply\n#### fix it",
             UnixMillis(5_000),
             (),
             None::<()>,
             "aider".into(),
         );
-        assert_eq!(events.len(), 2);
-        assert_eq!(events[0].occurred_at, UnixMillis(6_000));
-        assert_eq!(events[0].source, EventSource::Aider);
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0].occurred_at, UnixMillis(5_000));
+        assert_ne!(events[0].session, events[1].session);
+        assert_eq!(events[2].occurred_at.0 - events[1].occurred_at.0, 1);
+        // Any real zone is within 14 hours of UTC.
+        assert!((events[1].occurred_at.0 - 1_767_323_045_000).abs() <= 14 * 3_600_000);
         let encoded = serde_json::to_string(&events).unwrap_or_else(|_| unreachable!());
         assert!(!encoded.contains("PRIVATE_AIDER"));
+    }
+
+    #[test]
+    fn codex_counts_only_prompts_a_person_typed() -> Result<(), Box<dyn std::error::Error>> {
+        let message = |time: i64, text: &str| {
+            serde_json::json!({"timestamp":time,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":text}]}}).to_string()
+        };
+        let echo = |time: i64, text: &str| {
+            serde_json::json!({"timestamp":time,"type":"event_msg","payload":{"type":"user_message","message":text}}).to_string()
+        };
+        let meta = |source: Value| {
+            serde_json::json!({"timestamp":1,"type":"session_meta","payload":{"id":"x","source":source}}).to_string()
+        };
+        let body = [
+            message(2, "<environment_context>cwd</environment_context>"),
+            message(3, "fix the parser"),
+            echo(3, "fix the parser"),
+            "{damaged".to_owned(),
+            message(4, "<image name=[Image #1]>look"),
+        ]
+        .join("\n");
+        let path = std::env::temp_dir().join(format!("hackai-codex-{}.jsonl", std::process::id()));
+        for (header, body, prompts, total) in [
+            (meta("cli".into()), body.clone(), 2, 4),
+            (meta(serde_json::json!({"subagent":"review"})), body, 0, 4),
+            (meta("cli".into()), echo(3, "only form"), 1, 1),
+        ] {
+            let input = format!("{header}\n{body}\n");
+            std::fs::write(&path, &input)?;
+            for events in [
+                parse_codex_jsonl(&input, (), None::<()>, "s".into())?,
+                parse_codex_jsonl_file(&path, (), None::<()>, "s".into())?,
+            ] {
+                let human = events.iter().filter(|event| event.role == ActorRole::Human);
+                assert_eq!((human.count(), events.len()), (prompts, total));
+            }
+        }
+        std::fs::remove_file(path)?;
+        Ok(())
     }
     #[test]
     fn opencode_tokens_stay_project_scoped_and_exclude_pauses()
@@ -2429,20 +2552,17 @@ mod tests {
         assert!(matches!(result, Err(ParseError::LineTooLong { line: 1 })));
     }
     #[test]
-    fn rejects_oversized_line() {
-        let input = "x".repeat(MAX_JSONL_LINE_BYTES + 1);
-        assert!(matches!(
-            parse_claude_jsonl(&input, (), None::<()>, "s".into()),
-            Err(ParseError::LineTooLong { line: 1 })
-        ));
-    }
-    #[test]
-    fn rejects_too_many_records() {
-        let input = "{\"timestamp\":1}\n".repeat(MAX_JSONL_RECORDS + 1);
-        assert!(matches!(
-            parse_claude_jsonl(&input, (), None::<()>, "s".into()),
-            Err(ParseError::TooManyRecords)
-        ));
+    fn claude_keeps_the_rest_of_a_session_after_bad_records() {
+        let good = r#"{"timestamp":1,"role":"user","message":{"content":"hi"}}"#;
+        let input = format!(
+            "{good}\n{}\n{{\"role\":\"user\"}}\n{good}\n",
+            "x".repeat(MAX_JSONL_LINE_BYTES + 1)
+        );
+        let events = parse_claude_jsonl(&input, (), None::<()>, "s".into()).unwrap_or_default();
+        assert_eq!(events.len(), 2);
+        let long = format!("{good}\n").repeat(MAX_JSONL_RECORDS + 1);
+        let events = parse_claude_jsonl(&long, (), None::<()>, "s".into()).unwrap_or_default();
+        assert_eq!(events.len(), MAX_JSONL_RECORDS + 1);
     }
 
     #[test]

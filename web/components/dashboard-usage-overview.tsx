@@ -11,6 +11,7 @@ import { TechnologyMark } from "@/components/technology-mark"
 import { ChartContainer, type ChartConfig } from "@/components/ui/chart"
 import { Bar, BarChart, CartesianGrid, Tooltip, XAxis, YAxis } from "recharts"
 import { parseTimestamp } from "@/lib/local-time"
+import { useHydrated } from "@/lib/use-hydrated"
 
 type Range = "7d" | "30d" | "today" | "all" | "custom"
 type UsageSnapshot = { usage: DashboardUsage; partial: boolean }
@@ -88,6 +89,7 @@ export function DashboardUsageOverview({ initial, initialPartial = false, demo =
       window.removeEventListener(DASHBOARD_SYNC_EVENT, refreshUsage)
     }
   }, [customDays, demo, selectedRange, targetUserId])
+  const hydrated = useHydrated()
   const latest = usage.comparison.latest
   const previous = usage.comparison.previous
   const chartData = (() => {
@@ -178,7 +180,7 @@ export function DashboardUsageOverview({ initial, initialPartial = false, demo =
     if (date.getFullYear() !== new Date().getFullYear()) options.year = "numeric"
     return new Intl.DateTimeFormat(undefined, options).format(date)
   }
-  const rangeLabel = rangeBounds.from != null && rangeBounds.to != null
+  const rangeLabel = !hydrated ? "" : rangeBounds.from != null && rangeBounds.to != null
     ? `${dateLabel(rangeBounds.from)} – ${dateLabel(rangeBounds.to - 1)}`
     : "All recorded time"
   const better: string[] = []
@@ -197,7 +199,7 @@ export function DashboardUsageOverview({ initial, initialPartial = false, demo =
   return <div className="dashboard-usage" data-range={range} aria-busy={loading}>
     <section className="usage-hero" aria-labelledby="usage-title">
       <header className="usage-heading">
-        <div><div className="usage-heading-kicker"><p className="usage-eyebrow">WORKSPACE / OVERVIEW</p><div className="usage-heading-status">{demo && <span>Demo data</span>}<span>{loading ? "Updating" : error ? "Couldn’t refresh. Showing the last update." : syncLabel}</span></div></div><ActivityHeading id="usage-title">Activity</ActivityHeading><p>{partial ? "Recent sessions · partial data" : rangeLabel} · {usage.session_count} {usage.session_count === 1 ? "session" : "sessions"}</p>
+        <div><div className="usage-heading-status">{demo && <span>Demo data</span>}<span>{loading ? "Updating" : error ? "Couldn’t refresh. Showing the last update." : syncLabel}</span></div><ActivityHeading id="usage-title">Activity</ActivityHeading><p>{partial ? "Recent sessions · partial data" : rangeLabel} · {usage.session_count} {usage.session_count === 1 ? "session" : "sessions"}</p>
           {(usage.main_language || usage.auxiliary_languages.length > 0) && <div className="usage-language-identity" aria-label="Languages used in this range">
             {usage.main_language && <span><TechnologyMark kind="language" value={usage.main_language} className="size-4"/>{usage.main_language}</span>}
             {usage.auxiliary_languages.map(language => <span key={language}><TechnologyMark kind="language" value={language} className="size-4"/>{language}</span>)}
@@ -220,27 +222,27 @@ export function DashboardUsageOverview({ initial, initialPartial = false, demo =
             <ChartContainer config={usageTrendConfig} className="h-full w-full min-h-0"><BarChart key={`${range}-${rangeBounds.from}-${rangeBounds.to}`} accessibilityLayer data={chartData} barGap={4} margin={{ top: 10, right: 12, bottom: 0, left: 4 }}>
               <defs>
                 <pattern id={`${chartId}-pending-review`} width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-                  <rect width="8" height="8" fill="#473119" />
-                  <path d="M0 0V8" stroke="var(--usage-review-amber)" strokeWidth="3" />
+                  <rect width="8" height="8" fill="var(--md-tertiary-container, #473119)" />
+                  <path d="M0 0V8" stroke="var(--md-tertiary, var(--usage-review-amber))" strokeWidth="3" />
                 </pattern>
               </defs>
-              <CartesianGrid vertical={false} stroke="#303030" />
-              <XAxis dataKey="label" tickMargin={8} tickLine={false} axisLine={false} interval="preserveStartEnd" minTickGap={18} height={28} tick={{ fontSize: 10 }} />
-              <YAxis yAxisId="time" domain={range === "today" ? [0, 60] : undefined} tickLine={false} axisLine={false} width={44} tickFormatter={v => `${v}m`} />
+              <CartesianGrid vertical={false} stroke="var(--md-outline-variant, #303030)" />
+              <XAxis dataKey="label" tickMargin={8} tickLine={false} axisLine={false} interval="preserveStartEnd" minTickGap={18} height={28} tick={{ fontSize: 10, fill: "var(--md-on-primary-container, #a3a3a3)" }} />
+              <YAxis yAxisId="time" domain={range === "today" ? [0, 60] : undefined} tickLine={false} axisLine={false} width={44} tickFormatter={v => `${v}m`} tick={{ fill: "var(--md-on-primary-container, #a3a3a3)" }} />
               <Tooltip cursor={false} content={({ active, payload }) => {
                 const point = payload?.[0]?.payload
                 if (!active || !point) return null
                 return <div className="usage-session-tooltip"><b>{point.label}</b><span>{point.today ? `${point.human} active heartbeat ${point.human === 1 ? "minute" : "minutes"}` : `All harnesses · ${Math.round(point.credited)}m human time credited`}</span>{point.pendingReview > 0 && <span className="pending-review-label">{Math.round(point.pendingReview)}m imported time awaiting authenticity review</span>}{point.agent > 0 && <span>Agent runtime · {Math.round(point.agent)}m estimated, not credited</span>}</div>
               }} />
-              <Bar yAxisId="time" dataKey="human" name={range === "today" ? "Active heartbeat minutes" : "Human time · credited"} stackId="human" maxBarSize={28} radius={[4, 4, 0, 0]} fill="#6488b6" isAnimationActive={false} />
-              {range !== "today" && <Bar yAxisId="time" dataKey="pendingReview" name="Imported human time · pending review" stackId="human" maxBarSize={28} radius={[4, 4, 0, 0]} fill={`url(#${chartId}-pending-review)`} isAnimationActive={false} />}
-              {range !== "today" && <Bar yAxisId="time" dataKey="agent" name="Agent runtime · estimate" maxBarSize={28} radius={[4, 4, 0, 0]} fill="#a8c6e7" isAnimationActive={false} />}
+              <Bar yAxisId="time" dataKey="human" name={range === "today" ? "Active heartbeat minutes" : "Human time · credited"} stackId="human" maxBarSize={28} radius={[10, 10, 3, 3]} fill="var(--md-primary, #6488b6)" isAnimationActive animationDuration={700} />
+              {range !== "today" && <Bar yAxisId="time" dataKey="pendingReview" name="Imported human time · pending review" stackId="human" maxBarSize={28} radius={[10, 10, 3, 3]} fill={`url(#${chartId}-pending-review)`} isAnimationActive animationDuration={700} />}
+              {range !== "today" && <Bar yAxisId="time" dataKey="agent" name="Agent runtime · estimate" maxBarSize={28} radius={[10, 10, 3, 3]} fill="var(--md-tertiary, #a8c6e7)" isAnimationActive animationDuration={700} />}
             </BarChart></ChartContainer>
             <div className="usage-chart-legend"><span><i className="usage-legend-human" />{range === "today" ? "Active heartbeat minutes" : "Human time · credited"}</span>{range !== "today" && <><span><i className="usage-legend-pending" />Imported time · awaiting review</span><span><i className="usage-legend-agent" />Agent runtime · estimate</span></>}</div>
           </> : <p className="usage-empty">{range === "today" ? "No hourly activity recorded today." : "No chart data for these dates."}</p>}
         </div>
       </div>
-      <div className="usage-totals"><div><span>Credited time</span><b>{duration(usage.credited_seconds)}</b></div><div><span>Session prompt turns</span><b>{usage.prompt_count.toLocaleString()}</b></div><div><span>Hacker Score</span><b>{usage.hacker_score_permille == null ? "—" : `${(usage.hacker_score_permille / 10).toFixed(1)}%`}</b></div><div><span>Projects</span><b>{usage.projects.length}</b></div></div>
+      <div className="usage-totals"><div><span>Credited time</span><b>{duration(usage.credited_seconds)}</b></div><div><span>Session prompt turns</span><b>{usage.prompt_count.toLocaleString()}</b></div><div className="usage-score-total"><span>Hacker Score</span><b>{usage.hacker_score_permille == null ? "—" : `${(usage.hacker_score_permille / 10).toFixed(1)}%`}</b><svg className="usage-score-wave" viewBox="0 0 200 20" preserveAspectRatio="none" aria-hidden="true"><path className="usage-score-wave-line" pathLength="1" d="M2 10 C10 2 18 18 26 10 S42 2 50 10 S66 18 74 10 S90 2 98 10 S114 18 122 10 S138 2 146 10 S162 18 170 10 S186 2 198 10" /></svg></div><div><span>Projects</span><b>{usage.projects.length}</b></div></div>
       {(usage.pending_review_seconds ?? 0) > 0 && <p className="pending-review-summary"><b>{duration(usage.pending_review_seconds ?? 0)}</b> of imported human time is awaiting admin authenticity review. It is not included in credited time.</p>}
       <p className="usage-hourly-note">{range === "today" ? "The chart shows active minutes from tracking signals. See credited time above." : range === "all" ? "The chart shows the last 30 days. Totals cover all recorded time." : "The chart uses your local dates and groups longer ranges by week."}</p>
       <details className="usage-score-explainer"><summary>What Hacker Score measures</summary><p>Hacker Score is a session average weighted by prompt turns in this range. Each session combines four derived factors:</p><ul><li><b>Presence:</b> human activity observed during the session.</li><li><b>Evidence:</b> recorded human edits or commits supporting the work.</li><li><b>Specification:</b> how much useful direction and information prompts add.</li><li><b>Diligence:</b> observed iteration and follow-through patterns.</li></ul><p>Those factors multiply on a 0–100% scale. Outcome verification is a separate gate for submitted credit. Hacker Score is not a fraud probability and does not add time.</p></details>
@@ -254,8 +256,8 @@ export function DashboardUsageOverview({ initial, initialPartial = false, demo =
       <section className="usage-section" aria-labelledby="projects-title"><header><div><h3 id="projects-title">Your projects</h3>{usage.main_language && <p>Main language · {usage.main_language}{usage.auxiliary_languages.length ? ` · also ${usage.auxiliary_languages.join(", ")}` : ""}</p>}</div></header>
         {usage.projects.length ? usage.projects.map(project => { const projectLanguage = project.main_language ?? project.auxiliary_languages[0]; return <a className="usage-project" href={project.id ? `/projects/${project.id}` : "/projects"} key={`${project.id ?? "project"}-${project.name}`}><span className="usage-project-mark" aria-hidden="true">{projectLanguage ? <TechnologyMark kind="language" value={projectLanguage} className="size-7"/> : <FolderCode className="size-5"/>}</span><div className="usage-project-name"><b>{project.name}</b><div className="usage-project-languages">{[project.main_language, ...project.auxiliary_languages].filter((language): language is string => Boolean(language)).map(language => <span key={language}><TechnologyMark kind="language" value={language} className="size-4"/>{language}</span>)}{!project.main_language && project.auxiliary_languages.length === 0 && <span>Language unavailable</span>}</div></div><div className="usage-project-value"><b>{duration(project.credited_seconds)}</b>{project.session_count != null && <small>{project.session_count} {project.session_count === 1 ? "session" : "sessions"}</small>}<small>{project.hacker_score_permille == null ? "No score yet" : `${(project.hacker_score_permille / 10).toFixed(1)}% score`}</small></div></a> }) : <p className="usage-empty">No project activity for these dates.</p>}
       </section>
-    </div>
 
-    {latest && previous && <section className="usage-comparison" aria-labelledby="comparison-title"><header><div><h3 id="comparison-title">Compared with your previous session</h3><p>{latest.title} · {latest.harness} compared with {previous.title} · {previous.harness}</p></div></header><div className="usage-comparison-columns"><div><h4>What improved</h4>{better.length ? <ul>{better.map(item => <li key={item}>{item}</li>)}</ul> : <p>No improvement detected.</p>}</div><div><h4>What got worse</h4>{worse.length ? <ul>{worse.map(item => <li key={item}>{item}</li>)}</ul> : <p>No decline detected.</p>}</div></div></section>}
+      {latest && previous && <section className="usage-comparison" aria-labelledby="comparison-title"><header><div><h3 id="comparison-title">Compared with your previous session</h3><p>{latest.title} · {latest.harness} compared with {previous.title} · {previous.harness}</p></div></header><div className="usage-comparison-columns"><div><h4>What improved</h4>{better.length ? <ul>{better.map(item => <li key={item}>{item}</li>)}</ul> : <p>No improvement detected.</p>}</div><div><h4>What got worse</h4>{worse.length ? <ul>{worse.map(item => <li key={item}>{item}</li>)}</ul> : <p>No decline detected.</p>}</div></div></section>}
+    </div>
   </div>
 }

@@ -6,8 +6,8 @@ import { Bar, CartesianGrid, ComposedChart, Line, XAxis, YAxis } from "recharts"
 import { parseTimestamp } from "@/lib/local-time"
 
 const chartConfig = {
-  human: { label: "Human time", color: "#22c55e" },
-  agent: { label: "Agent time", color: "#8b5cf6" },
+  human: { label: "Human time", color: "var(--md-primary)" },
+  agent: { label: "Agent time", color: "var(--md-tertiary)" },
   pesdo: { label: "Hacker Score (%)", color: "#f59e0b" },
 } satisfies ChartConfig
 

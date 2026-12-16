@@ -22,7 +22,11 @@ pub struct EvidenceBundle {
 }
 
 /// Build a stable, redacted export from the repository-local event database.
-pub fn build(root: &Path) -> io::Result<Vec<EvidenceBundle>> {
+/// Events whose IDs are in `known` were already uploaded and are left out.
+pub fn build(
+    root: &Path,
+    known: &std::collections::HashSet<String>,
+) -> io::Result<Vec<EvidenceBundle>> {
     let database = state::open_event_store_readonly(root)?.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
@@ -75,7 +79,10 @@ pub fn build(root: &Path) -> io::Result<Vec<EvidenceBundle>> {
             &payload,
             sequence,
             dialogue_by_event.get(&id),
-        ) {
+        ) && event["event_id"]
+            .as_str()
+            .is_none_or(|id| !known.contains(id))
+        {
             *source_counts.entry(source).or_insert(0_usize) += 1;
             events.push(event);
         }
@@ -317,7 +324,7 @@ fn hash_text(value: &str) -> String {
 }
 
 fn hash_bytes(value: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(value))
+    hex::encode(Sha256::digest(value))
 }
 
 fn processor_hash() -> String {

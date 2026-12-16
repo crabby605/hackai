@@ -50,6 +50,24 @@ fn sanitize_remote_url(url: &str) -> String {
     }
 }
 
+/// Repository name the server derives from a GitHub remote; it names the
+/// dashboard project. Keep in step with `parse_github_url` in the server.
+pub fn github_repo_name(url: &str) -> Option<&str> {
+    let valid = |part: &str| {
+        !part.is_empty()
+            && part.len() <= 100
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    };
+    let path = url
+        .strip_prefix("https://github.com/")
+        .or_else(|| url.strip_prefix("git@github.com:"))?;
+    let (owner, rest) = path.split_once('/')?;
+    let name = rest.split('/').next()?.trim_end_matches(".git");
+    (valid(owner) && valid(name)).then_some(name)
+}
+
 pub fn git_head_sha(repo_root: &Path) -> io::Result<String> {
     let output = Command::new("git")
         .args([
@@ -71,7 +89,16 @@ pub fn git_head_sha(repo_root: &Path) -> io::Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::sanitize_remote_url;
+    use super::{github_repo_name, sanitize_remote_url};
+
+    #[test]
+    fn github_remotes_name_the_dashboard_project() {
+        for url in ["https://github.com/me/app.git", "git@github.com:me/app.git"] {
+            assert_eq!(github_repo_name(url), Some("app"));
+        }
+        assert_eq!(github_repo_name("https://gitlab.com/me/app.git"), None);
+        assert_eq!(github_repo_name("https://github.com/me"), None);
+    }
 
     #[test]
     fn strips_remote_credentials_and_query_data() {

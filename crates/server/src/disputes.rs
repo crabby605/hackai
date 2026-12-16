@@ -45,6 +45,7 @@ struct AvailableProject {
     program_name: Option<String>,
     owner_username: String,
     is_owner: bool,
+    can_start_discussion: bool,
 }
 
 #[derive(Serialize)]
@@ -104,7 +105,7 @@ async fn project_access(
     let row = sqlx::query(
         "SELECT p.owner_id = $2 AS is_owner,
                 ($3 OR EXISTS (
-                    SELECT 1 FROM ysws_project_reviewers r
+                    SELECT 1 FROM ysws_reviewer_access r
                     WHERE r.project_id = p.id AND r.user_id = $2 AND p.ysws_review_opt_in
                 )) AS is_staff
          FROM projects p
@@ -157,7 +158,7 @@ async fn list_disputes(
          LEFT JOIN users latest_author ON latest_author.id = latest.author_user_id
          WHERE p.deleted_at IS NULL AND (
              p.owner_id = $1 OR $2 OR EXISTS (
-                 SELECT 1 FROM ysws_project_reviewers r
+                 SELECT 1 FROM ysws_reviewer_access r
                  WHERE r.project_id = p.id AND r.user_id = $1 AND p.ysws_review_opt_in
              )
          )
@@ -217,12 +218,13 @@ async fn available_projects(
     let actor = actor(&state, &headers).await?;
     let rows = sqlx::query(
         "SELECT p.id, p.name, yp.name AS program_name, owner.username AS owner_username,
-                p.owner_id = $1 AS is_owner
+                p.owner_id = $1 AS is_owner,
+                ($2 OR EXISTS (SELECT 1 FROM ysws_reviewer_access r WHERE r.project_id = p.id AND r.user_id = $1 AND p.ysws_review_opt_in)) AS can_start_discussion
          FROM projects p JOIN users owner ON owner.id = p.owner_id
          LEFT JOIN ysws_programs yp ON yp.id = p.ysws_program_id
          WHERE p.deleted_at IS NULL AND (
              p.owner_id = $1 OR $2 OR EXISTS (
-                 SELECT 1 FROM ysws_project_reviewers r
+                 SELECT 1 FROM ysws_reviewer_access r
                  WHERE r.project_id = p.id AND r.user_id = $1 AND p.ysws_review_opt_in
              )
          )
@@ -251,6 +253,7 @@ async fn available_projects(
                 is_owner: row
                     .try_get("is_owner")
                     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+                can_start_discussion: row.try_get("can_start_discussion").unwrap_or(false),
             })
         })
         .collect::<Result<Vec<_>, StatusCode>>()
@@ -271,10 +274,10 @@ async fn create_dispute(
     Json(request): Json<NewDispute>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     let actor = actor(&state, &headers).await?;
-    if !actor.admin {
+    let access = project_access(&state, request.project_id, actor).await?;
+    if !access.staff {
         return Err(StatusCode::FORBIDDEN);
     }
-    project_access(&state, request.project_id, actor).await?;
     let subject = clean_text(request.subject, 160)?;
     let body = clean_text(request.message, 5000)?;
     let status = "waiting_on_builder";

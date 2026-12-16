@@ -10,20 +10,20 @@ hackai-schema = { path = "../schema" }
 axum = { version = "0.8", features = ["json", "macros"] }
 tokio = { version = "1.43", features = ["macros", "rt-multi-thread", "signal", "sync"] }
 tokio-stream = { version = "0.1", features = ["sync", "time"] }
-tower-http = { version = "0.6", features = ["cors", "limit", "timeout"] }
+tower-http = { version = "0.7", features = ["cors", "limit", "timeout"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 sqlx = { version = "0.9", features = ["postgres", "runtime-tokio", "tls-rustls", "json", "macros"] }
-# jsonwebtoken 10 requires an explicit crypto backend. Keeping the feature
+# jsonwebtoken requires an explicit crypto backend. Keeping the feature
 # selection singular avoids a runtime provider-selection panic on OAuth JWTs.
-jsonwebtoken = { version = "10.3", default-features = false, features = ["aws_lc_rs", "use_pem"] }
-base64 = "0.22"
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs", "use_pem"] }
+base64 = "0.23"
 url = "2.5.9"
 uuid = { version = "1", features = ["v4"] }
 dotenvy = "0.15"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-sha2 = "0.10"
+reqwest = { version = "0.13", default-features = false, features = ["form", "json", "rustls"] }
+sha2 = "0.11"
 hex = "0.4"
 [lints]
 workspace = true

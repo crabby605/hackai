@@ -1,4 +1,4 @@
-import { TurnReview, type ReviewTurn } from "./turn-review"
+import { TurnReview, type ReviewTurn, type UnlinkedProjectFeedback } from "./turn-review"
 import { ActivityTimePie, type ActivitySeconds } from "@/components/activity-time-pie"
 import { getJsonResult, isDemoModeEnabled } from "@/app/lib/api"
 import { Badge } from "@/components/ui/badge"
@@ -25,6 +25,8 @@ type SessionImprovement = {
   pending_review_seconds?: number
   resolved: boolean
   turns: ReviewTurn[]
+  project_feedback?: UnlinkedProjectFeedback[]
+  session_blocks?: { id: string; started_at: string }[]
 }
 
 function duration(seconds: number | undefined) {
@@ -56,6 +58,7 @@ export default async function SessionImprovementPage({ params }: { params: Promi
       pre_init_review_status: demo.pendingReviewSeconds > 0 ? "pending" : "not_applicable",
       pending_review_seconds: demo.pendingReviewSeconds,
       resolved: demo.resolved,
+      project_feedback: [],
       activity_seconds: { writing: Math.round(demo.humanSeconds * 0.35), reading: Math.round(demo.humanSeconds * 0.4), waiting: Math.round(demo.agentSeconds * 0.2) },
       turns: [
         { turn: 1, user_summary: "You described the task and gave a success criterion.", agent_summary: "The agent inspected the relevant code.", impact: "The work started with a clear target.", next_step: "Keep the verification criterion visible." },
@@ -91,9 +94,9 @@ export default async function SessionImprovementPage({ params }: { params: Promi
     <section className="session-review-hero" aria-label="Session overview">
       <header className="session-review-heading">
         <div className="min-w-0">
-          <p className="usage-eyebrow">{session.project_name || "SESSION"}</p>
           <h1 className="break-words">{session.session_titles?.join(" · ") || "Session overview"}</h1>
           <div className="session-review-meta">
+            {session.project_name && <span>{session.project_name}</span>}
             <span><TechnologyMark kind="harness" value={session.agent_name} className="size-4"/>{session.agent_name}</span>
             {session.primary_language && <span><TechnologyMark kind="language" value={session.primary_language} className="size-4"/>{session.primary_language}</span>}
             <span>{session.turns.length} turns</span>
@@ -113,7 +116,8 @@ export default async function SessionImprovementPage({ params }: { params: Promi
         </div>
       </div>
     </section>
+    {(session.session_blocks?.length ?? 0) > 1 && <nav aria-label="Activity blocks in this session" className="flex flex-wrap items-center gap-2 text-sm"><span className="text-muted-foreground">This session has {session.session_blocks?.length} activity blocks:</span>{session.session_blocks?.map(block => <Link key={block.id} href={`/struggles/${encodeURIComponent(block.id)}`} aria-current={block.id === id ? "page" : undefined} className={block.id === id ? "font-semibold" : "underline underline-offset-4"}><LocalizedDateTime value={block.started_at} /></Link>)}</nav>}
     {Object.values(session.activity_seconds ?? {}).some(seconds => seconds > 0) && <ActivityTimePie totals={session.activity_seconds} />}
-    <TurnReview turns={session.turns} />
+    <TurnReview turns={session.turns} projectFeedback={session.project_feedback} />
   </section>
 }

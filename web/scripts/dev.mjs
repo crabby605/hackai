@@ -35,6 +35,15 @@ const child = spawn(process.execPath, ["run", "next", "dev", "--webpack", "-p", 
   env: process.env,
   stdio: "inherit",
 })
-child.on("exit", code => { process.exitCode = code ?? 1 })
+
+// Node, not Bun: Bun's node:http never completes the hot-reload WebSocket upgrade.
+const lan = spawn("node", ["scripts/lan.mjs"], {
+  cwd: new URL("..", import.meta.url),
+  env: { PATH: process.env.PATH },
+  stdio: "inherit",
+})
+lan.on("error", error => console.warn(`LAN access unavailable: ${error.message}`))
+
+child.on("exit", code => { lan.kill(); process.exitCode = code ?? 1 })
 process.on("SIGINT", () => child.kill("SIGINT"))
 process.on("SIGTERM", () => child.kill("SIGTERM"))

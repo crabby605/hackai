@@ -1,12 +1,13 @@
 import { getJson, isDemoModeEnabled } from "@/app/lib/api"
 import { DisputesChat, type Dispute, type DisputeProject } from "./disputes-chat"
 
-export default async function DisputesPage() {
+export default async function DisputesPage({ searchParams }: { searchParams: Promise<{ project_id?: string; new?: string }> }) {
+  const query = await searchParams
   const [disputes, projects] = await Promise.all([
     getJson<Dispute[]>("/api/v1/disputes"),
     getJson<DisputeProject[]>("/api/v1/disputes/projects"),
   ])
-  const me = await getJson<{ is_admin?: boolean; is_ultra_admin?: boolean }>("/api/v1/me")
+  const me = await getJson<{ is_admin?: boolean; is_ultra_admin?: boolean; is_program_reviewer?: boolean }>("/api/v1/me")
   const demoMode = await isDemoModeEnabled()
   const demoDisputes: Dispute[] = [
     { id: -1, project_id: 1, project_name: "ironbind", program_name: "Summer of Making", owner_username: "demo-builder", subject: "Clarify a 42 minute time discrepancy", status: "waiting_on_builder", updated_at: new Date(Date.now() - 18 * 60_000).toISOString(), latest_message: "The session export and dashboard differ by 42 minutes. Can you clarify which history was imported?", latest_author_username: "demo-admin", is_owner: false },
@@ -23,7 +24,7 @@ export default async function DisputesPage() {
   ]
   const useDemo = demoMode && (!disputes || !projects)
   return <section className="data-page">
-    <div className="page-heading"><div><p className="eyebrow">Workspace / Project review</p><h1>Disputes</h1><p>Clarify project reviews directly with the assigned reviewer or HackAI admin.</p></div></div>
-    <DisputesChat initialDisputes={useDemo ? demoDisputes : disputes ?? []} projects={useDemo ? demoProjects : projects ?? []} initialMessages={useDemo ? demoMessages : []} demoMode={useDemo} isAdmin={useDemo || Boolean(me?.is_admin || me?.is_ultra_admin)} unavailable={!useDemo && (!disputes || !projects)} />
+    <div className="page-heading"><div><h1>Disputes</h1><p>Clarify project reviews directly with the assigned reviewer or HackAI admin.</p></div></div>
+    <DisputesChat initialDisputes={useDemo ? demoDisputes : disputes ?? []} projects={useDemo ? demoProjects : projects ?? []} initialMessages={useDemo ? demoMessages : []} demoMode={useDemo} isAdmin={Boolean(me?.is_admin || me?.is_ultra_admin)} canStartDiscussion={Boolean(me?.is_admin || me?.is_ultra_admin || me?.is_program_reviewer)} initialProjectId={Number(query.project_id) || undefined} initialNew={query.new === "1"} unavailable={!useDemo && (!disputes || !projects)} />
   </section>
 }

@@ -43,7 +43,7 @@ export default async function ProfilePage({
   if (!profile) {
     return (
       <section className="state-card">
-        <p className="eyebrow">Profile</p>
+
         <h1 style={{ fontSize: "1.75rem", letterSpacing: "-0.04em", margin: "0 0 1rem" }}>
           No profile for <em>@{escapeHtml(username)}</em>
         </h1>
@@ -60,7 +60,7 @@ export default async function ProfilePage({
     <section className="state-card">
       {campaign === "hackai_stats_card" && typeof source === "string" && source.length > 0 && source.length <= 64 &&
         <StatsCardReferral source={source} />}
-      <p className="eyebrow">Public builder profile</p>
+
       <h1 style={{ fontSize: "1.75rem", letterSpacing: "-0.04em", margin: "0 0 0.25rem" }}>
         {profile.display_name ?? `@${profile.username}`} {flag(profile.country_code)}
       </h1>

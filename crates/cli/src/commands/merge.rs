@@ -39,7 +39,7 @@ pub fn cmd_merge(repo: &Path) -> io::Result<()> {
     let source = &projects[source_idx - 1];
     let source_id = source
         .get("id")
-        .and_then(|v| v.as_str())
+        .and_then(|v| v.as_i64())
         .ok_or_else(|| io::Error::other("source project missing id"))?;
 
     let target_idx: usize = Input::new()
@@ -55,7 +55,7 @@ pub fn cmd_merge(repo: &Path) -> io::Result<()> {
     let target = &projects[target_idx - 1];
     let target_id = target
         .get("id")
-        .and_then(|v| v.as_str())
+        .and_then(|v| v.as_i64())
         .ok_or_else(|| io::Error::other("target project missing id"))?;
 
     let source_name = source
@@ -91,14 +91,7 @@ pub fn cmd_merge(repo: &Path) -> io::Result<()> {
     println!(
         "  Episodes moved: {}",
         result
-            .get("episodes_moved")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0)
-    );
-    println!(
-        "  Credited seconds moved: {}",
-        result
-            .get("credited_seconds_moved")
+            .get("moved_episodes")
             .and_then(|v| v.as_i64())
             .unwrap_or(0)
     );
