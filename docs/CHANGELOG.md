@@ -4,6 +4,38 @@ This is the human-readable record of changes that affect users, deployments,
 data collection, or the public API. Add an entry here in the same change that
 ships it; do not rely on commit history as release notes.
 
+## 0.4.11
+
+Deploy the server, with migrations 0067-0069, before installing this CLI.
+
+### Added
+
+- `hackai update --check` reports whether a newer release exists.
+- The background worker checks for a release once a day, shows one desktop
+  notice per release on macOS and Linux, and restarts itself after an update.
+- Program-level reviewers: admins can give someone access to a whole program.
+- `hackai-migrate --undo-to`, `deploy/backup.sh` and `deploy/rollback.sh`.
+
+### Changed
+
+- The dashboard has a new theme and groups activity blocks into sessions unless
+  four or more hours passed between them.
+- Codex and Aider history is imported once more, to correct earlier counts.
+- Evidence uploads send only new events.
+
+### Fixed
+
+- Damaged or overlong transcript records are skipped instead of stopping the
+  whole import.
+- Only prompts typed by a person count; injected context, subagent messages and
+  Aider's own output no longer do.
+- A Codex session seen by both hooks and import is no longer counted twice.
+- Tracking continues after `git init` in an already tracked folder.
+- Claude Code sessions started in a subfolder of the project are found.
+- Gemini prompts sync.
+- Merging projects requires owning both of them.
+- The server Docker image builds again.
+
 ## 0.4.10
 
 ### Fixed
