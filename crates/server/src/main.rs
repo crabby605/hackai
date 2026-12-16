@@ -12,6 +12,7 @@ const _: &str = include_str!("../migrations/0062_project_disputes.sql");
 const _: &str = include_str!("../migrations/0063_ysws_catalog_source.sql");
 const _: &str = include_str!("../migrations/0064_multi_device_cli_credentials.sql");
 const _: &str = include_str!("../migrations/0065_admin_audit_log_compat.sql");
+const _: &str = include_str!("../migrations/0070_project_sync_names.sql");
 
 mod admin;
 mod annotations;

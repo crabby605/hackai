@@ -11,7 +11,7 @@ An interactive Scalar reference is served by the API:
 - **Development**: `http://localhost:3000/docs` (OpenAPI at `/api/openapi.json`)
 - **Production**: `https://hackai.crabby605.hackclub.app/docs` (OpenAPI at `/api/openapi.json`)
 
-The OpenAPI document is hand-maintained (`crates/server/openapi.json`); endpoint paths and methods are cross-checked against the route modules. No codegen framework is used.
+The OpenAPI document is hand-maintained (`crates/server/openapi.json`); it does not yet cover the dispute, YSWS program, Slack status, and some admin endpoints. This file lists them.
 
 ## Authentication
 All authenticated endpoints require a session cookie (HttpOnly, SameSite=Lax), set via `/auth/callback` after Hack Club OIDC login. HTTPS uses `__Host-hackai_session` with `Secure`; local HTTP development uses `hackai_session` without `Secure`.
@@ -35,7 +35,8 @@ The TrackerTracker document reports total credited human hours, the last seven d
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | GET | `/api/v1/me` | Session | Current user profile |
-| POST | `/api/v1/me/profile` | Session | Update profile (username, profile_public, country_code) |
+| POST | `/api/v1/me/profile` | Session | Update profile (body: `{username, profile_public, leaderboard_opt_out, country_code?}`) |
+| POST | `/api/v1/me/username` | Session | Claim a username when `needs_username` is set (see [First login](#first-login)) |
 | GET | `/api/v1/me/username-availability/{username}` | Session | Check if username available |
 | GET | `/api/v1/me/api-key` | Session | Check whether an API key exists and whether encrypted recovery is available |
 | POST | `/api/v1/me/api-key/reveal` | Session | Retrieve the current key for copying; response is no-store and requires the session cookie |
@@ -43,6 +44,10 @@ The TrackerTracker document reports total credited human hours, the last seven d
 | POST | `/api/v1/me/upload-key` | Bearer API key | Enroll an ML-DSA-65 public key to enable signed uploads for this credential |
 | GET | `/api/v1/me/devices` | Session | List this account's active CLI/API credentials and last use |
 | GET | `/api/v1/me/data-export.tar` | Session | Download a self-contained HTML report and JSON archive of the account data used for HackAI dashboards and reviews |
+
+#### API key storage
+
+API keys are hashed for authentication and stored in an encrypted form only to support later copying by the account owner. Configure `HACKAI_API_KEY_ENCRYPTION_KEY` as a base64-encoded 32-byte AES-256 key in the server's private environment (generate with `openssl rand -base64 32`). Keep this value outside source control and back it up securely. Existing keys issued before encrypted recovery cannot be reconstructed; an account owner can create an additional key if needed. Creating or pairing a key never revokes existing keys. The reveal endpoint is owner-only, requires the account owner's browser session, rejects bearer authorization, and sets `Cache-Control: private, no-store`. Admins have no API to read, copy, or rotate another user's API key.
 
 ### Dashboard
 
@@ -62,7 +67,13 @@ The TrackerTracker document reports total credited human hours, the last seven d
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | GET | `/api/v1/projects?sort=time_desc` | Session | List projects; sort by time, last worked, or name in either direction |
-| DELETE | `/api/v1/projects/{id}` | Session | Soft-delete project |
+| DELETE | `/api/v1/projects/{id}` | Session | Soft-delete project. Syncing activity newer than the deletion restores it |
+| PATCH | `/api/v1/projects/{id}` | Session | Update project name or Git URL. A renamed project keeps receiving syncs from its folder |
+| GET | `/api/v1/projects/{id}/detail` | Session owner or admin | Project totals and last 60 daily rollups |
+| GET | `/api/v1/projects/{id}/episodes` | Session owner or admin | Last 100 episodes for project |
+| GET | `/api/v1/projects/by-name/{name}/detail` | Session | Project totals by name |
+| GET | `/api/v1/projects/by-name/{name}/episodes` | Session | Last 100 episodes for named project |
+| POST | `/api/v1/projects/merge` | Session | Move the source project's sessions into the target, then delete the source. Later syncs from the source folder go to the target (body: `{source_project_id, target_project_id}`); both must belong to the caller |
 
 ### Project disputes
 
@@ -76,12 +87,6 @@ The TrackerTracker document reports total credited human hours, the last seven d
 | POST | `/api/v1/disputes/{id}/resolve` | Admin or assigned reviewer | Mark a project clarification thread resolved |
 
 Threads are scoped to a project. Access is limited to its owner, an admin, or a reviewer assigned to that project while the owner has enabled sharing. Messages are plain text; no prompts, source code, file paths, or raw harness output are attached automatically. Owner replies ask the reviewer to respond; reviewer or admin replies ask the owner to respond.
-| PATCH | `/api/v1/projects/{id}` | Session | Update project name or Git URL |
-| GET | `/api/v1/projects/{id}/detail` | Session owner or admin | Project totals and last 60 daily rollups |
-| GET | `/api/v1/projects/{id}/episodes` | Session owner or admin | Last 100 episodes for project |
-| GET | `/api/v1/projects/by-name/{name}/detail` | Session | Project totals by name |
-| GET | `/api/v1/projects/by-name/{name}/episodes` | Session | Last 100 episodes for named project |
-| POST | `/api/v1/projects/merge` | Session | Merge source into target project |
 
 ### Annotations
 
@@ -108,7 +113,8 @@ Threads are scoped to a project. Access is limited to its owner, an admin, or a 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | GET | `/api/v1/users/{username}` | Public | Public profile (username, display_name, avatar, country) |
-| GET | `/api/v1/users/{username}/stats` | Public | Public profile statistics for the GitHub README card; private profiles return 404 |
+| GET | `/api/v1/users/{username}/stats?project=…` | Public | Statistics for the GitHub README card, for the account or one project. Returns 404 when nothing is shared publicly |
+| POST | `/api/v1/stats-card-referrals` | Public | Count a stats card visit (body: `{source}`); stores only a daily total per source |
 
 ### Admin (requires `is_admin=true`)
 
@@ -126,25 +132,26 @@ Threads are scoped to a project. Access is limited to its owner, an admin, or a 
 | GET | `/api/v1/admin/review/{user_id}?project_id=…&after_id=…&limit=100` | Admin | Versioned, paginated verification export with account visibility, aggregate time totals, and derived session times; access is audit logged |
 | GET | `/api/v1/admin/users/{id}/feedback` | Admin | Latest 50 opted-in coaching notes with project identity and matched session when available |
 | GET | `/api/v1/admin/activity` | Admin | Recent activity feed (query: `limit`) |
-| POST | `/api/v1/admin/users/{id}/ban` | Admin | Ban user (body: `{until?}`) |
+| POST | `/api/v1/admin/users/{id}/ban` | Admin | Ban user (body: `{until?}`, an ISO 8601 time; omitted means indefinitely). An invalid time returns `422` |
 | POST | `/api/v1/admin/users/{id}/unban` | Admin | Unban user |
 | POST | `/api/v1/admin/users/{id}/shadow-ban` | Admin | Hide a user from public profile and leaderboard results |
 | POST | `/api/v1/admin/users/{id}/unshadow` | Admin | Restore public visibility after shadow ban |
-| POST | `/api/v1/admin/users/{id}/cooldown` | Admin | Set ingest cooldown (body: `{until}`) |
-
-Sessions whose start time predates the project’s first successfully received HackAI sync are kept in the admin-only pre-initialization queue with zero credit. An admin approval restores the session’s stored candidate human-time credit; agent runtime remains excluded. Older projects use their earliest recorded batch as the initialization boundary.
+| POST | `/api/v1/admin/users/{id}/cooldown` | Admin | Set ingest cooldown (body: `{until}`, an ISO 8601 time). An invalid time returns `422` |
 | POST | `/api/v1/admin/hardware-ban` | Admin | Flag syncs presenting an observed SHA-256 hardware digest for review; uploads continue (body: `{sha256_hash}`) |
 | DELETE | `/api/v1/admin/hardware-ban` | Admin | Remove the hardware review flag (body: `{sha256_hash}`) |
 | POST | `/api/v1/admin/users/{id}/admin` | Admin | Grant/revoke admin role (body: `{is_admin}`) |
 | GET | `/api/v1/admin/sessions` | Admin | Session integrity review (query: `limit`) |
 | GET | `/api/v1/admin/harness-integrity` | Admin | Harness hook integrity review (query: `limit`) |
+| GET | `/api/v1/admin/audit-log?limit=100&after_id=…` | Admin | Account access and moderation log |
+| GET | `/api/v1/admin/stats-card-sources` | Admin | Stats card visits by source for the last 30 days |
+
+Sessions whose start time predates the project’s first successfully received HackAI sync are kept in the admin-only pre-initialization queue with zero credit. An admin approval restores the session’s stored candidate human-time credit; agent runtime remains excluded. Older projects use their earliest recorded batch as the initialization boundary.
 
 ### Admin time export
 
 Call `GET /api/v1/admin/review/{user_id}?limit=100` with an admin session or
 `Authorization: Bearer <admin-api-key>` from your verification dashboard backend.
 
-API keys are hashed for authentication and stored in an encrypted form only to support later copying by the account owner. Configure `HACKAI_API_KEY_ENCRYPTION_KEY` as a base64-encoded 32-byte AES-256 key in the server's private environment (generate with `openssl rand -base64 32`). Keep this value outside source control and back it up securely. Existing keys issued before encrypted recovery cannot be reconstructed; an account owner can create an additional key if needed. Creating or pairing a key never revokes existing keys. The reveal endpoint is owner-only, requires the account owner's browser session, rejects bearer authorization, and sets `Cache-Control: private, no-store`. Admins have no API to read, copy, or rotate another user's API key.
 Use `next_after_id` as `after_id` to fetch the next page. Optionally set
 `project_id` to scope both totals and sessions. The payload intentionally omits
 prompt text, transcript contents, local paths, and raw tool output. Keep the API
@@ -165,7 +172,7 @@ evidence endpoints for redacted bundles the user opted to share.
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | POST | `/api/v1/cli/pairings` | Public | Start pairing (returns device_code, user_code) |
-| POST | `/api/v1/cli/pairings/complete` | Session | Approve pairing (body: `{code}`), returns `{status, token}` |
+| POST | `/api/v1/cli/pairings/complete` | Session | Approve pairing (body: `{code}`), returns `{status}`. The token goes only to the polling CLI |
 | POST | `/api/v1/cli/pairings/status` | Public | Poll for token (body: `{device_code}`), returns `{status, token?}` |
 
 ### Sync (CLI)
@@ -227,7 +234,7 @@ are cleared by the migration and must be paired again.
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | POST | `/v1/events` | Bearer token | Native event ingest |
-| POST | `/api/hackatime/v1/users/current/heartbeats.bulk` | WakaTime Basic API key or HackAI Bearer token | WakaTime heartbeat bulk; Basic auth is base64 of the raw HackAI API key |
+| POST | `/api/hackatime/v1/users/current/heartbeats.bulk` | WakaTime Basic API key or HackAI Bearer token | WakaTime heartbeat bulk; Basic auth is base64 of the raw HackAI API key. Accepts 1–100 heartbeats, each with a numeric `time`. Without a `dedupe_key`, identical heartbeats are stored once. Returns `{responses}` with a status per heartbeat |
 
 ---
 
@@ -329,6 +336,10 @@ All endpoints require the account session or a bearer API key:
 | GET | `/api/v1/ysws/programs/{slug}/users/{username-or-slack-id}/review` | Assigned reviewer or admin; paginated derived activity blocks; blocks sharing a `session_id` belong to one session |
 | POST | `/api/v1/admin/ysws/programs/{program_id}/reviewers` | Admin; add a reviewer to a program (body: `{reviewer}`, a Slack ID or username) |
 | DELETE | `/api/v1/admin/ysws/programs/{program_id}/reviewers/{reviewer_id}` | Admin; remove a program reviewer |
+| GET | `/api/v1/admin/ysws/programs?refresh=true` | Admin; programs, projects, reviewers, and users for the admin page; `refresh` reloads the shared catalog |
+| PUT | `/api/v1/admin/projects/{project_id}/ysws-program` | Admin; link or unlink a project (body: `{program_id}`, or `null`); a change clears review consent |
+| PUT, DELETE | `/api/v1/admin/ysws/programs/{program_id}/projects/{project_id}/reviewers/{reviewer_id}` | Admin; add or remove a reviewer for one project |
+| GET | `/api/v1/admin/ysws/review-access-log` | Admin; program-review reads |
 
 `total_seconds` and `credited_seconds` represent human time that HackAI currently credits. `human_seconds` and `agent_seconds` are provided separately. This API exports HackAI's derived session summaries, not raw Hackatime heartbeat records. Review exports use `schema_version: 1`, `sessions`, and `next_after_id`; pass `after_id` to fetch the next page. Admin program assignments and reviewer scopes are managed at `/admin/programs`; program records themselves come from the shared Hack Club catalog and are not created locally.
 
@@ -343,6 +354,8 @@ Slack status updates are optional and require the user to authorize HackAI's Sla
 ## Rate Limits
 
 The API applies the following limits per 60-second window. Limits are per API process.
+
+The client IP comes from `X-Forwarded-For` only when the request arrives from a proxy on the same host, or from any proxy when `HACKAI_TRUST_PROXY=1`. Set that only if clients cannot reach the API directly; Docker Compose sets it. Behind another proxy, such as the Hack Club edge, also set `HACKAI_EDGE_PROXIES` for Caddy (see `deploy/Caddyfile`), or all visitors share one limit.
 
 | Request group | Per client IP | Across all clients |
 |---|---:|---:|

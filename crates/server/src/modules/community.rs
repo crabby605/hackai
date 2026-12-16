@@ -125,7 +125,8 @@ pub async fn public_profile(
 ) -> Result<Json<PublicProfile>, StatusCode> {
     let row = sqlx::query(
         "SELECT username, is_admin, display_name, avatar_url, country_code \
-         FROM users WHERE username = $1 AND profile_public = TRUE",
+         FROM users WHERE username = $1 AND profile_public = TRUE AND shadow_banned = FALSE \
+           AND NOT (banned AND (banned_until IS NULL OR banned_until > now()))",
     )
     .bind(username)
     .fetch_optional(&state.db)
@@ -177,7 +178,7 @@ async fn public_stats(
               AND ($2::BIGINT IS NULL OR p.id = $2)
          LEFT JOIN productive_episodes e ON e.project_id = p.id AND e.user_id = u.id
          WHERE u.username = $1 AND (u.profile_public OR p.id IS NOT NULL)
-           AND u.banned = FALSE AND u.shadow_banned = FALSE
+           AND NOT (u.banned AND (u.banned_until IS NULL OR u.banned_until > now())) AND u.shadow_banned = FALSE
            AND ($2::BIGINT IS NULL OR p.id IS NOT NULL)
          GROUP BY u.id",
     ).bind(username).bind(query.project).fetch_optional(&state.db).await
@@ -233,6 +234,7 @@ pub async fn leaderboard(
          WHERE u.profile_public = TRUE
            AND u.leaderboard_opt_out = FALSE
            AND u.shadow_banned = FALSE
+           AND NOT (u.banned AND (u.banned_until IS NULL OR u.banned_until > now()))
          ORDER BY human_seconds DESC, u.username ASC
          LIMIT 100",
     )

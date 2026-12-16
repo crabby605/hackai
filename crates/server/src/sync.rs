@@ -1141,20 +1141,14 @@ async fn sync_inner(
         .filter(|name| !name.is_empty() && name.len() <= 120 && !name.contains(['/', '\\']))
         .unwrap_or("local-project");
     let project_name = remote_name.unwrap_or(local_project_name);
-    let project_row = sqlx::query(
-        "INSERT INTO projects (name, owner_id, private) \
-         VALUES ($1, $2, true) \
-         ON CONFLICT (owner_id, name) DO UPDATE SET name = projects.name \
-         RETURNING id",
+    let project_id = resolve_project(
+        &state.db,
+        user_id,
+        project_name,
+        newest_activity_ms(&req.episodes, &req.prompt_events),
     )
-    .bind(project_name)
-    .bind(user_id)
-    .fetch_one(&state.db)
     .await
     .map_err(|error| sync_db_error(&error))?;
-    let project_id: i64 = project_row
-        .try_get("id")
-        .map_err(|error| sync_db_error(&error))?;
 
     if tampered_request {
         let _ = sqlx::query(
@@ -1762,6 +1756,58 @@ async fn sync_inner(
         outcome_factor_permille: Some(gate.outcome_factor_permille),
         github_gate_reason: Some(gate.reason),
     }))
+}
+
+fn newest_activity_ms(episodes: &[LocalEpisode], prompts: &[LocalPromptEvent]) -> i64 {
+    episodes
+        .iter()
+        .map(|episode| episode.ended_at.0)
+        .chain(prompts.iter().map(|prompt| prompt.occurred_at_unix_ms))
+        .max()
+        .unwrap_or(0)
+}
+
+/// Find the project a folder syncs to, or create it. A renamed or merged
+/// project is found through the name it used to sync under.
+async fn resolve_project(
+    db: &sqlx::PgPool,
+    user_id: i64,
+    name: &str,
+    newest_activity_ms: i64,
+) -> Result<i64, sqlx::Error> {
+    let known: Option<i64> = sqlx::query_scalar(
+        "SELECT project_id FROM project_sync_names WHERE owner_id = $1 AND name = $2",
+    )
+    .bind(user_id)
+    .bind(name)
+    .fetch_optional(db)
+    .await?;
+    let project_id = match known {
+        Some(id) => id,
+        None => {
+            sqlx::query_scalar(
+                "INSERT INTO projects (name, owner_id, private) \
+                 VALUES ($1, $2, true) \
+                 ON CONFLICT (owner_id, name) DO UPDATE SET name = projects.name \
+                 RETURNING id",
+            )
+            .bind(name)
+            .bind(user_id)
+            .fetch_one(db)
+            .await?
+        }
+    };
+    // Work done after the deletion brings a project back. Older activity does
+    // not, so a sync that was already queued cannot undo the deletion.
+    sqlx::query(
+        "UPDATE projects SET deleted_at = NULL \
+         WHERE id = $1 AND deleted_at < to_timestamp($2::double precision / 1000)",
+    )
+    .bind(project_id)
+    .bind(newest_activity_ms)
+    .execute(db)
+    .await?;
+    Ok(project_id)
 }
 
 async fn record_hardware_review_flags(

@@ -47,6 +47,7 @@ During interactive tracking, choose whether to sync to the dashboard, receive co
 
 - Open `hackai dash` for the terminal dashboard, or use the web dashboard to review synced projects, session timelines, token usage where available, and Hacker Score.
 - Use `hackai status` to check tracking and sync status. Run `hackai sync` to upload immediately when dashboard sync is enabled.
+- Run `hackai update` to install the latest release, or `hackai update --check` to only look for one. Run `hackai track` again afterwards to refresh the installed hooks.
 - Pause collection with `hackai pause --minutes 60` and restart with `hackai resume`. The installed shortcuts are `$hackai-pause` in Codex and `/hackai-pause` in Claude Code and OpenCode.
 - To record writing, reading, or waiting, use `hackai activity start writing` (or `reading` or `waiting`) followed by `hackai activity stop`. The dashboard shows these timers separately from credited time.
 
@@ -74,7 +75,7 @@ Raw prompts, replies, code, source file paths, and tool output stay on your devi
 | API | Axum, SQLx, PostgreSQL | 3000 |
 | Web | Next.js and Tailwind | 3001 |
 
-Start with the [local build guide](BUILD.md) and [API reference](docs/API.md). For a web preview with synthetic data, run `cd web && bun run dev:demo`.
+Start with the [local build guide](BUILD.md), [API reference](docs/API.md), and [documentation index](docs/README.md). Changes in each release are in the [change log](docs/CHANGELOG.md). For a web preview with synthetic data, run `cd web && bun run dev:demo`.
 
 ## License
 

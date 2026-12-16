@@ -1,25 +1,41 @@
+{
+	servers {
+		# Set HACKAI_EDGE_PROXIES for Caddy to the edge's addresses, separated by
+		# spaces. Until then every visitor appears to come from the edge and they
+		# share one rate limit. List only the edge: these hosts can set any client IP.
+		trusted_proxies static {$HACKAI_EDGE_PROXIES:127.0.0.1/32}
+		trusted_proxies_strict
+	}
+}
+
+(upstream) {
+	reverse_proxy {args[0]} {
+		header_up X-Forwarded-For {client_ip}
+	}
+}
+
 # Hack Club's domain edge terminates public TLS and proxies to this port.
 # Keep this origin HTTP-only so it never redirects the edge back to HTTPS.
 http://hackai.crabby605.hackclub.app {
 	encode gzip
 
 	handle /api/* {
-		reverse_proxy 127.0.0.1:3000
+		import upstream 127.0.0.1:3000
 	}
 	handle /auth/* {
-		reverse_proxy 127.0.0.1:3000
+		import upstream 127.0.0.1:3000
 	}
 	handle /callback {
-		reverse_proxy 127.0.0.1:3000
+		import upstream 127.0.0.1:3000
 	}
 	handle /healthz {
-		reverse_proxy 127.0.0.1:3000
+		import upstream 127.0.0.1:3000
 	}
 	handle /v1/* {
-		reverse_proxy 127.0.0.1:3000
+		import upstream 127.0.0.1:3000
 	}
 
 	handle {
-		reverse_proxy 127.0.0.1:3001
+		import upstream 127.0.0.1:3001
 	}
 }

@@ -11,6 +11,7 @@ hackai track                 # track this folder, install adapters, sign in if n
 hackai track --local-only    # collect locally; do not upload
 hackai track --dashboard     # enable upload and background sync
 hackai track --feedback      # explicitly enable feedback without a prompt
+hackai track --import-history # include earlier sessions without a prompt
 hackai login                 # connect through browser pairing (also started by hackai track)
 HACKAI_API_KEY=... hackai login  # store an API key from the environment
 hackai sync                  # collect and upload
@@ -89,7 +90,7 @@ transcript import can add history where supported.
 
 The `hackai ingest` and `hackai watch` commands take a harness value from
 `claude`, `codex`, `opencode`, `gemini`, `aider`, `qwen-code`, `kimi-code`,
-`z-code`, or `copilot`. `hackai collect` discovers supported local history
+`z-code`, `copilot`, or `amp`. `hackai collect` discovers supported local history
 stores and imports data it can associate with the current project.
 
 Run `hackai track` again after updating HackAI to refresh supported harness
@@ -239,5 +240,11 @@ happened or that time was approved.
   `--method POST` and `--body '{"key":"value"}'` when the endpoint needs a body.
 - `hackai update` — check for and install the latest release binary; `--check`
   only reports whether one exists.
-- `hackai queue list|process|clear` — inspect, retry, or discard offline syncs.
+- `hackai queue list|compact|process|clear` — inspect, merge, retry, or discard offline syncs.
+- `hackai whoami` — show the signed-in account.
+- `hackai merge` — choose two dashboard projects and merge one into the other. This cannot be undone.
+- `hackai watch <harness> <file>` — keep importing one transcript as it grows.
+- `hackai observe` — collect Git activity once, or repeatedly with `--interval-seconds`.
+- `hackai audit` — show where the local audit log is.
+- `hackai config checkpoint-turn-interval <5-100>` — set how many prompts pass between feedback checkpoints.
 - `hackai --help` and `hackai <command> --help` — authoritative option help.

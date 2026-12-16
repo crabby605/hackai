@@ -1,18 +1,37 @@
 use axum::{
     Json,
     extract::{ConnectInfo, Request, State},
-    http::{HeaderValue, Method, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
 };
 use std::{
     collections::HashMap,
     net::{IpAddr, SocketAddr},
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 
 const WINDOW: Duration = Duration::from_secs(60);
+
+/// Set when the API can only be reached through a proxy on another host or
+/// container, as in Docker Compose. Otherwise clients could forge their address.
+static TRUST_PROXY: LazyLock<bool> =
+    LazyLock::new(|| std::env::var("HACKAI_TRUST_PROXY").is_ok_and(|value| value == "1"));
+
+/// The closest forwarded address is used, so the value set by the proxy wins
+/// over anything the client sent.
+fn client_ip(peer: IpAddr, headers: &HeaderMap, trust_proxy: bool) -> IpAddr {
+    if !peer.is_loopback() && !trust_proxy {
+        return peer;
+    }
+    headers
+        .get("x-forwarded-for")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.rsplit(',').next())
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(peer)
+}
 
 #[derive(Clone, Copy, Hash, Eq, PartialEq)]
 enum Bucket {
@@ -117,19 +136,7 @@ pub async fn enforce(State(limiter): State<RateLimiter>, request: Request, next:
     if let Some(bucket) = Bucket::select(request.method(), request.uri().path())
         && let Some(ConnectInfo(peer)) = request.extensions().get::<ConnectInfo<SocketAddr>>()
     {
-        let client = if peer.ip().is_loopback() {
-            // Trust forwarding only from the local reverse proxy. The closest
-            // address is used so an appended proxy value wins over client input.
-            request
-                .headers()
-                .get("x-forwarded-for")
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.rsplit(',').next())
-                .and_then(|value| value.trim().parse().ok())
-                .unwrap_or(peer.ip())
-        } else {
-            peer.ip()
-        };
+        let client = client_ip(peer.ip(), request.headers(), *TRUST_PROXY);
         if let Err(seconds) = limiter.admit(bucket, client) {
             let mut response = (
                 StatusCode::TOO_MANY_REQUESTS,
@@ -155,6 +162,24 @@ pub async fn enforce(State(limiter): State<RateLimiter>, request: Request, next:
 mod tests {
     use super::*;
     use std::net::Ipv4Addr;
+
+    #[test]
+    fn forwarded_addresses_count_only_from_a_trusted_proxy() {
+        let client: IpAddr = Ipv4Addr::new(192, 0, 2, 1).into();
+        let container: IpAddr = Ipv4Addr::new(172, 18, 0, 5).into();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("203.0.113.9, 192.0.2.1"),
+        );
+        assert_eq!(
+            client_ip(Ipv4Addr::LOCALHOST.into(), &headers, false),
+            client
+        );
+        assert_eq!(client_ip(container, &headers, false), container);
+        assert_eq!(client_ip(container, &headers, true), client);
+        assert_eq!(client_ip(container, &HeaderMap::new(), true), container);
+    }
 
     #[test]
     fn a_referral_burst_does_not_block_other_clients_or_uploads() {

@@ -412,9 +412,9 @@ def scenario_f_oversized():
     for _ in range(10):
         results.append(request("POST", HEARTBEAT_PATH, body=b"{not valid json",
                                extra_headers={"Content-Type": "application/json"}))
-    # Valid JSON but missing dedupe_key -> 400
+    # Valid JSON but missing time -> 400
     for _ in range(10):
-        results.append(request("POST", HEARTBEAT_PATH, body=[{"id": "x", "time": 1.0}]))
+        results.append(request("POST", HEARTBEAT_PATH, body=[{"id": "x"}]))
     end = snapshot("after")
     latencies = [r[1] for r in results]
     errors = sum(1 for r in results if r[0] == 500 or r[2] is not None)

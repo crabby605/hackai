@@ -22,6 +22,8 @@ Visit [staging](http://127.0.0.1:3301/status). For browser sign-in, register a s
 
 ## Add QA fixtures
 
+`scripts/local_demo_seed.py` is kept out of Git, so get a copy from a maintainer first.
+
 ```sh
 python3 scripts/local_demo_seed.py --remote user@staging-host.example --apply
 ```

@@ -68,7 +68,7 @@ This file tells AI agents how to work in this codebase.
 DATABASE_URL=postgres://hackai:hackai@localhost:5432/hackai FRONTEND_URL=http://localhost:3001 HACKAI_PUBLIC_URL=http://localhost:3001 cargo run -p hackai-server --bin hackai-server
 
 # Terminal 2: Next.js
-cd web && INTERNAL_API_URL=http://127.0.0.1:3000 bun run dev
+cd web && INTERNAL_API_URL=http://127.0.0.1:3000 bun run next dev --webpack -p 3001 --hostname 127.0.0.1
 ```
 
 **Production:**
@@ -87,7 +87,7 @@ cd web && INTERNAL_API_URL=http://127.0.0.1:3000 bun run dev
 | `crates/server/src/sync.rs` | CLI sync endpoint |
 | `crates/server/src/admin.rs` | Admin endpoints |
 | `web/app/lib/api.ts` | Server-side data fetching |
-| `web/middleware.ts` | Auth cookie protection |
+| `web/proxy.ts` | Auth cookie protection |
 | `web/app/login/page.tsx` | OIDC login button |
 | `docs/API.md` | Complete endpoint reference |
 
@@ -105,7 +105,7 @@ cd web && INTERNAL_API_URL=http://127.0.0.1:3000 bun run dev
 ### Add a database column
 1. Create `crates/server/migrations/NNNN_add_column_name.sql` and its `.down.sql`
 2. Write `ALTER TABLE ... ADD COLUMN ...`
-3. Run `sqlx migrate run`
+3. Run `cargo run -p hackai-server --bin hackai-migrate`
 4. Update Rust structs and SQL queries
 5. `cargo test`
 
@@ -122,7 +122,7 @@ cd web && INTERNAL_API_URL=http://127.0.0.1:3000 bun run dev
 - **Parameterized SQL only** — no `format!()` in queries
 - **HttpOnly cookies** — no JS access to session
 - **CORS restricted** — `localhost:3001` in development and the configured `FRONTEND_URL`
-- **Request bounds** — 10-second timeout and 5 MiB body limit; no global auth/sync rate limiter
+- **Request bounds** — 10-second timeout and 5 MiB body limit, and per-IP and global rate limits (`crates/server/src/rate_limit.rs`)
 - **Input validation** — all user input validated before DB
 
 ---

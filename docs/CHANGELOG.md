@@ -4,6 +4,28 @@ This is the human-readable record of changes that affect users, deployments,
 data collection, or the public API. Add an entry here in the same change that
 ships it; do not rely on commit history as release notes.
 
+## Unreleased
+
+Includes migration 0070. Docker Compose now requires `SESSION_SIGNING_KEY` and
+`HACKAI_API_KEY_ENCRYPTION_KEY` in `.env`.
+
+### Fixed
+
+- Admins can ban users and set cooldowns again; both always failed.
+- Renaming a project no longer makes the next sync create a second one, and a
+  merged project's folder keeps syncing to the project it was merged into.
+- A deleted project returns when its folder syncs newer activity, instead of
+  hiding that activity.
+- API keys work again once a temporary ban ends.
+- Banned users no longer appear on the leaderboard, and banned or shadow-banned
+  users no longer have a public profile.
+- Sign-in recovers by itself when Hack Club Auth changes its signing keys.
+- Heartbeats from standard WakaTime plugins are accepted.
+- Docker Compose passes the API the keys that sign-in and CLI pairing need, and
+  visitors no longer share one rate limit.
+- `hackai-auto-update` makes a backup first and installs `hackai-migrate`, so
+  its updates can be rolled back. It also retries after a failed update.
+
 ## 0.4.11
 
 Deploy the server, with migrations 0067-0069, before installing this CLI.

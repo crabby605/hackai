@@ -26,7 +26,7 @@ The installer can use the release's native `.deb` or `.rpm` package. This mode i
 curl -fsSL https://github.com/crabby605/hackai/releases/latest/download/install-cli.sh | bash -s -- --system-package
 ```
 
-Debian/Ubuntu uses `apt-get`; Fedora/RHEL uses `dnf` (or `yum`). The installer verifies the package's SHA-256 sidecar before invoking the package manager. These assets are attached to releases by the updated release workflow; until the first release with those assets, download the package directly from a release or use the default installer.
+Debian/Ubuntu uses `apt-get`; Fedora/RHEL uses `dnf` (or `yum`). The installer verifies the package's SHA-256 sidecar before invoking the package manager.
 
 ### Debian or Ubuntu
 
@@ -66,7 +66,7 @@ Open PowerShell and run:
 irm https://github.com/crabby605/hackai/releases/latest/download/install.ps1 | iex
 ```
 
-Open a new PowerShell window and run `hackai --version`. The installer adds HackAI to your user PATH. The execution policy flag applies only to the installer process.
+Open a new PowerShell window and run `hackai --version`. The installer adds HackAI to your user PATH.
 
 With Scoop, install with:
 
@@ -74,6 +74,8 @@ With Scoop, install with:
 scoop bucket add hackai https://github.com/crabby605/scoop-hackai
 scoop install hackai
 ```
+
+Homebrew and Scoop can be behind the latest release; compare `hackai --version` with the [releases page](https://github.com/crabby605/hackai/releases/latest). Use the installer above if you need the newest version.
 
 WinGet support is under Microsoft review. Once it is accepted, install with `winget install --id crabby605.hackai`.
 
@@ -108,5 +110,9 @@ For tracking on your device only, skip sign-in and run `hackai track --local-onl
 - To install a specific release, replace `releases/latest/download` with `releases/download/<tag>` in the download URL. Also pass `--version <tag>` to the Unix installer (for the piped command, use `bash -s -- --version <tag>`) or `-Version <tag>` to the PowerShell script.
 - When folder setup is requested, use `hackai track --local-only` for local setup or `hackai track --dashboard` when the user has chosen dashboard sync. The folder does not need to be a Git repository. Interactive dashboard tracking starts browser pairing when needed; let the user complete it. Keep API keys out of logs, chat, and Git.
 - If dashboard setup was requested and credentials are available, run `hackai whoami` and `hackai sync` from the project. Report whether sync succeeded. If pairing or a setup prompt needs the user's input, tell them which step is waiting.
+
+## Update
+
+If you used the shell or PowerShell installer, run `hackai update`. Then run `hackai track` again in each project to refresh its hooks.
 
 See the [CLI guide](docs/CLI.md) for commands and harness coverage.

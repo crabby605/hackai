@@ -34,6 +34,10 @@ services:
       FRONTEND_URL: https://${DOMAIN:?set DOMAIN in .env}
       HC_AUTH_CLIENT_ID: ${HC_AUTH_CLIENT_ID:-}
       HC_AUTH_CLIENT_SECRET: ${HC_AUTH_CLIENT_SECRET:-}
+      SESSION_SIGNING_KEY: ${SESSION_SIGNING_KEY:?set SESSION_SIGNING_KEY in .env}
+      HACKAI_API_KEY_ENCRYPTION_KEY: ${HACKAI_API_KEY_ENCRYPTION_KEY:?set HACKAI_API_KEY_ENCRYPTION_KEY in .env}
+      # Port 3000 is not published, so every request comes from Caddy or the web server.
+      HACKAI_TRUST_PROXY: "1"
       HC_AUTH_ISSUER: ${HC_AUTH_ISSUER:-https://auth.hackclub.com}
       HC_AUTH_REDIRECT_URI: https://${DOMAIN}/callback
       HACKAI_PUBLIC_URL: https://${DOMAIN}

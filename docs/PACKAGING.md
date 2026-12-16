@@ -1,19 +1,19 @@
 # CLI package manager rollout
 
-HackAI CLI `v0.4.3` is published with checksum-verified binaries for macOS, Linux, and Windows. Homebrew and Scoop packages are live. The WinGet manifest has been submitted and is awaiting Microsoft’s review; its command becomes available after acceptance. The release workflow is configured to attach Debian `.deb` and Fedora/RHEL `.rpm` packages for x86_64 and ARM64 on the next release. The Arch `hackai-bin` AUR recipe is prepared; it becomes installable with an AUR helper after publication.
+Status on 2026-12-16: HackAI CLI `v0.4.11` is published with checksum-verified binaries for macOS, Linux, and Windows, and with Debian `.deb` and Fedora/RHEL `.rpm` packages for x86_64 and ARM64. Homebrew and Scoop packages are live but still install `v0.4.3`. The WinGet manifest, also for `v0.4.3`, is awaiting Microsoft’s review; its command becomes available after acceptance. The Arch `hackai-bin` AUR recipe is prepared for `v0.4.3` but not published.
 
 ## Priority order
 
 | Priority | Platform | Channel | User command | Publication work |
 |---|---|---|---|---|
-| Live | macOS | Homebrew tap | `brew install crabby605/hackai/hackai` | Formula pins both Apple Silicon and Intel downloads to their official v0.4.3 SHA-256 checksums. |
-| Live | Windows | Scoop | `scoop bucket add hackai https://github.com/crabby605/scoop-hackai` then `scoop install hackai` | Manifest pins the official Windows x64 v0.4.3 ZIP checksum. |
+| Live | macOS | Homebrew tap | `brew install crabby605/hackai/hackai` | Formula pins both Apple Silicon and Intel downloads to their official v0.4.3 SHA-256 checksums. Needs updating to the current release. |
+| Live | Windows | Scoop | `scoop bucket add hackai https://github.com/crabby605/scoop-hackai` then `scoop install hackai` | Manifest pins the official Windows x64 v0.4.3 executable checksum. Needs updating to the current release. |
 | In review | Windows | WinGet | `winget install --id crabby605.hackai` after acceptance | [Microsoft community submission](https://github.com/microsoft/winget-pkgs/pull/499168) uses the official ZIP and checksum. |
 | Available | macOS/Linux | Current installer | `curl -fsSL https://github.com/crabby605/hackai/releases/latest/download/install-cli.sh | bash` | Verifies the checksum and installs to the user PATH. |
-| Available after the next Linux package release | Debian/Ubuntu, Fedora/RHEL | Native package via installer | `curl -fsSL https://github.com/crabby605/hackai/releases/latest/download/install-cli.sh | bash -s -- --system-package` | Installs the matching `.deb` or `.rpm` system-wide after checksum verification; uses `sudo` if needed. |
+| Available | Debian/Ubuntu, Fedora/RHEL | Native package via installer | `curl -fsSL https://github.com/crabby605/hackai/releases/latest/download/install-cli.sh | bash -s -- --system-package` | Installs the matching `.deb` or `.rpm` system-wide after checksum verification; uses `sudo` if needed. |
 | Available | Windows | Current installer | `irm https://github.com/crabby605/hackai/releases/latest/download/install.ps1 | iex` | Verifies the checksum and adds the binary to the user PATH. |
-| Next release | Debian/Ubuntu | Release `.deb` | `sudo apt install ./hackai-linux-amd64.deb` | Download the matching `amd64` or `arm64` asset first. Installs a system binary; updates use the next release package. |
-| Next release | Fedora/RHEL | Release `.rpm` | `sudo dnf install ./hackai-linux-x86_64.rpm` | Download the matching `x86_64` or `aarch64` asset first. Installs a system binary; updates use the next release package. |
+| Available | Debian/Ubuntu | Release `.deb` | `sudo apt install ./hackai-linux-amd64.deb` | Download the matching `amd64` or `arm64` asset first. Installs a system binary; updates use the next release package. |
+| Available | Fedora/RHEL | Release `.rpm` | `sudo dnf install ./hackai-linux-x86_64.rpm` | Download the matching `x86_64` or `aarch64` asset first. Installs a system binary; updates use the next release package. |
 | Recipe prepared | Arch Linux | AUR `hackai-bin` | `yay -S hackai-bin` after publication | Pinned to official release binaries and checksums; publication requires the maintainer's AUR account. |
 | Planned | Nix | Nix package | — | No maintained derivation yet. |
 

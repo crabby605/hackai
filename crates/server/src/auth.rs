@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
@@ -56,8 +57,20 @@ pub struct AuthState {
     pub token_endpoint: String,
     pub jwks_uri: String,
     pub signing_algorithms: Vec<Algorithm>,
-    #[allow(clippy::type_complexity)]
-    pub jwks: std::sync::Arc<tokio::sync::RwLock<Option<JwkSet>>>,
+    pub jwks: Arc<RwLock<Option<CachedJwks>>>,
+}
+
+#[derive(Debug)]
+pub struct CachedJwks {
+    fetched_at: Instant,
+    keys: JwkSet,
+}
+
+/// Unknown key IDs can come from anyone, so they refetch at most this often.
+const JWKS_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
+
+fn jwks_usable(has_key: bool, age: Duration) -> bool {
+    has_key || age < JWKS_REFRESH_INTERVAL
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -186,14 +199,14 @@ impl AuthState {
         })
     }
 
-    pub async fn ensure_jwks(&self) -> Result<(), AuthError> {
-        {
-            let cached = self.jwks.read().await;
-            if cached.is_some() {
-                return Ok(());
-            }
+    /// Load the provider's signing keys, again if it has rotated to a new one.
+    async fn ensure_jwks(&self, kid: &str) -> Result<(), AuthError> {
+        if self.jwks.read().await.as_ref().is_some_and(|cached| {
+            jwks_usable(cached.keys.find(kid).is_some(), cached.fetched_at.elapsed())
+        }) {
+            return Ok(());
         }
-        let jwks: JwkSet = self
+        let keys: JwkSet = self
             .client
             .get(&self.jwks_uri)
             .send()
@@ -202,13 +215,15 @@ impl AuthState {
             .json()
             .await
             .map_err(|e| AuthError::Oidc(format!("jwks parse failed: {e}")))?;
-        *self.jwks.write().await = Some(jwks);
+        *self.jwks.write().await = Some(CachedJwks {
+            fetched_at: Instant::now(),
+            keys,
+        });
         Ok(())
     }
 
     /// Verify an issuer-advertised public-key ID token and return its claims.
     pub async fn verify_id_token(&self, token: &str) -> Result<IdClaims, AuthError> {
-        self.ensure_jwks().await?;
         let header = jsonwebtoken::decode_header(token)
             .map_err(|e| AuthError::InvalidToken(format!("decode header: {e}")))?;
         let kid = header
@@ -220,11 +235,13 @@ impl AuthState {
             ));
         }
 
+        self.ensure_jwks(&kid).await?;
         let jwks = self.jwks.read().await;
         let jwks = jwks
             .as_ref()
             .ok_or(AuthError::Oidc("jwks not loaded".into()))?;
         let jwk = jwks
+            .keys
             .find(&kid)
             .ok_or(AuthError::InvalidToken("unknown kid".into()))?;
 
@@ -482,7 +499,8 @@ fn decode_wakatime_basic(value: &str) -> Option<String> {
 async fn api_key_subject(db: &sqlx::Pool<sqlx::Postgres>, token: &str) -> Option<String> {
     let hash = Sha256::digest(token.as_bytes());
     let row = sqlx::query(
-        "SELECT u.auth_subject, u.banned, k.id AS api_key_id,
+        "SELECT u.auth_subject, k.id AS api_key_id,
+                COALESCE(u.banned AND (u.banned_until IS NULL OR u.banned_until > now()), FALSE) AS banned,
                 k.last_used_at IS NULL OR k.last_used_at < now() - interval '5 minutes' AS touch_key
          FROM api_keys k JOIN users u ON u.id = k.user_id
          WHERE k.token_hash = $1 AND k.revoked_at IS NULL",
@@ -801,11 +819,18 @@ impl IntoResponse for AuthError {
 #[cfg(test)]
 mod tests {
     use super::{
-        clear_session_cookie, cookie_value, decode_wakatime_basic, safe_continue_path,
-        session_cookie, session_cookie_name, slack_username,
+        JWKS_REFRESH_INTERVAL, clear_session_cookie, cookie_value, decode_wakatime_basic,
+        jwks_usable, safe_continue_path, session_cookie, session_cookie_name, slack_username,
     };
     use axum::http::{HeaderMap, header};
     use base64::{Engine, engine::general_purpose::STANDARD};
+
+    #[test]
+    fn unknown_signing_keys_refetch_but_not_on_every_request() {
+        assert!(jwks_usable(true, JWKS_REFRESH_INTERVAL * 100));
+        assert!(jwks_usable(false, std::time::Duration::ZERO));
+        assert!(!jwks_usable(false, JWKS_REFRESH_INTERVAL));
+    }
 
     #[test]
     fn wakatime_basic_auth_decodes_the_raw_api_key() {

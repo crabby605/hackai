@@ -2,17 +2,29 @@
 
 See [root README.md](../README.md) for project overview.
 
+| Guide | Contents |
+|---|---|
+| [Install](../INSTALL.md) | Installing the CLI and connecting a project |
+| [CLI](CLI.md) | Commands, harness setup, time calculation, sync, and signing |
+| [Compatibility](COMPATIBILITY.md) | What works with each harness and operating system |
+| [API](API.md) | Endpoints, sync payload, reviews, and rate limits |
+| [Build](../BUILD.md) | Local development, migrations, and tests |
+| [Staging](STAGING.md) | Deploying to and using staging |
+| [Packaging](PACKAGING.md) | Package managers and the release checklist |
+| [Release signatures](RELEASE_SIGNATURES.md) | Verifying a CLI release |
+| [Change log](CHANGELOG.md) | Changes in each release |
+
 ## Architecture
 
 - **Rust API** (`crates/server/`) - Axum + PostgreSQL on port 3000
-- **Next.js Web** (`web/`) - React 19 + Tailwind on port 3001
+- **Next.js Web** (`web/`) - Next.js 16, React 19 + Tailwind v4 on port 3001
 - **Database** - PostgreSQL with migrations in `crates/server/migrations/`
 
 ## Deployment
 
-- Rust binary: `cargo build --release -p hackai-server`
+- Rust binaries: `cargo build --release -p hackai-server` (builds `hackai-server` and `hackai-migrate`)
 - Web: `cd web && npm run build`
-- Caddy handles HTTPS on 443, proxies to API (3000) and Web (3001)
+- Caddy proxies to the API (3000) and web (3001). With Docker Compose it also handles HTTPS; on the systemd host, the Hack Club domain edge does.
 
 ### Docker Compose
 
@@ -21,7 +33,8 @@ server, and Caddy. Caddy obtains TLS certificates for `DOMAIN` automatically.
 
 ```sh
 cp .env.example .env
-# Edit .env: set DOMAIN, POSTGRES_PASSWORD, and Hack Club OIDC credentials.
+# Edit .env: set DOMAIN, POSTGRES_PASSWORD, SESSION_SIGNING_KEY,
+# HACKAI_API_KEY_ENCRYPTION_KEY, and Hack Club OIDC credentials.
 docker compose up -d --build
 docker compose ps
 docker compose logs -f migrate api web caddy
@@ -33,7 +46,7 @@ subsequent release, pull or copy the new source and run `docker compose up -d
 named `postgres-data` volume. Back it up before a major upgrade:
 
 ```sh
-docker compose exec -T db pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB" > hackai.sql
+docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > hackai.sql
 ```
 
 On the systemd host, `deploy/backup.sh` saves the database, programs and web
@@ -50,4 +63,4 @@ current database next to the backups.
 
 ## Auth
 
-Hack Club OIDC via `HC_AUTH_CLIENT_ID`/`HC_AUTH_CLIENT_SECRET`. Cookie-based sessions with `hackai_session`.
+Hack Club OIDC via `HC_AUTH_CLIENT_ID`/`HC_AUTH_CLIENT_SECRET`. The API also needs `SESSION_SIGNING_KEY`; without all three it starts with sign-in disabled. Sessions use the `__Host-hackai_session` cookie over HTTPS and `hackai_session` over local HTTP.

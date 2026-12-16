@@ -712,6 +712,21 @@ pub async fn update_project(
             return Err(StatusCode::BAD_REQUEST);
         }
     }
+    if let Some(name) = name.as_deref() {
+        // The CLI keeps syncing under the old name.
+        sqlx::query(
+            "INSERT INTO project_sync_names (owner_id, name, project_id) \
+             SELECT owner_id, name, id FROM projects \
+             WHERE id = $1 AND owner_id = $2 AND deleted_at IS NULL AND name <> $3 \
+             ON CONFLICT (owner_id, name) DO NOTHING",
+        )
+        .bind(id)
+        .bind(user_id)
+        .bind(name)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
     let updated = sqlx::query(
         "UPDATE projects SET name = COALESCE($1, name), private = COALESCE($4, private), stats_shared = CASE WHEN $5 THEN $6 ELSE stats_shared END, ysws_program_id = CASE WHEN $8 THEN $9 ELSE ysws_program_id END, ysws_review_opt_in = CASE WHEN $8 THEN FALSE ELSE COALESCE($7, ysws_review_opt_in) END WHERE id = $2 AND owner_id = $3 AND deleted_at IS NULL RETURNING name, private, ysws_review_opt_in, ysws_program_id",
     )
@@ -810,6 +825,37 @@ pub async fn merge_projects(
     if owned != 2 {
         return Err(StatusCode::NOT_FOUND);
     }
+
+    // Later syncs from the source folder go to the target.
+    sqlx::query("UPDATE project_sync_names SET project_id = $1 WHERE project_id = $2")
+        .bind(target)
+        .bind(source)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    sqlx::query(
+        "INSERT INTO project_sync_names (owner_id, name, project_id) \
+         SELECT owner_id, name, $1 FROM projects WHERE id = $2 \
+         ON CONFLICT (owner_id, name) DO NOTHING",
+    )
+    .bind(target)
+    .bind(source)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    // A block already in the target would violate its unique key when moved.
+    sqlx::query(
+        "DELETE FROM productive_episodes s USING productive_episodes t \
+         WHERE s.project_id = $2 AND s.user_id = $3 AND t.project_id = $1 AND t.user_id = $3 \
+           AND t.session_key = s.session_key AND t.started_at = s.started_at",
+    )
+    .bind(target)
+    .bind(source)
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let moved = sqlx::query(
         "UPDATE productive_episodes SET project_id = $1 WHERE project_id = $2 AND user_id = $3",

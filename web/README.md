@@ -20,12 +20,23 @@ Then start the web app:
 
 ```bash
 cd web
-INTERNAL_API_URL=http://127.0.0.1:3000 bun run dev
+bun install
+INTERNAL_API_URL=http://127.0.0.1:3000 \
+bun run next dev --webpack -p 3001 --hostname 127.0.0.1
 ```
 
-Open `http://localhost:3001`. To preview the dashboard with local synthetic
-fixtures, use `bun run dev:demo`; demo data is only enabled in development and
-only when there is no session cookie.
+Open `http://localhost:3001`. To sign in, also set the Hack Club Auth variables
+and `SESSION_SIGNING_KEY` listed below for the API.
+
+Two scripts cover other cases:
+
+- `bun run dev:demo` shows the dashboard with local synthetic fixtures. Demo
+  data is only enabled in development and only when there is no session cookie.
+- `bun run dev` previews the web app against a deployed HTTPS API, using the API
+  key in your `~/.hackai.cfg`. `INTERNAL_API_URL` must be on the same server as
+  that file's `server_url`, so this script rejects a local HTTP API. It also
+  serves the preview on your LAN and VPN addresses **without a login**: anyone
+  who can reach port 3001 acts as your account. Use it only on networks you trust.
 
 ## Configuration
 
@@ -39,7 +50,8 @@ only when there is no session cookie.
 | `HC_AUTH_REDIRECT_URI` | Rust API | OIDC callback URI. |
 | `FRONTEND_URL` | Rust API | Web origin used for auth redirects and CORS. |
 | `HACKAI_PUBLIC_URL` | Rust API | Public web origin used in CLI device-pairing links. |
-| `SESSION_SIGNING_KEY` | Rust API | Secret used to sign sessions. |
+| `SESSION_SIGNING_KEY` | Rust API | Secret used to sign sessions; at least 32 random bytes. Sign-in is disabled without it. |
+| `HACKAI_API_KEY_ENCRYPTION_KEY` | Rust API | Base64-encoded 32-byte key. Required to pair a CLI or create an API key. |
 
 The Rust API also needs `DATABASE_URL`. Configure production secrets through
 the deployment environment; do not put secrets in this app or commit them.
@@ -53,18 +65,25 @@ the deployment environment; do not put secrets in this app or commit them.
 - `/struggles` and `/struggles/[id]` — session review.
 - `/evidence` — the signed-in user's evidence bundles.
 - `/profile/[username]` — public profile and shareable stats card when enabled.
+- `/leaderboard` — public ranking by human activity.
+- `/disputes` — project discussions between owners and reviewers.
+- `/program-review` — opted-in projects for YSWS program reviewers.
+- `/settings` — profile, API keys, devices, and Slack status.
+- `/help` and `/compatibility` — user help and harness support.
 - `/admin` — administrative views for authorized admins.
 - `/status` — live API health status.
 
-Other routes cover sign-in, account settings, leaderboard, CLI pairing, and
-error states. The API reference is in [`docs/API.md`](../docs/API.md).
+Other routes cover sign-in, onboarding, CLI pairing, and error states. `proxy.ts`
+redirects signed-out visitors away from protected pages. The API reference is in [`docs/API.md`](../docs/API.md).
 
 ## Scripts
 
 ```bash
-bun run dev       # Next.js development server on port 3001
+bun run dev       # Preview against a deployed HTTPS API; also opens LAN access
 bun run dev:demo  # Loopback-only development server with synthetic fixtures
 bun run typecheck
 bun run lint
+bun run test      # Unit tests
+bun run test:ui   # Playwright smoke test
 bun run build
 ```

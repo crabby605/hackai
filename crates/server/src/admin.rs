@@ -984,6 +984,19 @@ async fn set_admin(
     }))
 }
 
+/// SQLSTATE class 22 means the supplied `until` is not a valid timestamp.
+fn until_error(error: &sqlx::Error) -> StatusCode {
+    if error
+        .as_database_error()
+        .and_then(|error| error.code())
+        .is_some_and(|code| code.starts_with("22"))
+    {
+        StatusCode::UNPROCESSABLE_ENTITY
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR
+    }
+}
+
 async fn ban_user(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1000,7 +1013,7 @@ async fn ban_user(
 
     let row = sqlx::query(
         "UPDATE users \
-         SET banned = TRUE, banned_until = $2 \
+         SET banned = TRUE, banned_until = $2::TEXT::TIMESTAMPTZ \
          WHERE id = $1 AND is_admin = FALSE \
          RETURNING id",
     )
@@ -1008,7 +1021,7 @@ async fn ban_user(
     .bind(until.clone())
     .fetch_optional(&state.db)
     .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    .map_err(|error| until_error(&error))?;
 
     if row.is_none() {
         return Err(StatusCode::CONFLICT);
@@ -1133,7 +1146,7 @@ async fn set_cooldown(
 
     let row = sqlx::query(
         "UPDATE users \
-         SET cooldown_until = $2 \
+         SET cooldown_until = $2::TEXT::TIMESTAMPTZ \
          WHERE id = $1 AND is_admin = FALSE \
          RETURNING id",
     )
@@ -1141,7 +1154,7 @@ async fn set_cooldown(
     .bind(body.until.clone())
     .fetch_optional(&state.db)
     .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    .map_err(|error| until_error(&error))?;
 
     if row.is_none() {
         return Err(StatusCode::CONFLICT);

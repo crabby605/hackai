@@ -76,7 +76,8 @@ async fn enroll_upload_key(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let enrolled = sqlx::query_scalar::<_, i64>(
         "UPDATE api_keys AS k SET upload_public_key = $1 FROM users AS u \
-         WHERE k.user_id = u.id AND k.token_hash = $2 AND k.revoked_at IS NULL AND NOT u.banned \
+         WHERE k.user_id = u.id AND k.token_hash = $2 AND k.revoked_at IS NULL \
+           AND NOT (u.banned AND (u.banned_until IS NULL OR u.banned_until > now())) \
          RETURNING k.user_id",
     )
     .bind(&public_key)

@@ -14,6 +14,7 @@ use axum::{
     routing::post,
 };
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use sqlx::Row;
 use sqlx::types::Json as SqlxJson;
 
@@ -126,7 +127,7 @@ async fn waka_heartbeats_bulk(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(batch): Json<serde_json::Value>,
-) -> Result<StatusCode, StatusCode> {
+) -> Result<(StatusCode, Json<serde_json::Value>), StatusCode> {
     let records: Vec<serde_json::Value> = batch.as_array().ok_or(StatusCode::BAD_REQUEST)?.to_vec();
 
     if records.is_empty() || records.len() > MAX_EVENTS_PER_BATCH {
@@ -157,9 +158,7 @@ async fn waka_heartbeats_bulk(
             .get("time")
             .and_then(|v| v.as_f64())
             .ok_or(StatusCode::BAD_REQUEST)?;
-        let dedupe_key = heartbeat_text(record, "dedupe_key")?
-            .ok_or(StatusCode::BAD_REQUEST)?
-            .to_string();
+        let dedupe_key = heartbeat_dedupe_key(record)?;
 
         sqlx::query(
             "INSERT INTO heartbeats (user_id, time, dedupe_key, category, language, editor, \
@@ -195,7 +194,26 @@ async fn waka_heartbeats_bulk(
     tx.commit()
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(StatusCode::CREATED)
+    // WakaTime clients keep a heartbeat queued until they read a status for it.
+    let responses = vec![serde_json::json!([{}, 201]); records.len()];
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({ "responses": responses })),
+    ))
+}
+
+/// Standard WakaTime plugins send no `dedupe_key`. Hash the whole heartbeat
+/// instead, so a retry of the same one is still stored once.
+fn heartbeat_dedupe_key(record: &serde_json::Value) -> Result<String, StatusCode> {
+    Ok(heartbeat_text(record, "dedupe_key")?.map_or_else(
+        || {
+            format!(
+                "sha256:{}",
+                hex::encode(Sha256::digest(record.to_string().as_bytes()))
+            )
+        },
+        str::to_owned,
+    ))
 }
 
 /// PostgreSQL text values cannot contain NUL bytes. Reject such heartbeat
@@ -239,7 +257,7 @@ async fn get_or_create_user(
 
 #[cfg(test)]
 mod tests {
-    use super::heartbeat_text;
+    use super::{heartbeat_dedupe_key, heartbeat_text};
     use axum::http::StatusCode;
     use serde_json::json;
 
@@ -249,6 +267,18 @@ mod tests {
         assert_eq!(
             heartbeat_text(&record, "category"),
             Err(StatusCode::BAD_REQUEST)
+        );
+    }
+
+    #[test]
+    fn heartbeats_without_a_dedupe_key_get_a_stable_one() {
+        let first = json!({ "entity": "main.rs", "time": 1.5 });
+        let later = json!({ "entity": "main.rs", "time": 2.5 });
+        assert_eq!(heartbeat_dedupe_key(&first), heartbeat_dedupe_key(&first));
+        assert_ne!(heartbeat_dedupe_key(&first), heartbeat_dedupe_key(&later));
+        assert_eq!(
+            heartbeat_dedupe_key(&json!({ "dedupe_key": "mine" })),
+            Ok("mine".to_owned())
         );
     }
 
