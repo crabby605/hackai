@@ -83,7 +83,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
 
     <section className="mt-10"><div className="section-heading"><div><h2>Review queue</h2><p>The 10 highest-priority evidence cases. Findings require human review.</p></div></div><div className="review-table-wrap mt-3"><Table className="review-table"><TableHeader><TableRow><TableHead>Account</TableHead><TableHead>Evidence</TableHead><TableHead>Band</TableHead><TableHead>Priority</TableHead></TableRow></TableHeader><TableBody>{insights?.risky_cases.length ? insights.risky_cases.map((item) => <TableRow key={item.id}><TableCell><a className="underline underline-offset-4" href={`/admin/users/${encodeURIComponent(item.user_id)}`}>{item.display_name ?? item.username}</a></TableCell><TableCell>{item.summary}</TableCell><TableCell><Badge variant="secondary">{item.status}</Badge></TableCell><TableCell>{item.priority}</TableCell></TableRow>) : <TableRow><TableCell colSpan={4} className="admin-empty">No cases require review.</TableCell></TableRow>}</TableBody></Table></div></section>
     </>}
-    {active === "accounts" && <section className="mt-10"><div className="section-heading"><div><h2>Accounts</h2><p>Search an account to inspect its projects and sessions. Only ultra admins can grant or remove admin access.</p></div></div><div className="mt-3"><AccountsTable accounts={accountResult?.ok ? accountResult.data : []} unavailable={accountResult && !accountResult.ok ? accountResult.status ?? 0 : null} canPromoteAdmin={!demoMode && Boolean(me.is_ultra_admin)} preview={demoMode} /></div></section>}
+    {active === "accounts" && <section className="mt-10"><div className="section-heading"><div><h2>Accounts</h2><p>Search an account to inspect its projects and sessions. Only Admin Pro Max accounts can grant or remove admin access.</p></div></div><div className="mt-3"><AccountsTable accounts={accountResult?.ok ? accountResult.data : []} unavailable={accountResult && !accountResult.ok ? accountResult.status ?? 0 : null} canPromoteAdmin={!demoMode && Boolean(me.is_ultra_admin)} preview={demoMode} /></div></section>}
 
     {active === "analytics" && <>
     <div className="metrics-strip">{metrics.map(([label, value, note]) => <div key={String(label)}><span>{label}</span><strong>{value}</strong><small>{note}</small></div>)}</div>
@@ -95,7 +95,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
         {sources.map(({ source, visits }) => <li key={source}>
           <div className="flex justify-between gap-2 text-sm"><span className="capitalize">{source === "github" ? "GitHub" : source}</span><span>{visits.toLocaleString()} visits</span></div>
           <div aria-hidden="true" className="mt-1 h-2 overflow-hidden rounded-full bg-muted">
-            <div className="h-full bg-violet-500" style={{ width: `${visits / sources[0].visits * 100}%` }} />
+            <div className="h-full bg-primary" style={{ width: `${visits / sources[0].visits * 100}%` }} />
           </div>
         </li>)}
       </ul> : <p className="mt-3 text-sm text-muted-foreground">{sources ? "No tagged visits yet." : "Referral data is unavailable."}</p>}

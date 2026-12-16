@@ -88,7 +88,8 @@ impl AuthState {
                 exp: now.saturating_add(SESSION_TTL_SECONDS as usize),
                 iss: "hackai".to_owned(),
             },
-            &EncodingKey::from_secret(self.session_signing_key.as_bytes()),
+            &EncodingKey::from_secret(self.session_signing_key.as_bytes())
+                .map_err(|error| AuthError::InvalidToken(format!("session key: {error}")))?,
         )
         .map_err(|error| AuthError::InvalidToken(format!("session issue: {error}")))
     }
@@ -98,7 +99,7 @@ impl AuthState {
         validation.set_issuer(&["hackai"]);
         decode::<HackaiSessionClaims>(
             token,
-            &DecodingKey::from_secret(self.session_signing_key.as_bytes()),
+            &DecodingKey::from_secret(self.session_signing_key.as_bytes()).ok()?,
             &validation,
         )
         .ok()

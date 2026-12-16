@@ -641,7 +641,7 @@ async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Me
     let row = sqlx::query(
         "SELECT id, username, display_name, email, slack_id, avatar_url, country_code, \
                  profile_public, leaderboard_opt_out, is_admin, is_ultra_admin, needs_username, \
-                 EXISTS (SELECT 1 FROM ysws_project_reviewers rr JOIN projects p ON p.id = rr.project_id WHERE rr.user_id = users.id AND p.ysws_review_opt_in = TRUE AND p.deleted_at IS NULL) AS is_program_reviewer \
+                 (EXISTS (SELECT 1 FROM ysws_program_reviewers pr WHERE pr.user_id = users.id) OR EXISTS (SELECT 1 FROM ysws_project_reviewers rr JOIN projects p ON p.id = rr.project_id WHERE rr.user_id = users.id AND p.ysws_review_opt_in = TRUE AND p.deleted_at IS NULL)) AS is_program_reviewer \
              FROM users WHERE auth_subject = $1",
     )
     .bind(&sub)
@@ -805,7 +805,7 @@ async fn set_profile(
     let row = sqlx::query(
         "SELECT id, username, display_name, email, slack_id, avatar_url, country_code, \
                  profile_public, leaderboard_opt_out, is_admin, is_ultra_admin, needs_username, \
-                 EXISTS (SELECT 1 FROM ysws_project_reviewers rr JOIN projects p ON p.id = rr.project_id WHERE rr.user_id = users.id AND p.ysws_review_opt_in = TRUE AND p.deleted_at IS NULL) AS is_program_reviewer \
+                 (EXISTS (SELECT 1 FROM ysws_program_reviewers pr WHERE pr.user_id = users.id) OR EXISTS (SELECT 1 FROM ysws_project_reviewers rr JOIN projects p ON p.id = rr.project_id WHERE rr.user_id = users.id AND p.ysws_review_opt_in = TRUE AND p.deleted_at IS NULL)) AS is_program_reviewer \
              FROM users WHERE id = $1",
     )
     .bind(user_id)

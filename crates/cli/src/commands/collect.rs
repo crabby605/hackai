@@ -68,7 +68,10 @@ pub fn cmd_collect(repo: &Path, backfill_amp: bool) -> io::Result<()> {
             session,
             None,
         ) {
-            Ok(()) => imported_sources += 1,
+            Ok(stored) => {
+                imported_sources += 1;
+                imported_events += stored;
+            }
             Err(error) => {
                 failures += 1;
                 eprintln!(
@@ -100,45 +103,48 @@ pub fn cmd_collect(repo: &Path, backfill_amp: bool) -> io::Result<()> {
             }
         })
         .collect();
+    let reimport = state::needs_reimport(&root)?;
     let pauses = state::pause_windows(&root)?;
     let mut token_usage = Vec::new();
     let codex_sources_refs: Vec<&Path> = codex_sources.iter().map(|s| s.as_ref()).collect();
-    let (stored, skipped) = state::import_collected_events(&root, &codex_sources_refs, |src| {
-        if let Some(usage) = codex_token_usage_file(src, &discovered_session_name(src), &pauses)
-            .map_err(io::Error::other)?
-        {
-            token_usage.push(usage);
-        }
-        let session = discovered_session_name(src);
-        let project = root
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("project")
-            .to_owned();
-        let events = parse_codex_jsonl_file(src, project, None::<String>, session)
-            .map_err(io::Error::other)?;
-        Ok(events
-            .into_iter()
-            .map(|e| NormalizedEvent {
-                schema_version: e.schema_version,
-                id: e.id,
-                occurred_at: e.occurred_at,
-                kind: e.kind,
-                role: e.role,
-                source: hackai_schema::EventSource::Codex,
-                project: e.project,
-                session: e.session,
-                rel_path: e.rel_path,
-                prompt: e.prompt,
-                tool: e.tool,
-                change: e.change,
-                commit: e.commit,
-            })
-            .collect())
-    })?;
+    let (stored, skipped) =
+        state::import_collected_events(&root, &codex_sources_refs, reimport, |src| {
+            if let Some(usage) = codex_token_usage_file(src, &discovered_session_name(src), &pauses)
+                .map_err(io::Error::other)?
+            {
+                token_usage.push(usage);
+            }
+            let session = discovered_session_name(src);
+            let project = root
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("project")
+                .to_owned();
+            let events = parse_codex_jsonl_file(src, project, None::<String>, session)
+                .map_err(io::Error::other)?;
+            Ok(events
+                .into_iter()
+                .map(|e| NormalizedEvent {
+                    schema_version: e.schema_version,
+                    id: e.id,
+                    occurred_at: e.occurred_at,
+                    kind: e.kind,
+                    role: e.role,
+                    source: hackai_schema::EventSource::Codex,
+                    project: e.project,
+                    session: e.session,
+                    rel_path: e.rel_path,
+                    prompt: e.prompt,
+                    tool: e.tool,
+                    change: e.change,
+                    commit: e.commit,
+                })
+                .collect())
+        })?;
     imported_events += stored;
     failures += skipped;
     imported_sources += codex_sources.len() - skipped;
+    let mut reimport_failures = skipped;
     state::save_token_usage(&root, token_usage)?;
 
     // Gemini history
@@ -158,53 +164,51 @@ pub fn cmd_collect(repo: &Path, backfill_amp: bool) -> io::Result<()> {
         .collect();
     let mut gemini_usage = Vec::new();
     let gemini_sources_refs: Vec<&Path> = gemini_sources.iter().map(|s| s.as_ref()).collect();
-    let (stored, skipped) = state::import_collected_events(&root, &gemini_sources_refs, |src| {
-        let transcript = state::read_transcript_file(src)?;
-        let session = discovered_session_name(src);
-        gemini_usage.extend(gemini_token_usage(&transcript, &session, &pauses));
-        let project = root
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("project")
-            .to_owned();
-        let events = parse_gemini_jsonl(&transcript, project, None::<String>, session)
-            .map_err(io::Error::other)?;
-        Ok(events
-            .into_iter()
-            .map(|e| NormalizedEvent {
-                schema_version: e.schema_version,
-                id: e.id,
-                occurred_at: e.occurred_at,
-                kind: e.kind,
-                role: e.role,
-                source: hackai_schema::EventSource::Gemini,
-                project: e.project,
-                session: e.session,
-                rel_path: e.rel_path,
-                prompt: e.prompt,
-                tool: e.tool,
-                change: e.change,
-                commit: e.commit,
-            })
-            .collect())
-    })?;
+    let (stored, skipped) =
+        state::import_collected_events(&root, &gemini_sources_refs, false, |src| {
+            let transcript = state::read_transcript_file(src)?;
+            let session = discovered_session_name(src);
+            gemini_usage.extend(gemini_token_usage(&transcript, &session, &pauses));
+            let project = root
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("project")
+                .to_owned();
+            let events = parse_gemini_jsonl(&transcript, project, None::<String>, session)
+                .map_err(io::Error::other)?;
+            Ok(events
+                .into_iter()
+                .map(|e| NormalizedEvent {
+                    schema_version: e.schema_version,
+                    id: e.id,
+                    occurred_at: e.occurred_at,
+                    kind: e.kind,
+                    role: e.role,
+                    source: hackai_schema::EventSource::Gemini,
+                    project: e.project,
+                    session: e.session,
+                    rel_path: e.rel_path,
+                    prompt: e.prompt,
+                    tool: e.tool,
+                    change: e.change,
+                    commit: e.commit,
+                })
+                .collect())
+        })?;
     imported_events += stored;
     failures += skipped;
     imported_sources += gemini_sources.len() - skipped;
     state::save_token_usage(&root, gemini_usage)?;
 
-    // Aider: atomic replace (two files max)
-    let aider_sources: Vec<PathBuf> = [
-        root.join(".aider.chat.history.md"),
-        root.join(".aider.input.history"),
-    ]
-    .into_iter()
-    .filter(|src| src.is_file())
-    .collect();
+    // Aider: `.aider.input.history` only repeats the prompts in this file.
+    let aider_sources: Vec<PathBuf> = [root.join(".aider.chat.history.md")]
+        .into_iter()
+        .filter(|src| src.is_file())
+        .collect();
     if !aider_sources.is_empty() {
         let aider_sources_refs: Vec<&Path> = aider_sources.iter().map(|s| s.as_ref()).collect();
         let (stored, skipped) =
-            state::import_collected_events(&root, &aider_sources_refs, |src| {
+            state::import_collected_events(&root, &aider_sources_refs, false, |src| {
                 let transcript = state::read_transcript_file(src)?;
                 let session = discovered_session_name(src);
                 let project = root
@@ -220,6 +224,11 @@ pub fn cmd_collect(repo: &Path, backfill_amp: bool) -> io::Result<()> {
                     None::<String>,
                     session,
                 );
+                if reimport {
+                    for old_session in [".aider.chat.history", ".aider.input"] {
+                        state::remove_events(&root, "Aider", old_session)?;
+                    }
+                }
                 Ok(events
                     .into_iter()
                     .map(|e| NormalizedEvent {
@@ -242,6 +251,11 @@ pub fn cmd_collect(repo: &Path, backfill_amp: bool) -> io::Result<()> {
         imported_events += stored;
         failures += skipped;
         imported_sources += aider_sources.len() - skipped;
+        reimport_failures += skipped;
+    }
+
+    if reimport_failures == 0 {
+        state::mark_reimported(&root)?;
     }
 
     // OpenCode: atomic replace
@@ -253,7 +267,7 @@ pub fn cmd_collect(repo: &Path, backfill_amp: bool) -> io::Result<()> {
                 .unwrap_or("project")
         );
         let (stored, skipped) =
-            state::import_collected_events(&root, &[database.as_ref()], |src| {
+            state::import_collected_events(&root, &[database.as_ref()], false, |src| {
                 let project = root
                     .file_name()
                     .and_then(|name| name.to_str())
@@ -567,7 +581,7 @@ fn codex_rollout_matches_root(transcript: &str, root: &Path) -> bool {
 /// root string verbatim, which gives us a directory-safe match without
 /// examining prompt or tool text.
 fn gemini_session_matches_root(transcript: &str, root: &Path) -> bool {
-    let expected = format!("{:x}", Sha256::digest(root.to_string_lossy().as_bytes()));
+    let expected = hex::encode(Sha256::digest(root.to_string_lossy().as_bytes()));
     transcript
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -592,7 +606,7 @@ fn contains_matching_working_directory(value: &Value, root: &Path) -> bool {
     }
 }
 
-fn same_or_nested_directory(candidate: &str, root: &Path) -> bool {
+pub(crate) fn same_or_nested_directory(candidate: &str, root: &Path) -> bool {
     let candidate = Path::new(candidate);
     candidate.strip_prefix(root).is_ok()
         && candidate
@@ -721,7 +735,7 @@ fn collect_git_evidence(repo: &Path, since_ms: Option<i64>) -> io::Result<()> {
 
     let mut events = Vec::with_capacity(commits.len() + usize::from(!worktree.is_clean()));
     for commit in commits {
-        let tree_digest = format!("{:x}", Sha256::digest(commit.tree.as_bytes()));
+        let tree_digest = hex::encode(Sha256::digest(commit.tree.as_bytes()));
         let tree = hackai_schema::GitTreeHash::parse(tree_digest).map_err(io::Error::other)?;
         let event = hackai_schema::NormalizedEvent {
             schema_version: 1,
@@ -774,7 +788,7 @@ fn collect_git_evidence(repo: &Path, since_ms: Option<i64>) -> io::Result<()> {
             worktree.lines_deleted,
             worktree.untracked_files
         );
-        let fingerprint = format!("{:x}", Sha256::digest(fingerprint_input.as_bytes()));
+        let fingerprint = hex::encode(Sha256::digest(fingerprint_input.as_bytes()));
         let event = hackai_schema::NormalizedEvent {
             schema_version: 1,
             id: hackai_schema::EventId(format!("worktree-{fingerprint}")),
@@ -949,7 +963,7 @@ mod tests {
     #[test]
     fn gemini_history_matches_the_project_hash() {
         let root = Path::new("/work/hackai");
-        let hash = format!("{:x}", Sha256::digest(b"/work/hackai"));
+        let hash = hex::encode(Sha256::digest(b"/work/hackai"));
         assert!(gemini_session_matches_root(
             &format!(r#"{{"projectHash":"{hash}","kind":"main"}}"#),
             root

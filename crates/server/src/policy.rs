@@ -14,7 +14,7 @@ pub fn routes() -> axum::Router<AppState> {
 }
 
 async fn skill() -> Response<String> {
-    let sha256 = format!("{:x}", Sha256::digest(SKILL.as_bytes()));
+    let sha256 = hex::encode(Sha256::digest(SKILL.as_bytes()));
     let mut response = Response::new(SKILL.to_owned());
     if let Ok(value) = "text/markdown; charset=utf-8".parse() {
         response.headers_mut().insert(header::CONTENT_TYPE, value);

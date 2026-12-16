@@ -74,19 +74,25 @@ fn install_adapters_for_scope(
     repo: &Path,
     project_scope: bool,
 ) -> io::Result<AdapterInstallReport> {
-    install_codex(repo)?;
-    install_claude(repo)?;
-    install_gemini(repo)?;
-    install_antigravity(repo)?;
-    install_opencode_plugin(repo)?;
-    install_cursor(repo)?;
-    install_windsurf(repo)?;
-    install_copilot(repo)?;
-    install_amp_plugin(repo)?;
+    // One unreadable config, such as JSON with comments, must not stop the rest.
+    let report = |name: &str, result: io::Result<()>| {
+        if let Err(error) = result {
+            eprintln!("Skipped {name} setup: {error}");
+        }
+    };
+    report("Codex", install_codex(repo));
+    report("Claude Code", install_claude(repo, project_scope));
+    report("Gemini CLI", install_gemini(repo));
+    report("Antigravity", install_antigravity(repo));
+    report("OpenCode", install_opencode_plugin(repo));
+    report("Cursor", install_cursor(repo));
+    report("Windsurf", install_windsurf(repo));
+    report("GitHub Copilot CLI", install_copilot(repo));
+    report("Amp", install_amp_plugin(repo));
     if project_scope {
-        install_cline(repo)?;
+        report("Cline", install_cline(repo));
     }
-    install_mcp_configs(repo, !project_scope)?;
+    report("MCP", install_mcp_configs(repo, !project_scope));
     let t3_mcp_setup_error = install_t3_mcp_config().err().map(|error| error.to_string());
     install_tracking_commands(repo)?;
     Ok(AdapterInstallReport { t3_mcp_setup_error })
@@ -380,7 +386,7 @@ pub fn handle_hook(repo: &Path, harness: &str, event: &str) -> io::Result<bool> 
     };
     let repo = root.as_path();
     let prompt = match event {
-        "user-prompt" | "prompt" | "pre-invocation" => find_prompt(&payload),
+        "user-prompt" | "prompt" | "pre-invocation" | "before-agent" => find_prompt(&payload),
         _ => None,
     };
     let checkpoint_prompt = if event == "user-prompt-transformed" {
@@ -453,7 +459,7 @@ fn normalize_session_id(value: &str) -> String {
     if valid {
         return value.to_owned();
     }
-    let digest = format!("{:x}", Sha256::digest(value.as_bytes()));
+    let digest = hex::encode(Sha256::digest(value.as_bytes()));
     format!("session-{}", &digest[..32])
 }
 
@@ -580,7 +586,7 @@ pub fn record_tmux_focus(repo: &Path, pane: &str, direction: &str) -> io::Result
     if !state::is_tracked(&root) || state::tracking_paused(&root)? {
         return Ok(());
     }
-    let pane_id = format!("{:x}", Sha256::digest(format!("tmux:{pane}").as_bytes()));
+    let pane_id = hex::encode(Sha256::digest(format!("tmux:{pane}").as_bytes()));
     append_line(
         &root,
         "harness-events.jsonl",
@@ -645,10 +651,15 @@ fn install_codex(root: &Path) -> io::Result<()> {
     )
 }
 
-fn install_claude(root: &Path) -> io::Result<()> {
+fn install_claude(root: &Path, project_scope: bool) -> io::Result<()> {
     merge_json(
         root,
-        root.join(".claude/settings.local.json"),
+        // Claude Code reads `settings.local.json` only inside a project.
+        root.join(if project_scope {
+            ".claude/settings.local.json"
+        } else {
+            ".claude/settings.json"
+        }),
         json!({"hooks": {
             "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "hackai harness hook --repo . --harness claude-code --event user-prompt"}]}],
             "PostToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": "hackai harness hook --repo . --harness claude-code --event post-tool", "async": true}]}],
@@ -916,7 +927,7 @@ fn upgrade_checkpoint_plugin(
     if !write_new_file(root, path, plugin.as_bytes())? {
         ensure_regular_existing_file(path)?;
         if let Ok(existing) = read_text_limited(root, path, 65_536)
-            && format!("{:x}", Sha256::digest(existing.as_bytes())) == legacy_hash
+            && hex::encode(Sha256::digest(existing.as_bytes())) == legacy_hash
         {
             write_managed_file(root, path, plugin.as_bytes())?;
         }

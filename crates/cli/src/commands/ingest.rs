@@ -15,11 +15,11 @@ pub fn cmd_ingest(
     source: &Path,
     session: String,
     session_started_ms: Option<i64>,
-) -> io::Result<()> {
+) -> io::Result<usize> {
     let root = state::root(repo)?;
     if state::tracking_paused(&root)? {
         println!("Collection paused.");
-        return Ok(());
+        return Ok(0);
     }
     let project = root
         .file_name()
@@ -160,7 +160,7 @@ pub fn cmd_ingest(
             processed.episodes.len(),
         );
     }
-    Ok(())
+    Ok(stored)
 }
 
 pub fn cmd_watch(
@@ -178,7 +178,7 @@ pub fn cmd_watch(
     );
     loop {
         match cmd_ingest(repo, harness, source, session.clone(), session_started_ms) {
-            Ok(()) => {}
+            Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 eprintln!("Waiting for {display_source}");
             }

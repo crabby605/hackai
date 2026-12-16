@@ -28,6 +28,6 @@ export default async function StrugglesPage() {
       agent_seconds: session.agentSeconds,
     }))
   }
-  if (!episodes) return <section className="state-card"><p className="eyebrow">Sessions</p><h1>Your session history is temporarily unavailable.</h1><p>Please try again in a moment.</p><a className={cn(buttonVariants({ variant: "outline" }))} href="/struggles">Try again</a></section>
+  if (!episodes) return <section className="state-card"><h1>Your session history is temporarily unavailable.</h1><p>Please try again in a moment.</p><a className={cn(buttonVariants({ variant: "outline" }))} href="/struggles">Try again</a></section>
   return <section className="data-page"><div className="page-heading"><div><h1>Sessions</h1></div><a className={buttonVariants({ variant: "outline", size: "sm" })} href="/evidence">Shared evidence</a></div><CoachSummary coach={coach} /><EpisodeFeed initialEpisodes={episodes} demo={demo} /></section>
 }

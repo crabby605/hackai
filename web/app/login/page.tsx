@@ -45,7 +45,7 @@ export default async function LoginPage({
 
   return (
     <section className="state-card">
-      <p className="eyebrow">Welcome back</p>
+
       <h1 style={{ fontSize: "1.75rem", letterSpacing: "-0.04em", margin: "0 0 1rem" }}>
         Sign in with Hack Club
       </h1>

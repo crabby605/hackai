@@ -67,7 +67,7 @@ export default async function ProjectPage({ params }: { params: Promise<{ name: 
       </Link>
 
       <div className="mb-6">
-        <p className="eyebrow">Project detail</p>
+
         <h1 style={{ fontSize: "1.75rem", letterSpacing: "-0.04em", margin: "0 0 0.5rem" }}>{project.name}</h1>
         <div className="text-sm text-muted-foreground">
           {project.episodes} episodes · Last active: {project.last_active ? <LocalizedDateTime value={project.last_active} /> : "—"}

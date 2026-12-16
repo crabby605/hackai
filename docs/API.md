@@ -70,15 +70,15 @@ The TrackerTracker document reports total credited human hours, the last seven d
 |--------|------|------|-------------|
 | GET | `/api/v1/disputes/projects` | Session | Projects the owner, assigned reviewer, or admin can discuss |
 | GET | `/api/v1/disputes` | Session | Recent clarification threads for projects the caller may access |
-| POST | `/api/v1/disputes` | Admin | Raise a time or data discrepancy for a project (body: `{project_id, subject, message}`) |
+| POST | `/api/v1/disputes` | Admin or assigned reviewer | Raise a time or data discrepancy for a project (body: `{project_id, subject, message}`) |
 | GET | `/api/v1/disputes/{id}/messages` | Session | Read messages for an accessible project thread |
 | POST | `/api/v1/disputes/{id}/messages` | Session | Reply to an accessible project thread (body: `{message}`) |
 | POST | `/api/v1/disputes/{id}/resolve` | Admin or assigned reviewer | Mark a project clarification thread resolved |
 
 Threads are scoped to a project. Access is limited to its owner, an admin, or a reviewer assigned to that project while the owner has enabled sharing. Messages are plain text; no prompts, source code, file paths, or raw harness output are attached automatically. Owner replies ask the reviewer to respond; reviewer or admin replies ask the owner to respond.
 | PATCH | `/api/v1/projects/{id}` | Session | Update project name or Git URL |
-| GET | `/api/v1/projects/{id}/detail` | Session | Project totals and last 60 daily rollups |
-| GET | `/api/v1/projects/{id}/episodes` | Session | Last 100 episodes for project |
+| GET | `/api/v1/projects/{id}/detail` | Session owner or admin | Project totals and last 60 daily rollups |
+| GET | `/api/v1/projects/{id}/episodes` | Session owner or admin | Last 100 episodes for project |
 | GET | `/api/v1/projects/by-name/{name}/detail` | Session | Project totals by name |
 | GET | `/api/v1/projects/by-name/{name}/episodes` | Session | Last 100 episodes for named project |
 | POST | `/api/v1/projects/merge` | Session | Merge source into target project |
@@ -93,8 +93,8 @@ Threads are scoped to a project. Access is limited to its owner, an admin, or a 
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| GET | `/api/v1/episodes?limit=20&offset=0` | Session | Page through episodes with a limit of 1–50. With `grouped=true`, the limit is 1–51 session groups and each match returns its activity blocks. Optional `q` matches project, harness, session title, or review state. |
-| GET | `/api/v1/episodes/{id}/improvement` | Session owner | Per-turn self-improvement narrative and Hacker Score delta, with advisory annotations and opted-in feedback attached to matching turns. Shows whether advisory annotations are applied or still awaiting verification; omits raw prompts, event IDs, source code, and tool output. |
+| GET | `/api/v1/episodes?limit=20&offset=0` | Session | Page through episodes with a limit of 1–50. With `grouped=true`, the limit is 1–51 sessions and each match returns its activity blocks. Blocks from one harness session form a single session unless 4 or more hours passed between them; they share a `session_group`. Optional `q` matches project, harness, session title, or review state. |
+| GET | `/api/v1/episodes/{id}/improvement` | Session owner | Per-turn self-improvement narrative and Hacker Score delta, with advisory annotations and opted-in feedback attached to matching turns. `project_feedback` lists up to 10 recent project feedback entries not linked to any turn. Shows whether advisory annotations are applied or still awaiting verification; omits raw prompts, event IDs, source code, and tool output. |
 | GET | `/api/v1/struggles` | Session | Struggle days with human/agent/struggle breakdown |
 
 ### Leaderboard
@@ -316,23 +316,25 @@ Errors use appropriate HTTP statuses; most status-only failures have an empty bo
 
 ## YSWS program review
 
-Projects can be linked to a program from Hack Club’s shared YSWS Programs API in project settings or by an admin. The server refreshes the public catalog every five minutes and keeps a local cache so existing project IDs and reviewer assignments remain stable if the upstream API is unavailable. Admins can force a refresh at `/admin/programs`. Linking a project does not share it with reviewers. The owner must separately opt in to share derived session summaries; prompts, source code, file paths, and tool output are not exposed by these endpoints. Reviewers are assigned to individual projects and cannot use these endpoints to inspect other projects or account-wide data. The general account review export at `/api/v1/admin/review/{user_id}` is admin-only.
+Projects can be linked to a program from Hack Club’s shared YSWS Programs API in project settings or by an admin. The server refreshes the public catalog every five minutes and keeps a local cache so existing project IDs and reviewer assignments remain stable if the upstream API is unavailable. Admins can force a refresh at `/admin/programs`. Linking a project does not share it with reviewers. The owner must separately opt in to share derived session summaries; prompts, source code, file paths, and tool output are not exposed by these endpoints. Admins add reviewers to a program by Slack ID or username. A program reviewer can see every opted-in project in that program, and cannot use these endpoints to inspect other projects or account-wide data. Older assignments to individual projects still work. The general account review export at `/api/v1/admin/review/{user_id}` is admin-only.
 
 All endpoints require the account session or a bearer API key:
 
 | Method | Endpoint | Access |
 |---|---|---|
 | GET | `/api/v1/ysws/program-catalog` | Signed-in user; list current programs to select for an owned project; refreshes from the shared directory when cache is older than five minutes |
-| GET | `/api/v1/ysws/programs` | Assigned reviewer or admin; programs with accessible projects |
-| GET | `/api/v1/ysws/programs/{slug}/projects` | Assigned reviewer or admin; opted-in projects only |
+| GET | `/api/v1/ysws/programs` | Reviewer or admin; reviewers see their assigned programs, admins see all programs |
+| GET | `/api/v1/ysws/programs/{slug}/projects` | Reviewer or admin; opted-in projects only, limited to assigned programs and projects for reviewers |
 | GET | `/api/v1/ysws/programs/{slug}/users/{username-or-slack-id}/stats` | Assigned reviewer or admin; Hackatime-shaped `data.total_seconds` and project totals |
-| GET | `/api/v1/ysws/programs/{slug}/users/{username-or-slack-id}/review` | Assigned reviewer or admin; paginated derived session summaries |
+| GET | `/api/v1/ysws/programs/{slug}/users/{username-or-slack-id}/review` | Assigned reviewer or admin; paginated derived activity blocks; blocks sharing a `session_id` belong to one session |
+| POST | `/api/v1/admin/ysws/programs/{program_id}/reviewers` | Admin; add a reviewer to a program (body: `{reviewer}`, a Slack ID or username) |
+| DELETE | `/api/v1/admin/ysws/programs/{program_id}/reviewers/{reviewer_id}` | Admin; remove a program reviewer |
 
 `total_seconds` and `credited_seconds` represent human time that HackAI currently credits. `human_seconds` and `agent_seconds` are provided separately. This API exports HackAI's derived session summaries, not raw Hackatime heartbeat records. Review exports use `schema_version: 1`, `sessions`, and `next_after_id`; pass `after_id` to fetch the next page. Admin program assignments and reviewer scopes are managed at `/admin/programs`; program records themselves come from the shared Hack Club catalog and are not created locally.
 
 Users can copy their own API key from Settings. Admins cannot read or issue another user's key. Keys are encrypted for owner-only recovery while a hash is used for authentication. Creating a key or signing into another computer leaves all existing keys active. HackAI does not remotely revoke API keys or sign out selected devices. `hackai logout` removes credentials only from that computer and never changes server-side keys. Treat copied values like passwords.
 
-Only ultra admins can grant or remove admin access. Account access and moderation actions are available in the admin audit log: `GET /api/v1/admin/audit-log?limit=100&after_id=...`. Entries identify the actor, target, action, details, timestamp, request IP, and user agent where available. Opening an account review records an `open_user_account` event. Program-review reads are independently recorded in `GET /api/v1/admin/ysws/review-access-log?limit=100&after_id=...` with reviewer, program, project, account, timestamp, IP, and user agent.
+Only Admin Pro Max accounts (`is_ultra_admin`) can grant or remove admin access. Account access and moderation actions are available in the admin audit log: `GET /api/v1/admin/audit-log?limit=100&after_id=...`. Entries identify the actor, target, action, details, timestamp, request IP, and user agent where available. Opening an account review records an `open_user_account` event. Program-review reads are independently recorded in `GET /api/v1/admin/ysws/review-access-log?limit=100&after_id=...` with reviewer, program, project, account, timestamp, IP, and user agent.
 
 ## Slack status
 

@@ -28,12 +28,34 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.version || github.ref }}
 
       - name: Exercise installer with local release fixtures
         run: bash scripts/tests/install-cli-test.sh
+
+  test-cli:
+    name: Test before release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.version || github.ref }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install native build dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake nasm
+
+      - name: Run tests
+        run: cargo test --workspace --locked
 
   build-linux:
     name: Build Linux
@@ -52,7 +74,7 @@ jobs:
             artifact: hackai-linux-aarch64
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.version || github.ref }}
 
@@ -94,7 +116,7 @@ jobs:
           printf '%s\n' "$key_id" > "dist/build-key-${TARGET}.txt"
 
       - name: Build
-        run: cargo build --release --no-default-features --bin hackai --target ${{ matrix.target }}
+        run: cargo build --release --locked --no-default-features --bin hackai --target ${{ matrix.target }}
 
       - name: Install Linux package tools
         run: sudo apt-get update && sudo apt-get install -y rpm
@@ -158,7 +180,7 @@ jobs:
           done
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: dist/
@@ -171,7 +193,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.version || github.ref }}
 
@@ -213,10 +235,10 @@ jobs:
           printf '%s\n' "$key_id" > dist/build-key-aarch64-apple-darwin.txt
 
       - name: Build x86_64 (Intel)
-        run: cargo build --release --no-default-features --bin hackai --target x86_64-apple-darwin
+        run: cargo build --release --locked --no-default-features --bin hackai --target x86_64-apple-darwin
 
       - name: Build aarch64 (Apple Silicon)
-        run: cargo build --release --no-default-features --bin hackai --target aarch64-apple-darwin
+        run: cargo build --release --locked --no-default-features --bin hackai --target aarch64-apple-darwin
 
       - name: Package macOS binaries
         shell: bash
@@ -246,7 +268,7 @@ jobs:
           done
 
       - name: Upload macOS x86_64 artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: hackai-macos-x86_64
           path: |
@@ -258,7 +280,7 @@ jobs:
           retention-days: 1
 
       - name: Upload macOS aarch64 artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: hackai-macos-aarch64
           path: |
@@ -276,7 +298,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.version || github.ref }}
 
@@ -331,7 +353,7 @@ jobs:
           Set-Content -Path 'dist/build-key-x86_64-pc-windows-msvc.txt' -Value $keyId -NoNewline
 
       - name: Build
-        run: cargo build --release --no-default-features --bin hackai --target x86_64-pc-windows-msvc
+        run: cargo build --release --locked --no-default-features --bin hackai --target x86_64-pc-windows-msvc
 
       - name: Package binaries
         shell: pwsh
@@ -357,7 +379,7 @@ jobs:
           }
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: hackai-windows-x86_64.exe
           path: dist/
@@ -365,8 +387,8 @@ jobs:
 
   release:
     name: Create Release
-    needs: [test-installer, build-linux, build-macos, build-windows]
-    if: ${{ always() && !cancelled() && needs.test-installer.result == 'success' && (inputs.source_run_id || (needs.build-linux.result == 'success' && needs.build-macos.result == 'success' && needs.build-windows.result == 'success')) }}
+    needs: [test-installer, test-cli, build-linux, build-macos, build-windows]
+    if: ${{ always() && !cancelled() && needs.test-installer.result == 'success' && needs.test-cli.result == 'success' && (inputs.source_run_id || (needs.build-linux.result == 'success' && needs.build-macos.result == 'success' && needs.build-windows.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -374,17 +396,17 @@ jobs:
       id-token: write
     steps:
       - name: Checkout release tag
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.version || github.ref }}
 
       - name: Set up Node.js for ML-DSA verification
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 24.7.0
+          node-version: '24'
 
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
@@ -589,7 +611,7 @@ jobs:
         run: ls -laR dist/
 
       - name: Create Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             dist/hackai-*

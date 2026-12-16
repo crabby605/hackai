@@ -4,6 +4,8 @@ import { useEffect, useState } from "react"
 import { TechnologyMark } from "@/components/technology-mark"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { LocalizedDateTime } from "@/components/localized-date-time"
+import { useHydrated } from "@/lib/use-hydrated"
 import { TablePagination } from "@/components/table-pagination"
 import { hasNextEpisodePage } from "@/app/lib/dashboard-data.mjs"
 
@@ -69,6 +71,7 @@ function BlockFeedback({ id }: { id: string }) {
 }
 
 function SessionTimeline({ segments }: { segments: Episode[] }) {
+  const hydrated = useHydrated()
   const ordered = [...segments].sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at))
   const timeline = ordered.reduce<{ previousEnd: number; items: Array<{ part: Episode; start: number; end: number; gap: number }> }>((state, part) => {
     const start = Date.parse(part.started_at)
@@ -81,6 +84,7 @@ function SessionTimeline({ segments }: { segments: Episode[] }) {
   }, { previousEnd: Number.NEGATIVE_INFINITY, items: [] }).items
   const localTime = (value: string) => new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(value))
 
+  if (!hydrated) return null
   return <ol aria-label="Session activity timeline" className="mt-4 space-y-3 border-l pl-4">
     {timeline.flatMap(({ part, start, end, gap }, index) => {
       const credited = Math.min(part.credited_seconds, part.human_seconds)
@@ -177,7 +181,7 @@ export function EpisodeFeed({ initialEpisodes, demo = false }: { initialEpisodes
         return (
         <details key={key} className="list-item episode-list-item">
           <summary className="episode-list-summary">
-            <div><div className="item-title">{episode.project_name || "Unassigned project"}</div><div className="item-meta">{episode.harness && <span className="session-harness"><TechnologyMark kind="harness" value={episode.harness} className="size-4"/>{episode.harness}</span>}<span>{attempts} prompt{attempts === 1 ? "" : "s"}</span><time dateTime={episode.started_at}>{displayDate(episode.started_at)}</time></div></div>
+            <div><div className="item-title">{episode.project_name || "Unassigned project"}</div><div className="item-meta">{episode.harness && <span className="session-harness"><TechnologyMark kind="harness" value={episode.harness} className="size-4"/>{episode.harness}</span>}<span>{attempts} prompt{attempts === 1 ? "" : "s"}</span><LocalizedDateTime value={episode.started_at} display="date" /></div></div>
             <div><div className="item-value">{duration(credited)}</div><div className="item-detail">Credited human time</div><div className="mt-1 text-xs text-muted-foreground">Activity timeline · {segments.length} {segments.length === 1 ? "block" : "blocks"}</div>{pending > 0 && <div className="pending-review-label">{duration(pending)} awaiting review</div>}</div>
           </summary>
           <div className="space-y-2 px-4 pb-4">

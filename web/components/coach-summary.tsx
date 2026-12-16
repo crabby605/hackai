@@ -32,7 +32,7 @@ export function CoachSummary({ coach, compact = false }: { coach: CoachSummaryDa
       <section className={`coach-summary ${compact ? "coach-summary-compact" : ""}`} aria-labelledby="coach-heading">
         <div className="coach-heading">
           <div>
-            <p className="eyebrow">Coaching</p>
+
             <h2 id="coach-heading">No recurring patterns yet</h2>
           </div>
         </div>
@@ -45,7 +45,7 @@ export function CoachSummary({ coach, compact = false }: { coach: CoachSummaryDa
     <section className={`coach-summary ${compact ? "coach-summary-compact" : ""}`} aria-labelledby="coach-heading">
       <div className="coach-heading">
         <div>
-          <p className="eyebrow">Coaching</p>
+
           <h2 id="coach-heading">Small adjustments for your next session</h2>
           <p>Rule-based suggestions from {coach.recent_derived_events} derived event{coach.recent_derived_events === 1 ? "" : "s"} in the last seven days.</p>
         </div>

@@ -41,9 +41,16 @@ impl WorkingTreeSummary {
 /// Return commits at or after `since_millis`, with only derived diff counts.
 /// This deliberately performs local git reads only; it never fetches or
 /// contacts a remote.
+/// Commits by other people are left out when the repository has a `user.email`.
 pub fn commits_since(repo_path: &Path, since_millis: i64) -> Result<Vec<CommitSummary>, GitError> {
     let since = format!("--since=@{}", since_millis.div_euclid(1000));
-    let output = git_output(repo_path, &["log", "--format=%H%x1f%T%x1f%ct", &since])?;
+    let me = git_output(repo_path, &["config", "user.email"])
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .unwrap_or_default();
+    let output = git_output(
+        repo_path,
+        &["log", "--format=%H%x1f%T%x1f%ct%x1f%ae", &since],
+    )?;
     let mut commits = Vec::new();
     for line in String::from_utf8_lossy(&output.stdout)
         .lines()
@@ -57,6 +64,13 @@ pub fn commits_since(repo_path: &Path, since_millis: i64) -> Result<Vec<CommitSu
             .ok_or(GitError::InvalidId)?
             .parse::<i64>()
             .map_err(|_| GitError::InvalidId)?;
+        if !me.is_empty()
+            && fields
+                .next()
+                .is_some_and(|author| !author.eq_ignore_ascii_case(&me))
+        {
+            continue;
+        }
         let sha = GitSha::parse(sha.to_owned()).map_err(|_| GitError::InvalidId)?;
         if !(40..=64).contains(&tree.len()) || !tree.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(GitError::InvalidId);
@@ -469,6 +483,14 @@ mod tests {
         assert_eq!(commits.len(), 1);
         assert_eq!(commits[0].lines_added, 2);
         assert_eq!(commits[0].files_changed, 1);
+
+        let teammate = std::process::Command::new("git")
+            .args(["-C", dir.path().to_str().unwrap(), "commit", "-m", "x"])
+            .args(["--allow-empty", "--author", "Mate <mate@example.com>"])
+            .output()
+            .unwrap();
+        assert!(teammate.status.success());
+        assert_eq!(commits_since(dir.path(), 0).unwrap().len(), 1);
 
         fs::write(dir.path().join("private-name.txt"), "one\ntwo\nthree\n").unwrap();
         fs::write(dir.path().join("untracked-secret.txt"), "x\n").unwrap();

@@ -27,6 +27,7 @@ export interface DashboardUsageSession {
 
 export interface DashboardEpisode {
   id: string
+  session_group?: string | null
   started_at: string
   human_seconds: number
   agent_seconds: number

@@ -45,7 +45,7 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
   if (!viewer) {
     return (
       <section className="state-card">
-        <p className="eyebrow">Private by default</p>
+
         <h1 style={{ fontSize: "1.75rem", letterSpacing: "-0.04em", margin: "0 0 1rem" }}>
           Sign in to see your projects.
         </h1>
@@ -57,7 +57,7 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
   if (!projects) {
     return (
       <section className="state-card">
-        <p className="eyebrow">Projects unavailable</p>
+
         <h1>Your data is safe.</h1>
         <p>Your project summary is temporarily unavailable. Please try again in a moment.</p>
         <Button variant="outline" nativeButton={false} render={<a href="/projects" />}>Try again</Button>
@@ -70,7 +70,7 @@ export default async function ProjectsPage({ searchParams }: { searchParams: Pro
 
   return (
     <section>
-      <p className="eyebrow">My Projects</p>
+
       <h1 style={{ fontSize: "1.75rem", letterSpacing: "-0.04em", margin: "0 0 1.5rem" }}>
         Your tracked projects.
       </h1>

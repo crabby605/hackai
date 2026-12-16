@@ -25,6 +25,8 @@ const UPDATE_INTERVAL_SECS: u64 = 24 * 60 * 60;
 
 /// Timestamp of the last background update check (24h gating).
 const UPDATE_STAMP: &str = ".hackai-update-stamp";
+/// Release tag the background worker last showed a notice for.
+const UPDATE_NOTICE: &str = ".hackai-update-notice";
 
 #[derive(Deserialize)]
 struct Release {
@@ -123,6 +125,59 @@ pub fn cmd_update(yes: bool) -> io::Result<()> {
         report_update_success(&info.tag_name);
     } else {
         println!("Update skipped.");
+    }
+    Ok(())
+}
+
+/// Report whether a newer release exists. Works for source builds too.
+pub fn cmd_check() -> io::Result<()> {
+    let current = env!("CARGO_PKG_VERSION");
+    match check_for_update()? {
+        Some(info) => println!(
+            "A newer hackai release is available: {current} → {}. Run `hackai update` to install it.",
+            info.tag_name
+        ),
+        None => println!("hackai is up to date ({current})."),
+    }
+    Ok(())
+}
+
+/// Update check for the background worker, which has no terminal to ask in.
+/// Shows one desktop notice per release and never installs anything.
+pub fn notify_about_update() -> io::Result<()> {
+    if std::env::var_os("HACKAI_NO_UPDATE_CHECK").is_some() || !is_release_installed() {
+        return Ok(());
+    }
+    let Some(info) = check_for_update()? else {
+        return Ok(());
+    };
+    let Some(path) = stamp_path().map(|path| path.with_file_name(UPDATE_NOTICE)) else {
+        return Ok(());
+    };
+    if crate::state::read_regular_file_limited(&path, 64, "update notice")
+        .is_ok_and(|tag| tag == info.tag_name.as_bytes())
+    {
+        return Ok(());
+    }
+    write_update_stamp(&path, info.tag_name.as_bytes())?;
+    // The tag passed `valid_release_tag`, so it cannot break out of the script.
+    let message = format!("HackAI {} is available. Run: hackai update", info.tag_name);
+    println!("{message}");
+    let mut notice = if cfg!(target_os = "macos") {
+        let mut command = std::process::Command::new("osascript");
+        command.args([
+            "-e",
+            &format!("display notification \"{message}\" with title \"HackAI\""),
+        ]);
+        command
+    } else {
+        let mut command = std::process::Command::new("notify-send");
+        command.args(["HackAI", &message]);
+        command
+    };
+    // ponytail: no Windows toast; Windows users get the terminal prompt.
+    if !cfg!(windows) {
+        let _ = notice.output();
     }
     Ok(())
 }
@@ -527,7 +582,7 @@ fn verify_release_artifact(
         }
     }
     let canonical = serde_json::to_vec(&manifest).map_err(io::Error::other)?;
-    let digest = format!("{:x}", Sha256::digest(&canonical));
+    let digest = hex::encode(Sha256::digest(&canonical));
     let public_key: PinnedPublicKey = serde_json::from_str(pinned_key_jwk)
         .map_err(|_| invalid_release("embedded release public key is malformed"))?;
     if public_key.kty != "AKP"
@@ -544,7 +599,7 @@ fn verify_release_artifact(
     if public_key_bytes.len() != 1952
         || signature.algorithm != "ML-DSA-65"
         || signature.manifest_sha256 != digest
-        || signature.key_id != format!("{:x}", Sha256::digest(&public_key_bytes))
+        || signature.key_id != hex::encode(Sha256::digest(&public_key_bytes))
     {
         return Err(invalid_release("release signature identity does not match"));
     }
@@ -564,7 +619,7 @@ fn verify_release_artifact(
         .find(|artifact| artifact.name == expected_asset)
         .ok_or_else(|| invalid_release("signed manifest does not list this platform binary"))?;
     if artifact.size != asset_bytes.len() as u64
-        || artifact.sha256 != format!("{:x}", Sha256::digest(asset_bytes))
+        || artifact.sha256 != hex::encode(Sha256::digest(asset_bytes))
     {
         return Err(invalid_release(
             "downloaded binary does not match signed manifest",
@@ -898,7 +953,7 @@ mod tests {
             commit: "a".repeat(40),
             artifacts: vec![ManifestArtifact {
                 name: "hackai-linux-x86_64".into(),
-                sha256: format!("{:x}", Sha256::digest(artifact_bytes)),
+                sha256: hex::encode(Sha256::digest(artifact_bytes)),
                 size: artifact_bytes.len() as u64,
             }],
         };
@@ -910,7 +965,7 @@ mod tests {
         let Ok(canonical) = canonical_result else {
             return;
         };
-        let digest = format!("{:x}", Sha256::digest(&canonical));
+        let digest = hex::encode(Sha256::digest(&canonical));
         let public_key = key_pair.public_key().as_ref();
         let pinned_key = serde_json::json!({
             "kty": "AKP",
@@ -926,7 +981,7 @@ mod tests {
         let detached = serde_json::json!({
             "algorithm": "ML-DSA-65",
             "manifest_sha256": digest,
-            "key_id": format!("{:x}", Sha256::digest(public_key)),
+            "key_id": hex::encode(Sha256::digest(public_key)),
             "signature_base64url": URL_SAFE_NO_PAD.encode(&signature)
         });
         let manifest_bytes_result = serde_json::to_vec(&manifest);

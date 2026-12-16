@@ -1384,7 +1384,7 @@ async fn list_users(
          FROM users u \
          LEFT JOIN pc ON pc.owner_id = u.id \
          LEFT JOIN ep ON ep.user_id = u.id \
-         WHERE u.username ILIKE $1 OR u.display_name ILIKE $1 \
+         WHERE u.username ILIKE $1 OR u.display_name ILIKE $1 OR COALESCE(u.slack_id, '') ILIKE $1 \
          ORDER BY u.username ASC \
          LIMIT $2",
     )

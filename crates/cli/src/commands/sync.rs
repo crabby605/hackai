@@ -13,6 +13,7 @@ use std::{
 const BACKGROUND_INTERVAL_SECONDS: u64 = 300;
 const BACKGROUND_POLL_SECONDS: u64 = 1;
 const DEVICE_WORKER_ARGUMENTS: &str = "sync --device-worker";
+const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_QUEUED_EVIDENCE_BYTES: u64 = 64 * 1024 * 1024;
 
 pub fn cmd_sync(
@@ -24,11 +25,35 @@ pub fn cmd_sync(
 ) -> io::Result<()> {
     if device_worker {
         let mut last_sync = HashMap::<std::path::PathBuf, Instant>::new();
+        let binary = env::current_exe()?;
+        let installed = fs::metadata(&binary)?.modified()?;
+        let mut update_check = None::<Instant>;
         loop {
+            // The service manager restarts the worker after a failure, which
+            // puts a newly installed version to work without a new login.
+            if fs::metadata(&binary)
+                .and_then(|metadata| metadata.modified())
+                .is_ok_and(|modified| modified != installed)
+            {
+                return Err(io::Error::other(
+                    "hackai was updated; restarting the worker",
+                ));
+            }
+            if update_check.is_none_or(|last| last.elapsed() >= UPDATE_CHECK_INTERVAL) {
+                update_check = Some(Instant::now());
+                if let Err(error) = crate::commands::update::notify_about_update() {
+                    eprintln!("Update check failed: {error}");
+                }
+            }
             let projects = state::background_projects()?;
             for project in projects {
-                if !state::is_tracked(&project) || !state::server_upload_consented(&project) {
+                state::adopt_standalone_state(&project);
+                if state::is_definitely_untracked(&project) {
                     let _ = state::unregister_background_project(&project);
+                    continue;
+                }
+                // Also covers a drive that is unplugged for now.
+                if !state::is_tracked(&project) || !state::server_upload_consented(&project) {
                     continue;
                 }
                 if api::resolve_credentials(&project)
@@ -342,25 +367,73 @@ fn should_queue_sync_failure(error: &io::Error) -> bool {
     )
 }
 
+fn evidence_event_ids(bundle: &serde_json::Value) -> Vec<String> {
+    bundle["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|event| event["event_id"].as_str().map(str::to_owned))
+        .collect()
+}
+
 fn sync_evidence(repo: &Path, server: &str, token: &str, account: Option<i64>) -> io::Result<()> {
     let scope = account.map_or_else(
-        || format!("key:{:x}", sha2::Sha256::digest(token.as_bytes())),
+        || {
+            format!(
+                "key:{}",
+                hex::encode(sha2::Sha256::digest(token.as_bytes()))
+            )
+        },
         |user_id| format!("user:{user_id}"),
     );
-    let account_directory = format!(
-        "{:x}",
-        sha2::Sha256::digest(format!("{server}\n{scope}").as_bytes()),
-    );
+    let account_directory = hex::encode(sha2::Sha256::digest(
+        format!("{server}\n{scope}").as_bytes(),
+    ));
     let directory =
         state::ensure_state_subdirectory(repo, &["evidence-queue", account_directory.as_str()])?;
-    match evidence_export::build(repo) {
+    // Uploads used to repeat the whole history whenever one event was added.
+    let sent_path = directory.join("sent-events.txt");
+    let mut sent = match state::read_regular_file_limited(
+        &sent_path,
+        MAX_QUEUED_EVIDENCE_BYTES,
+        "uploaded evidence list",
+    ) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error),
+    };
+    let mut known: std::collections::HashSet<String> = sent.lines().map(str::to_owned).collect();
+    for entry in fs::read_dir(&directory)? {
+        let file = entry?.path();
+        if file
+            .extension()
+            .is_some_and(|extension| extension == "json")
+            && let Ok(bytes) = state::read_regular_file_limited(
+                &file,
+                MAX_QUEUED_EVIDENCE_BYTES,
+                "queued evidence bundle",
+            )
+            && let Ok(bundle) = serde_json::from_slice::<serde_json::Value>(&bytes)
+        {
+            // Rebuild bundles left by another version, so a fix also reaches
+            // events that the server rejected before.
+            if bundle["client_version"] != env!("CARGO_PKG_VERSION") {
+                fs::remove_file(&file)?;
+                continue;
+            }
+            known.extend(evidence_event_ids(&bundle));
+        }
+    }
+    match evidence_export::build(repo, &known) {
         Ok(bundles) => {
             for bundle in bundles {
                 let id = bundle.value["bundle_id"]
                     .as_str()
                     .ok_or_else(|| io::Error::other("evidence bundle missing ID"))?;
-                let file =
-                    directory.join(format!("{:x}.json", sha2::Sha256::digest(id.as_bytes())));
+                let file = directory.join(format!(
+                    "{}.json",
+                    hex::encode(sha2::Sha256::digest(id.as_bytes()))
+                ));
                 match state::read_regular_file_limited(
                     &file.with_extension("uploaded"),
                     0,
@@ -391,8 +464,22 @@ fn sync_evidence(repo: &Path, server: &str, token: &str, account: Option<i64>) -
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
         };
-        let bundle = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-        let response = api::upload_evidence_bundle(server, token, bundle)?;
+        let bundle: serde_json::Value = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        let ids = evidence_event_ids(&bundle);
+        let response = match api::upload_evidence_bundle(server, token, bundle) {
+            Ok(response) => response,
+            // Leave a rejected bundle queued, but do not let it block the rest.
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                eprintln!("The server rejected an evidence bundle: {error}");
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        for id in ids {
+            sent.push_str(&id);
+            sent.push('\n');
+        }
+        state::write_private_file(&directory, &sent_path, sent.as_bytes())?;
         state::write_private_file(&directory, &file.with_extension("uploaded"), &[])?;
         if let Err(error) = fs::remove_file(file)
             && error.kind() != io::ErrorKind::NotFound

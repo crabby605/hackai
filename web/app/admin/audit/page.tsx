@@ -20,7 +20,7 @@ export default async function AdminAuditPage({ searchParams }: { searchParams: P
   if (!me?.is_admin && !me?.is_ultra_admin) notFound()
   const entries = result?.entries ?? []
   return <section className="dashboard">
-    <div className="dashboard-heading"><div><p className="eyebrow">Admin</p><h1>Audit log</h1><p>Account access, role changes, bans, and other moderation actions. Includes request IP and browser user agent where available.</p></div></div>
+    <div className="dashboard-heading"><div><h1>Audit log</h1><p>Account access, role changes, bans, and other moderation actions. Includes request IP and browser user agent where available.</p></div></div>
     <div className="mt-6"><SearchableRows label="Search audit log" headers={["When", "Actor", "Action", "Target", "Details", "Origin"]} rows={entries.map(entry => ({
       id: String(entry.id),
       search: [entry.created_at, entry.actor_username, entry.action, entry.target_username, JSON.stringify(entry.details), entry.ip_address, entry.user_agent].join(" "),

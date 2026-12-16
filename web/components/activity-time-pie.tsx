@@ -7,8 +7,8 @@ import { Pie, PieChart } from "recharts"
 export type ActivitySeconds = Partial<Record<"writing" | "reading" | "waiting", number>>
 
 const config = {
-  writing: { label: "Writing", color: "#a78bfa" },
-  reading: { label: "Reading", color: "#2dd4bf" },
+  writing: { label: "Writing", color: "var(--md-primary)" },
+  reading: { label: "Reading", color: "var(--md-tertiary)" },
   waiting: { label: "Waiting", color: "#f59e0b" },
 } satisfies ChartConfig
 

@@ -9,7 +9,8 @@ hackai-scorer = { path = "../scorer" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-sha2 = "0.10"
+sha2 = "0.11"
+hex = "0.4"
 rusqlite = { version = "0.43", default-features = false }
 [lints]
 workspace = true

@@ -271,6 +271,23 @@ pub async fn project_detail(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
+    let is_admin: bool =
+        sqlx::query_scalar("SELECT is_admin OR is_ultra_admin FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_one(&state.db)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let project_owner_id: i64 =
+        sqlx::query_scalar("SELECT owner_id FROM projects WHERE id = $1 AND deleted_at IS NULL")
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .ok_or(StatusCode::NOT_FOUND)?;
+    if project_owner_id != user_id && !is_admin {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
     let project = sqlx::query(
         "SELECT p.id, p.name, p.private, p.stats_shared, p.ysws_review_opt_in, p.ysws_program_id, \
                  (SELECT name FROM ysws_programs WHERE id = p.ysws_program_id) AS ysws_program, \
@@ -290,12 +307,13 @@ pub async fn project_detail(
           ) r ON r.project_id = p.id \
           LEFT JOIN repositories repo ON repo.project_id = p.id \
           LEFT JOIN ( \
-              SELECT project_id, COUNT(*) AS episodes \
-              FROM productive_episodes WHERE user_id = $1 GROUP BY project_id \
+              SELECT pe.project_id, COUNT(DISTINCT s.session_id) AS episodes \
+              FROM productive_episodes pe JOIN productive_episode_sessions s ON s.episode_id = pe.id AND s.user_id = $1 \
+              WHERE pe.user_id = $1 GROUP BY pe.project_id \
           ) e ON e.project_id = p.id \
           WHERE p.id = $2 AND p.owner_id = $1 AND p.deleted_at IS NULL",
     )
-    .bind(user_id)
+    .bind(project_owner_id)
     .bind(id)
     .fetch_optional(&state.db)
     .await
@@ -313,7 +331,7 @@ pub async fn project_detail(
           LIMIT 60",
     )
     .bind(id)
-    .bind(user_id)
+    .bind(project_owner_id)
     .fetch_all(&state.db)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -391,8 +409,9 @@ pub async fn project_detail_by_name(
           ) r ON r.project_id = p.id \
           LEFT JOIN repositories repo ON repo.project_id = p.id \
           LEFT JOIN ( \
-              SELECT project_id, COUNT(*) AS episodes \
-              FROM productive_episodes WHERE user_id = $1 GROUP BY project_id \
+              SELECT pe.project_id, COUNT(DISTINCT s.session_id) AS episodes \
+              FROM productive_episodes pe JOIN productive_episode_sessions s ON s.episode_id = pe.id AND s.user_id = $1 \
+              WHERE pe.user_id = $1 GROUP BY pe.project_id \
           ) e ON e.project_id = p.id \
           WHERE p.name = $2 AND p.owner_id = $1 AND p.deleted_at IS NULL",
     )
@@ -473,6 +492,22 @@ pub async fn project_episodes(
     let user_id = get_user_id(&state.db, &sub)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let is_admin: bool =
+        sqlx::query_scalar("SELECT is_admin OR is_ultra_admin FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_one(&state.db)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let owner_id: i64 =
+        sqlx::query_scalar("SELECT owner_id FROM projects WHERE id = $1 AND deleted_at IS NULL")
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .ok_or(StatusCode::NOT_FOUND)?;
+    if owner_id != user_id && !is_admin {
+        return Err(StatusCode::NOT_FOUND);
+    }
 
     let rows = sqlx::query(
         "SELECT id, \
@@ -486,7 +521,7 @@ pub async fn project_episodes(
           LIMIT 100",
     )
     .bind(id)
-    .bind(user_id)
+    .bind(owner_id)
     .fetch_all(&state.db)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -762,6 +797,19 @@ pub async fn merge_projects(
         .begin()
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let owned: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM projects WHERE id IN ($1, $2) AND owner_id = $3 AND deleted_at IS NULL",
+    )
+    .bind(source)
+    .bind(target)
+    .bind(user_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if owned != 2 {
+        return Err(StatusCode::NOT_FOUND);
+    }
 
     let moved = sqlx::query(
         "UPDATE productive_episodes SET project_id = $1 WHERE project_id = $2 AND user_id = $3",

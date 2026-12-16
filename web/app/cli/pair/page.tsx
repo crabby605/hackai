@@ -33,7 +33,7 @@ export default function CliPairPage() {
   }
 
   return <section className="state-card">
-    <p className="eyebrow">HackAI CLI</p>
+
     {status === "confirm" && <>
       <h1>Approve this<br /><em>device?</em></h1>
       <p>Only continue if you started <code>hackai login</code> on this device. Approving links its installation token to your account.</p>

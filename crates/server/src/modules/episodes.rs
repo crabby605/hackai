@@ -55,6 +55,21 @@ pub struct SessionImprovement {
     pub activity_seconds: Option<serde_json::Value>,
     pub resolved: bool,
     pub turns: Vec<ImprovementTurn>,
+    pub project_feedback: Vec<ProjectFeedback>,
+    pub session_blocks: Vec<SessionBlock>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct SessionBlock {
+    pub id: String,
+    pub started_at: String,
+}
+
+#[derive(Serialize)]
+pub struct ProjectFeedback {
+    pub feedback: String,
+    pub label: Option<String>,
+    pub recorded_at: String,
 }
 
 #[derive(Serialize)]
@@ -98,11 +113,11 @@ pub async fn episodes_list(
 
     let rows = sqlx::query(
         "WITH owned AS (
-            SELECT e.*, p.name AS project_name,
-                   CASE WHEN $4 AND e.session_group IS NOT NULL
-                        THEN e.project_id::text || ':' || e.session_group
-                        ELSE e.id::text END AS page_key
-            FROM productive_episodes e LEFT JOIN projects p ON p.id = e.project_id
+            SELECT e.*, p.name AS project_name, s.session_id,
+                   CASE WHEN $4 THEN s.session_id ELSE e.id END AS page_key
+            FROM productive_episodes e
+            JOIN productive_episode_sessions s ON s.episode_id = e.id AND s.user_id = $1
+            LEFT JOIN projects p ON p.id = e.project_id
             WHERE e.user_id = $1
          ), page AS (
             SELECT page_key, MAX(started_at) AS latest, MAX(id) AS last_id
@@ -115,7 +130,7 @@ pub async fn episodes_list(
             ORDER BY latest DESC, last_id DESC LIMIT $2 OFFSET $3
          )
          SELECT e.id, e.harness, e.project_name, e.session_titles,
-                CASE WHEN e.session_group IS NOT NULL THEN e.project_id::text || ':' || e.session_group END AS session_group, \
+                CASE WHEN e.session_group IS NOT NULL THEN 'session:' || e.session_id END AS session_group, \
                 to_char(e.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS started_at, \
                 to_char(e.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS ended_at, \
                 EXTRACT(EPOCH FROM (e.ended_at - e.started_at))::BIGINT AS duration, \
@@ -241,6 +256,49 @@ async fn session_improvement(
     let project_id: i64 = owned
         .try_get("project_id")
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let session_blocks = sqlx::query_as::<_, SessionBlock>(
+        "SELECT e.id::TEXT AS id,
+                to_char(e.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS started_at
+         FROM productive_episode_sessions s JOIN productive_episodes e ON e.id = s.episode_id
+         WHERE s.user_id = $1 AND s.session_id = (
+             SELECT session_id FROM productive_episode_sessions WHERE user_id = $1 AND episode_id = $2)
+         ORDER BY e.started_at, e.id",
+    )
+    .bind(user_id)
+    .bind(id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    // Legacy feedback without event IDs cannot be attributed to a turn. Keep it
+    // available on the session page as project context, explicitly unlinked.
+    let feedback_rows = sqlx::query(
+        "SELECT feedback, annotation_label,
+                to_char(recorded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS recorded_at
+         FROM user_feedback
+         WHERE user_id = $1 AND project_id = $2 AND cardinality(annotation_events) = 0
+         ORDER BY recorded_at DESC, id DESC LIMIT 10",
+    )
+    .bind(user_id)
+    .bind(project_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let project_feedback = feedback_rows
+        .into_iter()
+        .map(|row| {
+            Ok(ProjectFeedback {
+                feedback: row
+                    .try_get("feedback")
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+                label: row
+                    .try_get("annotation_label")
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+                recorded_at: row
+                    .try_get("recorded_at")
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+            })
+        })
+        .collect::<Result<Vec<_>, StatusCode>>()?;
     let pesdo_score_permille: Option<i32> = owned
         .try_get("pesdo_score_permille")
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -453,6 +511,8 @@ async fn session_improvement(
             .try_get("resolved")
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
         turns,
+        project_feedback,
+        session_blocks,
     }))
 }
 

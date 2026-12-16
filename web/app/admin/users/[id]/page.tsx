@@ -77,7 +77,7 @@ export default async function AccountReview({ params, searchParams }: { params: 
     return <section className="account-error-page">
       <div className="account-error-content">
         <a className={cn(buttonVariants({ variant: "outline" }))} href="/admin?view=accounts">← All accounts</a>
-        <div className="state-card"><p className="eyebrow">Account review</p><h1>Could not open<br /><em>this account.</em></h1><p>The account review request failed{accountResult.status ? ` (HTTP ${accountResult.status})` : " because the server could not be reached"}. Try again in a moment.</p><a className={cn(buttonVariants())} href={`/admin/users/${encodeURIComponent(id)}`}>Try again <span>→</span></a></div>
+        <div className="state-card"><h1>Could not open<br /><em>this account.</em></h1><p>The account review request failed{accountResult.status ? ` (HTTP ${accountResult.status})` : " because the server could not be reached"}. Try again in a moment.</p><a className={cn(buttonVariants())} href={`/admin/users/${encodeURIComponent(id)}`}>Try again <span>→</span></a></div>
       </div>
     </section>
   }
@@ -85,7 +85,7 @@ export default async function AccountReview({ params, searchParams }: { params: 
 
   return <section className="dashboard mx-auto w-full min-w-0 max-w-[1440px] overflow-x-hidden px-4">
     <a className={cn(buttonVariants({ variant: "outline" }))} href="/admin">← All accounts</a>
-    <div className="dashboard-heading" style={{ marginTop: "1.5rem" }}><div><p className="eyebrow">Account review</p><h1>{account.display_name ?? account.username}<br /><em>@{account.username}</em></h1><p className="heading-copy">{account.profile_public ? "Public" : "Private"} · {account.country_code ?? "—"} · {account.installations.length} installation(s)</p></div><Avatar className="profile-avatar" aria-label={`${account.username}'s profile image`}><AvatarFallback>{(account.display_name ?? account.username).slice(0, 2).toUpperCase()}</AvatarFallback>{account.avatar_url && <AvatarImage src={account.avatar_url} alt="" referrerPolicy="no-referrer" />}</Avatar></div>
+    <div className="dashboard-heading" style={{ marginTop: "1.5rem" }}><div><h1>{account.display_name ?? account.username}<br /><em>@{account.username}</em></h1><p className="heading-copy">{account.profile_public ? "Public" : "Private"} · {account.country_code ?? "—"} · {account.installations.length} installation(s)</p></div><Avatar className="profile-avatar" aria-label={`${account.username}'s profile image`}><AvatarFallback>{(account.display_name ?? account.username).slice(0, 2).toUpperCase()}</AvatarFallback>{account.avatar_url && <AvatarImage src={account.avatar_url} alt="" referrerPolicy="no-referrer" />}</Avatar></div>
 
     <nav aria-label="Account review sections" className="my-6 flex flex-wrap gap-2">
       {(["overview", "workspace", "sessions", "evidence"] as const).map(section => <a
@@ -127,7 +127,7 @@ export default async function AccountReview({ params, searchParams }: { params: 
     {understanding ? <>
       <div className="grid min-w-0 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {[
-          ["High information", understanding.understanding.high_information_turns, "bg-violet-500"],
+          ["High information", understanding.understanding.high_information_turns, "bg-primary"],
           ["Verified", understanding.understanding.verified_green_turns, "bg-emerald-500"],
           ["Needs review", understanding.understanding.red_verification_turns, "bg-rose-500"],
           ["Recovery / tool errors", understanding.understanding.recovery_loop_or_tool_error_turns, "bg-amber-500"],

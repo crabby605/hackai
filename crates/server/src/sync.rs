@@ -269,6 +269,7 @@ fn valid_harness_event(event: &LocalHarnessEvent) -> bool {
             event.harness.as_str(),
             "codex"
                 | "claude-code"
+                | "gemini"
                 | "opencode"
                 | "antigravity"
                 | "aider"
@@ -284,6 +285,7 @@ fn valid_harness_event(event: &LocalHarnessEvent) -> bool {
                 | "tool-failure"
                 | "session-end"
                 | "pre-invocation"
+                | "before-agent"
                 | "stop"
                 | "tool-before"
                 | "tool-after"
@@ -612,7 +614,7 @@ async fn sync_bulk(
     if req.batches.is_empty() || req.batches.len() > 20 {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
-    let digest = format!("{:x}", Sha256::digest(&body));
+    let digest = hex::encode(Sha256::digest(&body));
     let mut results = Vec::with_capacity(req.batches.len());
     for batch in req.batches {
         let Json(result) = sync_inner(
@@ -642,7 +644,7 @@ async fn sync_legacy(
     }
     let req: SyncRequest =
         serde_json::from_slice(&body).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
-    let digest = format!("{:x}", Sha256::digest(&body));
+    let digest = hex::encode(Sha256::digest(&body));
     let mut response = sync_inner(state, headers, req, Some(&digest), uri.path())
         .await?
         .into_response();
@@ -672,7 +674,7 @@ async fn sync(
     }
     let req: SyncRequest =
         serde_json::from_slice(&body).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
-    let digest = format!("{:x}", Sha256::digest(&body));
+    let digest = hex::encode(Sha256::digest(&body));
     let batch = req.batch_id.clone();
     let Json(result) = sync_inner(
         state,
@@ -1514,6 +1516,47 @@ async fn sync_inner(
             continue;
         };
 
+        // One session can arrive as different blocks: a history import moves the
+        // start, and Codex is seen by hooks and by import. Only the newest
+        // snapshot of the same time counts. This is limited to harnesses with
+        // unique session IDs, because Git events share one group in every
+        // checkout.
+        let stale: Vec<i64> = sqlx::query_scalar(
+            "SELECT CASE WHEN other.snapshot_at_ms > new.snapshot_at_ms THEN new.id ELSE other.id END \
+             FROM productive_episodes new JOIN productive_episodes other \
+               ON other.user_id = new.user_id AND other.project_id = new.project_id \
+               AND other.session_group = new.session_group AND other.id <> new.id \
+               AND other.snapshot_at_ms <> new.snapshot_at_ms \
+               AND other.started_at <= new.ended_at AND other.ended_at >= new.started_at \
+             WHERE new.id = $1 AND new.harness IN ('Codex', 'Claude Code')",
+        )
+        .bind(episode_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|error| sync_db_error(&error))?;
+        drop_superseded_episodes(&mut tx, &stale).await?;
+        if stale.contains(&episode_id) {
+            // Nothing newer to store for this block.
+            continue;
+        }
+        // CLIs up to 0.4.10 imported Aider's own output as prompts with invented
+        // times. Those imports always used these two groups.
+        if episode.harness.as_deref() == Some("Aider") {
+            let legacy: Vec<i64> = sqlx::query_scalar(
+                "SELECT id FROM productive_episodes \
+                 WHERE user_id = $1 AND project_id = $2 AND session_group = ANY($3) \
+                   AND snapshot_at_ms < $4",
+            )
+            .bind(user_id)
+            .bind(project_id)
+            .bind([".aider.chat.history", ".aider.input"].map(legacy_aider_group))
+            .bind(snapshot_at_ms)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|error| sync_db_error(&error))?;
+            drop_superseded_episodes(&mut tx, &legacy).await?;
+        }
+
         let pre_init_pending: bool = sqlx::query_scalar(
             "SELECT pre_init_review_status = 'pending' FROM productive_episodes WHERE id = $1",
         )
@@ -1853,6 +1896,39 @@ async fn github_submission_gate(owner: &str, name: &str, sha: &str) -> GateDecis
 
 /// Parse a GitHub remote URL into (owner, name).
 /// Supports: https://github.com/owner/name, https://github.com/owner/name.git, git@github.com:owner/name.git
+/// Remove blocks replaced by a newer snapshot and close their open reviews.
+/// Blocks an admin already approved or rejected are kept.
+async fn drop_superseded_episodes(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ids: &[i64],
+) -> Result<(), StatusCode> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "WITH dropped AS ( \
+             DELETE FROM productive_episodes \
+             WHERE id = ANY($1) AND pre_init_review_status IN ('not_applicable', 'pending') \
+             RETURNING id \
+         ) \
+         UPDATE review_cases SET status = 'closed', updated_at = now() \
+         WHERE dedupe_key IN (SELECT 'pre-init-episode:' || id FROM dropped)",
+    )
+    .bind(ids)
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| sync_db_error(&error))?;
+    Ok(())
+}
+
+/// Same hash as the CLI's `episode_id_for_group`.
+fn legacy_aider_group(session: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(format!("Aider:{session}"));
+    hasher.update(0_i64.to_le_bytes());
+    format!("ep-{}", hex::encode(hasher.finalize()))
+}
+
 fn parse_github_url(url: &str) -> Option<(String, String)> {
     let s = url.trim();
     // HTTPS: https://github.com/owner/name(.git)?
@@ -2253,6 +2329,7 @@ mod tests {
             ("acp", "pre-tool"),
             ("acp", "post-tool"),
             ("acp", "turn-end"),
+            ("gemini", "before-agent"),
         ] {
             assert!(
                 valid_harness_event(&event(harness, name)),

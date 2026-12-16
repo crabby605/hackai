@@ -27,7 +27,7 @@ export default async function EvidenceReview({ params }: { params: Promise<{ id:
   return <section className="data-page mx-auto w-full min-w-0 max-w-6xl space-y-5 px-4">
     <Link className="underline" href={`/admin/users/${account}`}>Back to account</Link>
     <header className="flex min-w-0 flex-wrap items-start justify-between gap-4">
-      <div className="min-w-0"><p className="eyebrow">Evidence review</p><h1 className="break-words">Bundle timeline</h1><p className="heading-copy">{evidence.event_count.toLocaleString()} events · {evidence.processor_version} · {evidence.formula_version}</p></div>
+      <div className="min-w-0"><h1 className="break-words">Bundle timeline</h1><p className="heading-copy">{evidence.event_count.toLocaleString()} events · {evidence.processor_version} · {evidence.formula_version}</p></div>
       <span className="max-w-full rounded-full border px-3 py-1 text-sm">{labels[evidence.integrity_status] ?? "Verification unavailable"}</span>
     </header>
     <p className="item-meta">Receipt status verifies the stored event records. Session groups and event counts are summaries of client reported activity.</p>

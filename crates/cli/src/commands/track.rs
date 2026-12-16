@@ -212,11 +212,10 @@ pub fn cmd_untrack(repo: &Path, local_only: bool, dashboard: bool) -> io::Result
             .map_err(io::Error::other)?
     };
 
-    let dashboard_result = if delete_from_dashboard {
-        delete_dashboard_project(&r)
-    } else {
-        Ok(())
-    };
+    // Keep local state when this fails, so the delete can be retried.
+    if delete_from_dashboard {
+        delete_dashboard_project(&r)?;
+    }
 
     state::write_server_upload_consent(&r, false)?;
     if let Err(error) = crate::commands::sync::remove_background_worker(&r) {
@@ -224,15 +223,17 @@ pub fn cmd_untrack(repo: &Path, local_only: bool, dashboard: bool) -> io::Result
     }
     fs::remove_dir_all(&s)?;
     println!("Local HackAI state removed; existing git hooks were not changed.");
-    dashboard_result
+    Ok(())
 }
 
 fn delete_dashboard_project(root: &Path) -> io::Result<()> {
     let (server_url, token) = api::resolve_credentials(root)?;
-    let project_name = root
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("");
+    // The server names a project after its GitHub repository, not its folder.
+    let remote = crate::git::git_remote_url(root).unwrap_or_default();
+    let project_name = crate::git::github_repo_name(&remote)
+        .or_else(|| root.file_name().and_then(|name| name.to_str()))
+        .unwrap_or("")
+        .trim();
     let rt = tokio_rt()?;
     let projects = rt.block_on(api::api_get_projects(&server_url, &token))?;
     if let Some(project) = projects
@@ -245,11 +246,20 @@ fn delete_dashboard_project(root: &Path) -> io::Result<()> {
             .or_else(|| project["id"].as_i64().map(|id| id.to_string()))
             .ok_or_else(|| io::Error::other("dashboard project response has no ID"))?;
         rt.block_on(api::api_delete_project(&server_url, &token, &id))?;
-        println!("Project deleted from dashboard.");
+        println!(
+            "Deleted {} from the dashboard.",
+            state::safe_terminal(project_name)
+        );
+        Ok(())
     } else {
-        println!("No dashboard project found with the name {project_name}.");
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!(
+                "no dashboard project named {}; nothing was removed. Run `hackai untrack --local-only` to remove only the local data",
+                state::safe_terminal(project_name)
+            ),
+        ))
     }
-    Ok(())
 }
 
 pub fn cmd_status(repo: &Path) -> io::Result<()> {

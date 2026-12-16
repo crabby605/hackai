@@ -5,14 +5,15 @@ const maxBodyBytes = 5 * 1024 * 1024
 
 async function proxy(request: NextRequest, context: { params: Promise<{ path: string[] }> }) {
   const token = process.env.HACKAI_DEV_API_TOKEN
-  if (process.env.NODE_ENV !== "development" || !token
-    || !["localhost", "127.0.0.1"].includes(request.nextUrl.hostname)) {
+  // Read the Host header: nextUrl rewrites 127.0.0.1 to localhost, which never matches the Origin.
+  const host = request.headers.get("host") ?? ""
+  if (process.env.NODE_ENV !== "development" || !token || !/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host)) {
     return Response.json({ error: "Not found" }, { status: 404 })
   }
 
   const { path } = await context.params
   if (request.method !== "GET" && request.method !== "HEAD"
-    && request.headers.get("origin") !== request.nextUrl.origin) {
+    && request.headers.get("origin") !== `http://${host}`) {
     return Response.json({ error: "Cross-origin requests are not allowed." }, { status: 403 })
   }
   const suffix = path.map(segment => encodeURIComponent(segment)).join("/")

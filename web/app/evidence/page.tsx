@@ -4,7 +4,7 @@ import { EvidenceBundleList, type EvidenceBundleSummary } from "@/components/evi
 export default async function EvidencePage() {
   let bundles = await getJson<EvidenceBundleSummary[]>("/api/v1/evidence-bundles")
   if (!bundles) {
-    return <section className="state-card"><p className="eyebrow">Evidence</p><h1>Evidence summaries are unavailable.</h1><p>Please try again in a moment.</p></section>
+    return <section className="state-card"><h1>Evidence summaries are unavailable.</h1><p>Please try again in a moment.</p></section>
   }
 
   return <section className="data-page">

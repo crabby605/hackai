@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { hasNextEpisodePage, weightedHackerScore } from "../app/lib/dashboard-data.mjs"
+import { hasNextEpisodePage, mergeSessions, weightedHackerScore } from "../app/lib/dashboard-data.mjs"
 
 const episode = (id, group = null) => ({ id, session_group: group })
 
@@ -51,4 +51,21 @@ test("unscored zero-activity episodes do not dilute the score", () => {
   assert.equal(weightedHackerScore([{ pesdo_score_permille: 0, attempts: 0, human_seconds: 0 }]), null)
   assert.equal(weightedHackerScore([{ pesdo_score_permille: 0, attempts: 1, human_seconds: 0 }]), 0)
   assert.equal(weightedHackerScore([{ pesdo_score_permille: 0, attempts: 0, human_seconds: 1 }]), 0)
+})
+
+test("blocks of one session merge into one row and other sessions stay separate", () => {
+  const block = (id, group, hour, extra = {}) => ({ id, session_group: group, started_at: `2026-12-15T${hour}:00:00Z`, human_seconds: 60, agent_seconds: 10, credited_seconds: 90, attempts: 1, resolved: false, pesdo_score_permille: 500, ...extra })
+  const merged = mergeSessions([
+    block("1", "a", "08", { session_titles: ["Fix login"], pre_init_review_status: "pending", pending_review_seconds: 30 }),
+    block("2", "a", "10", { resolved: true, attempts: 3, pesdo_score_permille: 900 }),
+    block("3", null, "09"), block("4", null, "07"),
+  ])
+  assert.deepEqual(merged.map(session => session.id), ["2", "3", "4"])
+  assert.deepEqual(merged[0].session_titles, ["Fix login"])
+  assert.equal(merged[0].credited_seconds, 120)
+  assert.equal(merged[0].attempts, 4)
+  assert.equal(merged[0].resolved, true)
+  assert.equal(merged[0].pending_review_seconds, 30)
+  assert.equal(merged[0].pre_init_review_status, "pending")
+  assert.equal(merged[0].pesdo_score_permille, 800)
 })

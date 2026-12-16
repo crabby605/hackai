@@ -5,7 +5,7 @@ import { Area, AreaChart, CartesianGrid, XAxis, YAxis } from "recharts"
 import { parseTimestamp } from "@/lib/local-time"
 
 const chartConfig = {
-  score: { label: "Hacker Score (%)", color: "#8b5cf6" },
+  score: { label: "Hacker Score (%)", color: "var(--md-primary)" },
 } satisfies ChartConfig
 
 export interface PesdoChartPoint {

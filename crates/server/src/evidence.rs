@@ -253,7 +253,7 @@ fn receipt_claims(
         domain: "hackai-evidence-v1".to_owned(),
         user_id,
         bundle_id: bundle_id.to_owned(),
-        events_sha256: format!("{:x}", Sha256::digest(canonical.as_bytes())),
+        events_sha256: hex::encode(Sha256::digest(canonical.as_bytes())),
     }
 }
 
@@ -267,12 +267,9 @@ fn verify_receipt(key: &str, receipt: &str, expected: &ReceiptClaims) -> bool {
     let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
     validation.required_spec_claims.clear();
     validation.validate_exp = false;
-    jsonwebtoken::decode::<ReceiptClaims>(
-        receipt,
-        &jsonwebtoken::DecodingKey::from_secret(key.as_bytes()),
-        &validation,
-    )
-    .is_ok_and(|decoded| decoded.claims == *expected)
+    jsonwebtoken::DecodingKey::from_secret(key.as_bytes())
+        .and_then(|key| jsonwebtoken::decode::<ReceiptClaims>(receipt, &key, &validation))
+        .is_ok_and(|decoded| decoded.claims == *expected)
 }
 
 #[derive(Serialize)]
@@ -344,7 +341,7 @@ async fn ingest_bundle(
     {
         return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
-    let body_sha256 = format!("{:x}", Sha256::digest(&body));
+    let body_sha256 = hex::encode(Sha256::digest(&body));
     let request: EvidenceBundleRequest =
         serde_json::from_slice(&body).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
     validate_bundle(&request).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
@@ -386,7 +383,7 @@ async fn ingest_bundle(
             jsonwebtoken::encode(
                 &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
                 &claims,
-                &jsonwebtoken::EncodingKey::from_secret(key.as_bytes()),
+                &jsonwebtoken::EncodingKey::from_secret(key.as_bytes())?,
             )
         })
         .transpose()
@@ -776,7 +773,7 @@ mod tests {
         let token = jsonwebtoken::encode(
             &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
             &claims,
-            &jsonwebtoken::EncodingKey::from_secret(key.as_bytes()),
+            &jsonwebtoken::EncodingKey::from_secret(key.as_bytes())?,
         )?;
         assert!(super::verify_receipt(
             key,

@@ -289,6 +289,9 @@ enum Command {
         /// Skip confirmation prompt and install the update immediately
         #[arg(long)]
         yes: bool,
+        /// Only report whether a newer release exists
+        #[arg(long, conflicts_with = "yes")]
+        check: bool,
     },
 }
 
@@ -441,6 +444,7 @@ fn cmd_ingest(
     session_started_ms: Option<i64>,
 ) -> io::Result<()> {
     crate::commands::ingest::cmd_ingest(repo, harness, source, session, session_started_ms)
+        .map(|_| ())
 }
 
 fn cmd_watch(
@@ -597,6 +601,21 @@ fn should_check_for_updates(command: &Command) -> bool {
 }
 
 fn main() -> std::process::ExitCode {
+    // `hackai status | head` closes the pipe early; that is not a crash.
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if info
+            .payload()
+            .downcast_ref::<String>()
+            .is_some_and(|message| {
+                message.contains("failed printing to std")
+                    && (message.contains("Broken pipe") || message.contains("pipe is being closed"))
+            })
+        {
+            std::process::exit(0);
+        }
+        report(info);
+    }));
     match run() {
         Ok(code) => code,
         Err(error) => {
@@ -749,7 +768,8 @@ fn run() -> io::Result<std::process::ExitCode> {
         }
         Command::Purge { repo } | Command::Uninstall { repo } => cmd_purge(&repo)?,
         Command::Install { repo, global } => cmd_install(&repo, global)?,
-        Command::Update { yes } => crate::commands::update::cmd_update(yes)?,
+        Command::Update { check: true, .. } => crate::commands::update::cmd_check()?,
+        Command::Update { yes, .. } => crate::commands::update::cmd_update(yes)?,
     };
     Ok(std::process::ExitCode::SUCCESS)
 }

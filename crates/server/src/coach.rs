@@ -74,8 +74,8 @@ async fn summary(
     let user_id = current_user_id(&state, &headers).await?;
     let counts = sqlx::query(
         "SELECT \
-            COUNT(*) FILTER (WHERE e.occurred_at >= now() - interval '7 days')::BIGINT AS recent, \
-            COUNT(*) FILTER (WHERE e.occurred_at >= now() - interval '35 days' \
+            COUNT(DISTINCT e.event_id) FILTER (WHERE e.occurred_at >= now() - interval '7 days')::BIGINT AS recent, \
+            COUNT(DISTINCT e.event_id) FILTER (WHERE e.occurred_at >= now() - interval '35 days' \
                               AND e.occurred_at < now() - interval '7 days')::BIGINT AS baseline \
          FROM evidence_bundle_events e \
          JOIN evidence_bundles b ON b.id = e.bundle_id \
@@ -93,11 +93,15 @@ async fn summary(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let rows = sqlx::query(
-        "SELECT e.event_id, e.record \
-         FROM evidence_bundle_events e \
-         JOIN evidence_bundles b ON b.id = e.bundle_id \
-         WHERE b.user_id = $1 AND e.occurred_at >= now() - interval '7 days' \
-         ORDER BY e.occurred_at DESC, e.id DESC \
+        // CLIs up to 0.4.10 uploaded the same event in several bundles.
+        "SELECT event_id, record FROM ( \
+             SELECT DISTINCT ON (e.event_id) e.event_id, e.record, e.occurred_at, e.id \
+             FROM evidence_bundle_events e \
+             JOIN evidence_bundles b ON b.id = e.bundle_id \
+             WHERE b.user_id = $1 AND e.occurred_at >= now() - interval '7 days' \
+             ORDER BY e.event_id, e.id DESC \
+         ) latest \
+         ORDER BY occurred_at DESC, id DESC \
          LIMIT 5000",
     )
     .bind(user_id)

@@ -1,7 +1,6 @@
-import { ProjectFeedback, type ProjectFeedbackItem } from "@/components/project-feedback"
+import { type ProjectFeedbackItem } from "@/components/project-feedback"
 import { getDemoSessions } from "@/app/lib/demo-sessions"
 import { type ActivitySeconds } from "@/components/activity-time-pie"
-import { GitHubStatsButtons } from "@/components/github-stats-buttons"
 import { getJson, getJsonResult, isDemoModeEnabled } from "@/app/lib/api"
 import { Badge } from "@/components/ui/badge"
 import { buttonVariants } from "@/components/ui/button"
@@ -9,10 +8,13 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { CoachSummary, type CoachSummaryData } from "@/components/coach-summary"
 import { DashboardUsageOverview } from "@/components/dashboard-usage-overview"
 import { DashboardLiveUpdates } from "@/components/dashboard-live-updates"
-import { TechnologyMark } from "@/components/technology-mark"
+import { DashboardAgentFeedback } from "@/components/dashboard-agent-feedback"
+import { DashboardDetails } from "@/components/dashboard-details"
+import { DashboardModelUsage } from "@/components/dashboard-model-usage"
+import { DashboardRecentSessions } from "@/components/dashboard-recent-sessions"
+import { DashboardShareStats } from "@/components/dashboard-share-stats"
 import type { DashboardEpisode, DashboardUsage } from "@/app/lib/dashboard-usage"
-import { weightedHackerScore } from "@/app/lib/dashboard-data.mjs"
-import { DashboardSessionList } from "@/components/dashboard-session-list"
+import { mergeSessions, weightedHackerScore } from "@/app/lib/dashboard-data.mjs"
 import { LocalizedDateTime } from "@/components/localized-date-time"
 import { getDemoUsage } from "@/app/lib/demo-sessions"
 import Link from "next/link"
@@ -45,12 +47,6 @@ function formatDuration(seconds: number): string {
   const hours = Math.floor(value / 3600)
   const minutes = Math.floor((value % 3600) / 60)
   return hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`
-}
-
-function compactCount(value: number): string {
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(value >= 10_000_000 ? 0 : 1)}M`
-  if (value >= 1_000) return `${(value / 1_000).toFixed(value >= 10_000 ? 0 : 1)}K`
-  return value.toLocaleString()
 }
 
 export default async function DashboardPage() {
@@ -181,7 +177,7 @@ export default async function DashboardPage() {
     human_seconds: recordedHumanSeconds,
     agent_seconds: recordedAgentSeconds,
     credited_seconds: allEpisodes.reduce((sum, episode) => sum + Math.min(episode.credited_seconds, episode.human_seconds), 0),
-    session_count: allEpisodes.length,
+    session_count: mergeSessions(allEpisodes).length,
     prompt_count: allEpisodes.reduce((sum, episode) => sum + episode.attempts, 0),
     hacker_score_permille: weightedHackerScore(allEpisodes),
     main_language: null,
@@ -196,59 +192,31 @@ export default async function DashboardPage() {
   const syncLabel = snapshot?.last_sync_at ? "Synced" : "Waiting for sync"
   const inputTokens = Math.max(0, snapshot?.input_tokens ?? 0)
   const outputTokens = Math.max(0, snapshot?.output_tokens ?? 0)
-  const totalTokens = inputTokens + outputTokens
-  const approximateWords = Math.round(totalTokens * 0.75)
-  const approximatePages = Math.round(approximateWords / 500)
+  const detailRows = [
+    { label: "Human activity", value: formatDuration(humanSeconds) },
+    { label: "Prompts captured", value: snapshot?.prompt_count?.toLocaleString() ?? "—", title: "Prompt submissions captured by harness hooks" },
+    { label: "Prompt slop score", value: snapshot?.prompt_slop_permille == null ? "—" : `${(snapshot.prompt_slop_permille / 10).toFixed(1)}%`, title: "Average classifier estimate across captured prompts" },
+    { label: "Subagent calls", value: snapshot?.subagent_calls?.toLocaleString() ?? "—" },
+    ...(insights?.most_used_harness ? [{ label: "Top harness", value: insights.most_used_harness }] : []),
+    ...(insights?.primary_language ? [{ label: "Primary language", value: insights.primary_language }] : []),
+  ]
 
-  return <section className="dashboard">
+  const cards = [
+    { id: "activity", span: 12, content: <DashboardUsageOverview initial={usageForView} initialPartial={usage == null} demo={usingDemo} syncLabel={syncLabel} /> },
+    { id: "tokens", span: 6, content: <DashboardModelUsage inputTokens={inputTokens} outputTokens={outputTokens} agentSeconds={snapshot?.total_agent_seconds ?? null} /> },
+    { id: "details", span: 6, content: <DashboardDetails rows={detailRows} /> },
+    { id: "recent", span: feedback.length ? 6 : 12, content: <DashboardRecentSessions episodes={mergeSessions(allEpisodes)} /> },
+    ...(feedback.length ? [{ id: "feedback", span: 6, content: <DashboardAgentFeedback items={feedback} renderTime={value => <LocalizedDateTime value={value} />} sessionHref={id => `/struggles/${encodeURIComponent(id)}`} /> }] : []),
+    ...(coach ? [{ id: "coaching", span: 6, content: <CoachSummary coach={coach} /> }] : []),
+    { id: "sharing", span: coach ? 6 : 12, content: <DashboardShareStats username={me.username} profilePublic={me.profile_public} /> },
+  ]
+
+  return <section className="dashboard dashboard-layout-root m3-dashboard">
     <DashboardLiveUpdates enabled={!usingDemo} />
-    <DashboardUsageOverview initial={usageForView} initialPartial={usage == null} demo={usingDemo} syncLabel={syncLabel} />
-
-    <Card className="ml-auto mt-3 w-full max-w-sm" aria-labelledby="token-usage-heading">
-      <CardHeader className="pb-2">
-        <CardTitle id="token-usage-heading" className="text-base">Model usage</CardTitle>
-        <p className="text-xs text-muted-foreground">All time · supported harnesses</p>
-      </CardHeader>
-      <CardContent className="space-y-2">
-        {totalTokens > 0 ? <>
-          <p className="text-2xl font-normal tabular-nums">{compactCount(totalTokens)} <span className="text-sm text-muted-foreground">tokens</span></p>
-          <dl className="grid grid-cols-2 gap-2 text-xs">
-            <div><dt className="text-muted-foreground">Input</dt><dd className="tabular-nums">{compactCount(inputTokens)}</dd></div>
-            <div><dt className="text-muted-foreground">Output</dt><dd className="tabular-nums">{compactCount(outputTokens)}</dd></div>
-          </dl>
-          <p className="text-xs text-muted-foreground">About {compactCount(approximateWords)} words · {compactCount(approximatePages)} pages of text, very roughly.</p>
-        </> : <p className="text-sm text-muted-foreground">No token totals have been reported by your connected harnesses yet.</p>}
-        {snapshot?.total_agent_seconds != null && snapshot.total_agent_seconds > 0 && <p className="border-t pt-2 text-xs text-muted-foreground">Agent runtime · {Math.round(snapshot.total_agent_seconds / 3600)} hr</p>}
-      </CardContent>
-    </Card>
-
-    <div className="dashboard-grid">
-      <section className="dashboard-section" aria-labelledby="recent-heading">
-        <div className="section-heading"><div><h2 id="recent-heading">Recent sessions</h2></div><a href="/struggles">All sessions</a></div>
-        <DashboardSessionList episodes={allEpisodes} />
-      </section>
-      <aside className="dashboard-section workflow-panel" aria-labelledby="workflow-heading">
-        <div className="section-heading"><h2 id="workflow-heading">Details</h2></div>
-        <dl className="signal-list">
-          <div><dt>Human activity</dt><dd>{formatDuration(humanSeconds)}</dd></div>
-          <div><dt title="Prompt submissions captured by harness hooks">Prompts captured</dt><dd>{snapshot?.prompt_count?.toLocaleString() ?? "—"}</dd></div>
-          <div><dt title="Average classifier estimate across captured prompts">Prompt slop score</dt><dd>{snapshot?.prompt_slop_permille == null ? "—" : `${(snapshot.prompt_slop_permille / 10).toFixed(1)}%`}</dd></div>
-          <div><dt>Subagent calls</dt><dd>{snapshot?.subagent_calls?.toLocaleString() ?? "—"}</dd></div>
-          {insights?.most_used_harness && <div><dt>Top harness</dt><dd>{insights.most_used_harness}</dd></div>}
-          {insights?.primary_language && <div><dt>Primary language</dt><dd>{insights.primary_language}</dd></div>}
-        </dl>
-      </aside>
+    <div className="dashboard-layout-grid">
+      {cards.map(card => <div key={card.id} data-layout-id={card.id} className="dashboard-layout-item" style={{ gridColumn: `span ${card.span}` }}>
+        <div className="dashboard-layout-content">{card.content}</div>
+      </div>)}
     </div>
-
-
-    <ProjectFeedback items={feedback} renderTime={value => <LocalizedDateTime value={value} />} sessionHref={id => `/struggles/${encodeURIComponent(id)}`} />
-    <CoachSummary coach={coach} />
-    <Card className="mt-3">
-      <CardHeader><CardTitle>Share your stats</CardTitle></CardHeader>
-      <CardContent className="flex flex-wrap items-center gap-2">
-        {me.profile_public && <Link className={buttonVariants({ variant: "outline", size: "sm" })} href={`/profile/${encodeURIComponent(me.username)}`}>Public profile</Link>}
-        <GitHubStatsButtons username={me.username} />
-      </CardContent>
-    </Card>
   </section>
 }
