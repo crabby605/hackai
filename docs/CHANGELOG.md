@@ -16,6 +16,8 @@ Includes migration 0070. Docker Compose now requires `SESSION_SIGNING_KEY` and
 
 ### Fixed
 
+- Recent commits are no longer missed when collection starts from the beginning
+  of time.
 - Claude desktop and Codex app sessions that run in a Git worktree count toward
   the project they branch from instead of being skipped.
 - Admins can ban users and set cooldowns again; both always failed.

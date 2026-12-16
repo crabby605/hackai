@@ -43,7 +43,12 @@ impl WorkingTreeSummary {
 /// contacts a remote.
 /// Commits by other people are left out when the repository has a `user.email`.
 pub fn commits_since(repo_path: &Path, since_millis: i64) -> Result<Vec<CommitSummary>, GitError> {
-    let since = format!("--since=@{}", since_millis.div_euclid(1000));
+    // Git reads a timestamp under nine digits as "now", so start in 1973 at the
+    // earliest.
+    let since = format!(
+        "--since=@{}",
+        since_millis.div_euclid(1000).max(100_000_000)
+    );
     let me = git_output(repo_path, &["config", "user.email"])
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
         .unwrap_or_default();
