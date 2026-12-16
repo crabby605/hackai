@@ -28,7 +28,7 @@
     "@tailwindcss/postcss": "^4.3.5",
     "@types/node": "24.19.5",
     "@types/react": "19.3.4",
-    "eslint": "^9.39.5",
+    "eslint": "^10.17.0",
     "eslint-config-next": "^16.5.1",
     "playwright": "1.66.0",
     "postcss": "^8.5.35",
