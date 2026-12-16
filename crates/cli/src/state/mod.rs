@@ -684,6 +684,7 @@ const UPLOAD_AUTHORIZED_FILE: &str = "server-upload-authorized";
 const MAX_BACKGROUND_PROJECTS_BYTES: u64 = 1_048_576;
 const MAX_BACKGROUND_PROJECTS: usize = 10_000;
 const MAX_DISCOVERED_TRANSCRIPTS: usize = 10_000;
+const MAX_COWORK_METADATA_BYTES: u64 = 16_777_216;
 const MAX_TRANSCRIPT_DISCOVERY_DEPTH: usize = 32;
 pub const MAX_TRANSCRIPT_FILE_BYTES: u64 = 268_435_456;
 const MAX_SYNC_QUEUE_BYTES: u64 = 134_217_728;
@@ -2532,48 +2533,163 @@ pub fn read_local_episodes(repo_root: &Path) -> io::Result<Vec<serde_json::Value
     serde_json::from_str(&content).map_err(io::Error::other)
 }
 
-/// Find Claude Code transcripts for this checkout. Compaction artifacts are
-/// skipped because they replay already-seen turns.
-pub fn discover_claude_transcripts(repo_root: &Path) -> io::Result<Vec<PathBuf>> {
-    let Some(home) = dirs::home_dir() else {
-        return Ok(Vec::new());
+/// Git worktrees linked to this checkout. Desktop apps run parallel sessions in
+/// them, sometimes outside the project folder (`~/.codex/worktrees`). A worktree
+/// tracked on its own is a separate project and is left out.
+pub fn linked_worktrees(root: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(root.join(".git/worktrees")) else {
+        return Vec::new();
     };
-    let key = claude_project_key(repo_root);
-    let projects = match fs::read_dir(home.join(".claude/projects")) {
-        Ok(projects) => projects,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error),
-    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let admin = entry.path();
+            let bytes =
+                read_regular_file_limited(&admin.join("gitdir"), 4_096, "Git metadata").ok()?;
+            let dot_git = admin.join(String::from_utf8(bytes).ok()?.trim());
+            let worktree = dot_git.parent()?;
+            // A removed worktree keeps its recorded path until Git prunes it.
+            Some(
+                worktree
+                    .canonicalize()
+                    .map_or_else(|_| worktree.to_path_buf(), without_verbatim_prefix),
+            )
+        })
+        .filter(|worktree| !is_tracked(worktree))
+        .collect()
+}
+
+/// Find Claude transcripts for this checkout from the CLI, the desktop app's
+/// Code tab, and Cowork. Compaction artifacts are skipped because they replay
+/// already-seen turns.
+pub fn discover_claude_transcripts(
+    repo_root: &Path,
+    worktrees: &[PathBuf],
+) -> io::Result<Vec<PathBuf>> {
     let mut files = Vec::new();
-    for project in projects {
-        let project = project?;
-        let name = project.file_name();
-        let Some(rest) = name.to_str().and_then(|name| name.strip_prefix(&key)) else {
-            continue;
-        };
-        // `<key>-sub` is either a subfolder of this project or a neighbour with
-        // a similar name; `my.app` and `my-app` even share one key. The folder
-        // recorded in the transcript settles it.
-        if (rest.is_empty() || rest.starts_with('-')) && project.file_type()?.is_dir() {
-            files.extend(
-                discover_jsonl_files(&project.path(), true)?
-                    .into_iter()
-                    .filter(|file| claude_session_started_in(file, repo_root, rest.is_empty())),
-            );
-        }
+    if let Some(home) = dirs::home_dir() {
+        files.extend(discover_claude_code_transcripts(
+            &home.join(".claude/projects"),
+            repo_root,
+            worktrees,
+        )?);
+    }
+    if let Some(config) = dirs::config_dir() {
+        files.extend(discover_cowork_transcripts(
+            &config.join("Claude/local-agent-mode-sessions"),
+            repo_root,
+            worktrees,
+        )?);
     }
     files.sort();
     Ok(files)
 }
 
+fn discover_claude_code_transcripts(
+    directory: &Path,
+    repo_root: &Path,
+    worktrees: &[PathBuf],
+) -> io::Result<Vec<PathBuf>> {
+    let keys: Vec<String> = std::iter::once(repo_root)
+        .chain(worktrees.iter().map(PathBuf::as_path))
+        .map(claude_project_key)
+        .collect();
+    let mut files = Vec::new();
+    for project in read_dir_if_present(directory)? {
+        let name = project.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        // `<key>-sub` is either a subfolder of this project or a neighbour with
+        // a similar name; `my.app` and `my-app` even share one key. The folder
+        // recorded in the transcript settles it.
+        let exact = keys.iter().any(|key| key == name);
+        let related = keys.iter().any(|key| {
+            name.strip_prefix(key.as_str())
+                .is_some_and(|rest| rest.starts_with('-'))
+        });
+        if (exact || related) && project.file_type()?.is_dir() {
+            files.extend(
+                discover_jsonl_files(&project.path(), true)?
+                    .into_iter()
+                    .filter(|file| claude_session_started_in(file, repo_root, worktrees, exact)),
+            );
+        }
+    }
+    Ok(files)
+}
+
+/// Cowork runs in its own sandbox folder, so its transcripts never name the
+/// project. `<account>/<org>/local_<id>.json` records the folder the user
+/// attached; the first one owns the session, so it is never counted twice.
+fn discover_cowork_transcripts(
+    directory: &Path,
+    repo_root: &Path,
+    worktrees: &[PathBuf],
+) -> io::Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for account in read_dir_if_present(directory)? {
+        if !account.file_type()?.is_dir() {
+            continue;
+        }
+        for org in read_dir_if_present(&account.path())? {
+            if !org.file_type()?.is_dir() {
+                continue;
+            }
+            for entry in read_dir_if_present(&org.path())? {
+                let metadata = entry.path();
+                let is_session = entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with("local_") && name.ends_with(".json"));
+                if !is_session || !cowork_folder_matches(&metadata, repo_root, worktrees) {
+                    continue;
+                }
+                let projects = metadata.with_extension("").join(".claude/projects");
+                for project in read_dir_if_present(&projects)? {
+                    if project.file_type()?.is_dir() {
+                        files.extend(discover_jsonl_files(&project.path(), true)?);
+                    }
+                }
+            }
+        }
+    }
+    Ok(files)
+}
+
+fn cowork_folder_matches(metadata: &Path, root: &Path, worktrees: &[PathBuf]) -> bool {
+    read_regular_file_limited(metadata, MAX_COWORK_METADATA_BYTES, "Cowork session")
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|session| {
+            let folder = session.get("userSelectedFolders")?.get(0)?.as_str()?;
+            Some(crate::commands::collect::in_checkout(
+                folder, root, worktrees,
+            ))
+        })
+        .unwrap_or(false)
+}
+
+fn read_dir_if_present(directory: &Path) -> io::Result<Vec<fs::DirEntry>> {
+    match fs::read_dir(directory) {
+        Ok(entries) => entries.collect(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
+}
+
 /// Compare the first folder a Claude session recorded. `unknown` is the answer
 /// for transcripts that record none.
-fn claude_session_started_in(file: &Path, root: &Path, unknown: bool) -> bool {
+fn claude_session_started_in(
+    file: &Path,
+    root: &Path,
+    worktrees: &[PathBuf],
+    unknown: bool,
+) -> bool {
     let mut answer = None;
     let scanned = hackai_parser::codex_jsonl_file_matches_directory(file, |folder| {
-        answer.get_or_insert_with(|| {
-            crate::commands::collect::same_or_nested_directory(folder, root)
-        });
+        answer
+            .get_or_insert_with(|| crate::commands::collect::in_checkout(folder, root, worktrees));
         true
     });
     // Unreadable files stay in the list so the import reports them.
@@ -3117,6 +3233,95 @@ mod tests {
         assert!(!root.join(".hackai").exists());
         fs::remove_dir_all(&root)?;
         assert!(!super::is_definitely_untracked(&root));
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_sessions_in_worktrees_and_cowork_match_their_project() -> std::io::Result<()> {
+        let base = temporary_directory("desktop-sessions").canonicalize()?;
+        let base = super::without_verbatim_prefix(base);
+        let root = base.join("app");
+        fs::create_dir(&root)?;
+        let git = |args: &[&str]| -> std::io::Result<()> {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .output()?;
+            assert!(output.status.success(), "git {args:?}");
+            Ok(())
+        };
+        git(&["init", "-q"])?;
+        git(&["commit", "-q", "--allow-empty", "-m", "start"])?;
+        let inside = root.join(".claude/worktrees/one");
+        let outside = base.join("codex/worktrees/ab12/app");
+        let separate = base.join("separate");
+        for (path, branch) in [(&inside, "a"), (&outside, "b"), (&separate, "c")] {
+            git(&[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                branch,
+                &path.to_string_lossy(),
+            ])?;
+        }
+        super::write_state_file(&separate, "tracked", b"v1\n")?;
+        let unrelated = base.join("app-other");
+        fs::create_dir(&unrelated)?;
+
+        let worktrees = super::linked_worktrees(&root);
+        assert_eq!(worktrees.len(), 2);
+
+        let projects = base.join("projects");
+        let transcript = |directory: &std::path::Path, cwd: &std::path::Path| {
+            fs::create_dir_all(directory)?;
+            let file = directory.join("session.jsonl");
+            fs::write(&file, serde_json::json!({ "cwd": cwd }).to_string())?;
+            Ok::<_, std::io::Error>(file)
+        };
+        let mut expected = Vec::new();
+        for (folder, ours) in [
+            (&root, true),
+            (&inside, true),
+            (&outside, true),
+            (&separate, false),
+            (&unrelated, false),
+        ] {
+            let file = transcript(&projects.join(super::claude_project_key(folder)), folder)?;
+            if ours {
+                expected.push(file);
+            }
+        }
+        let mut found = super::discover_claude_code_transcripts(&projects, &root, &worktrees)?;
+        found.sort();
+        expected.sort();
+        assert_eq!(found, expected);
+
+        let cowork = base.join("cowork");
+        let org = cowork.join("account/org");
+        let mut sessions = Vec::new();
+        for (name, folders) in [
+            ("local_ours", serde_json::json!([root, unrelated])),
+            ("local_second", serde_json::json!([unrelated, root])),
+            ("local_none", serde_json::json!([])),
+        ] {
+            let session = org.join(name);
+            sessions.push(transcript(
+                &session.join(".claude/projects/sandbox"),
+                &session.join("outputs"),
+            )?);
+            fs::write(
+                org.join(format!("{name}.json")),
+                serde_json::json!({ "userSelectedFolders": folders }).to_string(),
+            )?;
+        }
+        assert_eq!(
+            super::discover_cowork_transcripts(&cowork, &root, &worktrees)?,
+            sessions[..1]
+        );
+        fs::remove_dir_all(base)?;
         Ok(())
     }
 

@@ -8,6 +8,8 @@ HackAI works across multiple agent tools, but integration depth varies. “Nativ
 |---|---|---|
 | Claude Code | Native hooks + local history import | Prompt and tool signals; local transcript collection. |
 | Codex | Native hooks + local history import | Prompt and tool signals; rollout history is matched to the current project. |
+| Claude desktop app | Local history import | Code tab sessions in a tracked project, including its Git worktrees. Cowork sessions count when the tracked project is the first attached folder. Ordinary chats are not tracked. |
+| Codex desktop app | Local history import | Sessions in a tracked project, including its Git worktrees. Sessions started without a project folder are not tracked. |
 | Cursor | Native hooks + MCP + project rules | Prompt, tool, subagent, and session events; due checkpoint notices are surfaced by its hook, and annotation guidance plus HackAI MCP are installed. No automatic history import. |
 | GitHub Copilot CLI | Native project hooks + MCP + instructions | `hackai track` installs prompt, transformed-prompt, tool, and session lifecycle hooks; due annotation checkpoints are added to transformed model context. History still requires `hackai ingest copilot <file>`. |
 | OpenCode | Native plugin + MCP + local database import | Session events and local history. |

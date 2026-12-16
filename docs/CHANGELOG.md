@@ -9,8 +9,15 @@ ships it; do not rely on commit history as release notes.
 Includes migration 0070. Docker Compose now requires `SESSION_SIGNING_KEY` and
 `HACKAI_API_KEY_ENCRYPTION_KEY` in `.env`.
 
+### Added
+
+- Cowork sessions in the Claude desktop app count toward a tracked project when
+  that project is the first folder attached to the session.
+
 ### Fixed
 
+- Claude desktop and Codex app sessions that run in a Git worktree count toward
+  the project they branch from instead of being skipped.
 - Admins can ban users and set cooldowns again; both always failed.
 - Renaming a project no longer makes the next sync create a second one, and a
   merged project's folder keeps syncing to the project it was merged into.

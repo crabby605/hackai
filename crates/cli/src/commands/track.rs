@@ -291,7 +291,7 @@ pub fn cmd_status(repo: &Path) -> io::Result<()> {
             ),
         }
     }
-    let claude = state::discover_claude_transcripts(&r)?;
+    let claude = state::discover_claude_transcripts(&r, &state::linked_worktrees(&r))?;
     let codex = state::discover_codex_rollouts()?;
     let gemini = state::discover_gemini_sessions()?;
     let opencode = state::discover_opencode_database();

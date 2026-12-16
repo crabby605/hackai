@@ -59,7 +59,8 @@ pub fn cmd_collect(repo: &Path, backfill_amp: bool) -> io::Result<()> {
     let mut failures = 0_usize;
     let mut imported_events = 0_usize;
 
-    for source in state::discover_claude_transcripts(&root)? {
+    let worktrees = state::linked_worktrees(&root);
+    for source in state::discover_claude_transcripts(&root, &worktrees)? {
         let session = discovered_session_name(&source);
         match crate::commands::ingest::cmd_ingest(
             &root,
@@ -87,7 +88,7 @@ pub fn cmd_collect(repo: &Path, backfill_amp: bool) -> io::Result<()> {
         .into_iter()
         .filter(|src| {
             match codex_jsonl_file_matches_directory(src, |candidate| {
-                same_or_nested_directory(candidate, &root)
+                in_checkout(candidate, &root, &worktrees)
             }) {
                 Ok(matches) => matches,
                 Err(error) => {
@@ -606,7 +607,15 @@ fn contains_matching_working_directory(value: &Value, root: &Path) -> bool {
     }
 }
 
-pub(crate) fn same_or_nested_directory(candidate: &str, root: &Path) -> bool {
+/// Whether a session folder belongs to this project or one of its worktrees.
+pub(crate) fn in_checkout(candidate: &str, root: &Path, worktrees: &[PathBuf]) -> bool {
+    same_or_nested_directory(candidate, root)
+        || worktrees
+            .iter()
+            .any(|worktree| same_or_nested_directory(candidate, worktree))
+}
+
+fn same_or_nested_directory(candidate: &str, root: &Path) -> bool {
     let candidate = Path::new(candidate);
     candidate.strip_prefix(root).is_ok()
         && candidate
