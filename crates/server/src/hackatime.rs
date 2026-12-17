@@ -258,8 +258,9 @@ async fn update_blocks(
     })
 }
 
-/// Serializes changes to one person's Hackatime time until the transaction ends.
-async fn lock(
+/// Serializes changes to one person's credited time until the transaction ends.
+/// Take it before writing any of their sessions, or two uploads can deadlock.
+pub async fn lock(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     user_id: i64,
 ) -> Result<(), sqlx::Error> {

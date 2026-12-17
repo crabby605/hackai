@@ -6,7 +6,7 @@ ships it; do not rely on commit history as release notes.
 
 ## Unreleased
 
-Includes migrations 0070-0073. Deploy the server before the CLI. Docker Compose
+Includes migrations 0070-0074. Deploy the server before the CLI. Docker Compose
 now requires `SESSION_SIGNING_KEY` and
 `HACKAI_API_KEY_ENCRYPTION_KEY` in `.env`.
 
@@ -29,6 +29,8 @@ now requires `SESSION_SIGNING_KEY` and
 
 ### Fixed
 
+- Time in parallel sessions is credited once instead of once per session. Totals
+  go down for people who run several agents at the same time.
 - Recent commits are no longer missed when collection starts from the beginning
   of time.
 - Claude desktop and Codex app sessions that run in a Git worktree count toward

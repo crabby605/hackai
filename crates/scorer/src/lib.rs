@@ -876,6 +876,14 @@ pub fn account_time<P, I>(
     events: &[NormalizedEvent<P, I>],
     config: TimeAccountingConfig,
 ) -> TimeAccounting {
+    account_intervals(events, config).0
+}
+
+/// The accounting and the human intervals it credits, in time order.
+fn account_intervals<P, I>(
+    events: &[NormalizedEvent<P, I>],
+    config: TimeAccountingConfig,
+) -> (TimeAccounting, Vec<Interval>) {
     let mut timeline: Vec<_> = events.iter().collect();
     timeline.sort_by_key(|event| event.occurred_at.0);
     let is_presence = |event: &&NormalizedEvent<P, I>| {
@@ -960,7 +968,7 @@ pub fn account_time<P, I>(
     let agent_attended_millis = interval_measure(&agent);
     let human_active_millis = human_presence_millis;
     let sum_interval_millis = human_presence_millis.saturating_add(agent_attended_millis);
-    TimeAccounting {
+    let accounting = TimeAccounting {
         human_active_millis,
         response_to_prompt_millis: interval_measure(&merge_intervals(follow_up_intervals)),
         agent_attended_millis,
@@ -971,7 +979,8 @@ pub fn account_time<P, I>(
             .saturating_mul(1_000)
             .checked_div(union_millis)
             .unwrap_or(0),
-    }
+    };
+    (accounting, human)
 }
 
 /// One event of a credit timeline: milliseconds since the episode started and
@@ -1020,11 +1029,12 @@ pub fn credit_timeline<P, I>(events: &[NormalizedEvent<P, I>]) -> Vec<CreditEven
 }
 
 /// Recalculate time from a credit timeline with the same rule the CLI uses.
+/// Also returns the credited intervals, in milliseconds since the session began.
 /// `None` means the timeline is malformed: out of order or an unknown code.
 pub fn account_credit_timeline(
     timeline: &[CreditEvent],
     config: TimeAccountingConfig,
-) -> Option<TimeAccounting> {
+) -> Option<(TimeAccounting, Vec<(i64, i64)>)> {
     let mut previous = 0;
     let mut events = Vec::with_capacity(timeline.len());
     for &(offset, code) in timeline {
@@ -1056,7 +1066,7 @@ pub fn account_credit_timeline(
             commit: None,
         });
     }
-    Some(account_time(&events, config))
+    Some(account_intervals(&events, config))
 }
 
 /// Main entry: compute credited buckets and episodes
@@ -1443,10 +1453,14 @@ mod tests {
                 })
                 .collect();
             let timeline = credit_timeline(&events);
+            let recalculated = account_credit_timeline(&timeline, config);
             assert_eq!(
-                account_credit_timeline(&timeline, config),
+                recalculated.as_ref().map(|(time, _)| *time),
                 Some(account_time(&events, config))
             );
+            assert!(recalculated.is_some_and(
+                |(time, credited)| interval_measure(&credited) == time.credited_millis
+            ));
         }
         assert_eq!(account_credit_timeline(&[(5, 0), (4, 0)], config), None);
         assert_eq!(account_credit_timeline(&[(-1, 0)], config), None);

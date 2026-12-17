@@ -816,6 +816,10 @@ pub async fn merge_projects(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
+    crate::hackatime::lock(&mut tx, user_id)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
     let owned: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM projects WHERE id IN ($1, $2) AND owner_id = $3 AND deleted_at IS NULL",
     )
@@ -883,6 +887,15 @@ pub async fn merge_projects(
     .execute(&mut *tx)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let changed = crate::credit::remove_overlap(&mut tx, user_id)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    // Unsigned until the next sync, rather than looking tampered with.
+    sqlx::query("UPDATE productive_episodes SET credit_proof_id = NULL WHERE id = ANY($1)")
+        .bind(changed)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     crate::hackatime::recalculate(&mut tx, user_id)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;

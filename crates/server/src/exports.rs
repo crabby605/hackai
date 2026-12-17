@@ -56,7 +56,7 @@ async fn download_export(
         ),
         (
             "sessions.json",
-            json_rows!(&state, "SELECT e.id, e.project_id, p.name AS project_name, e.session_key, e.session_titles, e.harness, e.started_at, e.ended_at, e.attempts, e.resolved, e.human_edit_seconds, e.agent_edit_seconds, e.credited_seconds, e.credit_source, e.credit_timeline, e.activity_seconds, e.formula_version, e.outcome_factor_permille, e.pesdo_score_permille, e.snapshot_at_ms FROM productive_episodes e JOIN projects p ON p.id = e.project_id WHERE e.user_id = $1 ORDER BY e.started_at, e.id", user_id).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+            json_rows!(&state, "SELECT e.id, e.project_id, p.name AS project_name, e.session_key, e.session_titles, e.harness, e.started_at, e.ended_at, e.attempts, e.resolved, e.human_edit_seconds, e.agent_edit_seconds, e.credited_seconds, e.credit_source, e.overlap_seconds, e.credit_timeline, e.activity_seconds, e.formula_version, e.outcome_factor_permille, e.pesdo_score_permille, e.snapshot_at_ms FROM productive_episodes e JOIN projects p ON p.id = e.project_id WHERE e.user_id = $1 ORDER BY e.started_at, e.id", user_id).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
         ),
         (
             "derived_turns.json",

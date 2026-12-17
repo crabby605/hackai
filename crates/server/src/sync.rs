@@ -1465,6 +1465,9 @@ async fn sync_inner(
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let timelines_required = crate::credit::timelines_required();
     let mut stored_episodes = Vec::with_capacity(req.episodes.len());
+    crate::hackatime::lock(&mut tx, user_id)
+        .await
+        .map_err(|error| sync_db_error(&error))?;
     for episode in &req.episodes {
         let time = crate::credit::calculate(
             episode.credit_timeline.as_deref(),
@@ -1675,6 +1678,12 @@ async fn sync_inner(
         transcript_turns_synced += episode.transcript_turns.len() as u64;
     }
 
+    // May also change sessions from earlier uploads, which then need a new proof.
+    stored_episodes.extend(
+        crate::credit::remove_overlap(&mut tx, user_id)
+            .await
+            .map_err(|error| sync_db_error(&error))?,
+    );
     if let Some(batch_id) = &req.batch_id {
         crate::credit::record_proof(&mut tx, user_id, batch_id, &stored_episodes)
             .await

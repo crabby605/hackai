@@ -8,6 +8,7 @@ const _: &str = include_str!("../../migrations/0070_project_sync_names.sql");
 const _: &str = include_str!("../../migrations/0071_server_credit.sql");
 const _: &str = include_str!("../../migrations/0072_hackatime_credit.sql");
 const _: &str = include_str!("../../migrations/0073_timeline_fingerprint.sql");
+const _: &str = include_str!("../../migrations/0074_session_overlap.sql");
 
 use sqlx::postgres::PgPoolOptions;
 

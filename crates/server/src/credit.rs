@@ -9,7 +9,7 @@
 use hackai_scorer::{CreditEvent, TimeAccountingConfig, account_credit_timeline};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 const RULE: &str = "account-time-v1";
 /// Allowance for a device clock that runs ahead of the server.
@@ -57,7 +57,7 @@ pub fn calculate(
     }
     account_credit_timeline(timeline, TimeAccountingConfig::default()).map_or_else(
         Seconds::default,
-        |time| Seconds {
+        |(time, _)| Seconds {
             human: time.human_active_millis / 1_000,
             agent: time.agent_attended_millis / 1_000,
             credited: time.credited_millis / 1_000,
@@ -75,6 +75,7 @@ struct Session {
     human: i64,
     agent: i64,
     credited: i64,
+    overlap: i64,
     source: String,
     timeline: Option<sqlx::types::Json<Vec<CreditEvent>>>,
     proof_id: Option<i64>,
@@ -88,7 +89,8 @@ const SESSIONS: &str = "SELECT e.id, e.user_id, e.session_key, \
      EXTRACT(EPOCH FROM e.started_at)::BIGINT AS started, \
      EXTRACT(EPOCH FROM e.ended_at)::BIGINT AS ended, \
      e.human_edit_seconds::BIGINT AS human, e.agent_edit_seconds::BIGINT AS agent, \
-     e.pre_init_candidate_credit_seconds AS credited, e.credit_source AS source, \
+     e.pre_init_candidate_credit_seconds AS credited, e.overlap_seconds AS overlap, \
+     e.credit_source AS source, \
      e.credit_timeline AS timeline, p.id AS proof_id, p.leaves, p.receipt \
      FROM productive_episodes e LEFT JOIN credit_proofs p ON p.id = e.credit_proof_id \
      WHERE e.id = ANY($1) ORDER BY e.id";
@@ -106,7 +108,8 @@ impl Session {
             sha256(&timeline.unwrap_or_default().to_string()),
             self.human,
             self.agent,
-            self.credited
+            self.credited,
+            self.overlap
         ])
         .to_string()
     }
@@ -145,6 +148,89 @@ fn signed_digest(receipt: &Value) -> Option<String> {
         .ok()?;
     let claims: Value = serde_json::from_slice(&message).ok()?;
     Some(claims["credit"]["proof_sha256"].as_str()?.to_owned())
+}
+
+/// Add an interval to the covered time and return how much of it was new.
+fn claim(covered: &mut BTreeMap<i64, i64>, (start, end): (i64, i64)) -> i64 {
+    let (mut merged_start, mut merged_end) = (start, end);
+    if let Some((&before, &until)) = covered.range(..=start).next_back()
+        && until >= start
+    {
+        merged_start = before;
+    }
+    let touched: Vec<(i64, i64)> = covered
+        .range(merged_start..=end)
+        .map(|(&from, &until)| (from, until))
+        .collect();
+    let mut new = end - start;
+    for (from, until) in touched {
+        covered.remove(&from);
+        new -= (until.min(end) - from.max(start)).max(0);
+        merged_end = merged_end.max(until);
+    }
+    covered.insert(merged_start, merged_end);
+    new
+}
+
+/// Credit each moment to one session only, across all of a person's projects.
+/// Returns the sessions whose time changed. The caller must hold
+/// `hackatime::lock`, or two uploads could each claim the same moment.
+// ponytail: reads every timeline the person has; store the intervals if syncs
+// get slow.
+pub async fn remove_overlap(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user_id: i64,
+) -> Result<Vec<i64>, sqlx::Error> {
+    type Row = (i64, i64, sqlx::types::Json<Vec<CreditEvent>>, i64, i64);
+    // Time that counts claims first, so a rejected session or a deleted project
+    // cannot take time from one that does.
+    let sessions: Vec<Row> = sqlx::query_as(
+        "SELECT e.id, (EXTRACT(EPOCH FROM e.started_at) * 1000)::BIGINT, e.credit_timeline, \
+             e.human_edit_seconds::BIGINT, e.overlap_seconds \
+         FROM productive_episodes e LEFT JOIN projects p ON p.id = e.project_id \
+         WHERE e.user_id = $1 AND e.credit_source = 'server' AND e.credit_timeline IS NOT NULL \
+           AND e.ended_at <= now() + $2 * interval '1 millisecond' \
+         ORDER BY (p.deleted_at IS NOT NULL OR e.pre_init_review_status = 'rejected'), \
+             e.pre_init_review_status = 'pending', e.started_at, e.id",
+    )
+    .bind(user_id)
+    .bind(FUTURE_SLACK_MS as f64)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut covered = BTreeMap::new();
+    let (mut ids, mut humans, mut overlaps) = (Vec::new(), Vec::new(), Vec::new());
+    for (id, started, timeline, stored, stored_overlap) in sessions {
+        let Some((time, credited)) =
+            account_credit_timeline(&timeline.0, TimeAccountingConfig::default())
+        else {
+            continue;
+        };
+        let new: i64 = credited
+            .iter()
+            .map(|(from, until)| claim(&mut covered, (started + from, started + until)))
+            .sum();
+        let human = new / 1_000;
+        let overlap = i64::try_from(time.credited_millis / 1_000).unwrap_or(i64::MAX) - human;
+        if (human, overlap) != (stored, stored_overlap) {
+            ids.push(id);
+            humans.push(human);
+            overlaps.push(overlap);
+        }
+    }
+    sqlx::query(
+        "UPDATE productive_episodes e SET human_edit_seconds = n.human, \
+             pre_init_candidate_credit_seconds = n.human, overlap_seconds = n.overlap, \
+             credited_seconds = CASE WHEN e.pre_init_review_status IN ('pending', 'rejected') \
+                 THEN 0 ELSE n.human END \
+         FROM unnest($1::BIGINT[], $2::BIGINT[], $3::BIGINT[]) AS n(id, human, overlap) \
+         WHERE e.id = n.id",
+    )
+    .bind(&ids)
+    .bind(humans)
+    .bind(overlaps)
+    .execute(&mut **tx)
+    .await?;
+    Ok(ids)
 }
 
 /// Start a proof for the sessions of one upload that are new, changed or not
@@ -297,6 +383,85 @@ mod tests {
         assert!(!valid_timeline(&[(0, 0), (11, 3)], 100, 110));
         assert!(!valid_timeline(&[(5, 0), (1, 0)], 100, 110));
         assert!(!valid_timeline(&[(0, 200)], 100, 110));
+    }
+
+    #[test]
+    fn a_moment_can_only_be_claimed_once() {
+        let mut covered = BTreeMap::new();
+        for (interval, new) in [
+            ((10, 20), 10),
+            ((30, 40), 10),
+            ((10, 20), 0),
+            ((15, 35), 10),
+            ((0, 50), 20),
+            ((5, 6), 0),
+            ((50, 55), 5),
+        ] {
+            assert_eq!(claim(&mut covered, interval), new, "{interval:?}");
+        }
+        assert_eq!(covered, BTreeMap::from([(0, 55)]));
+    }
+
+    /// Needs a disposable database in `HACKAI_TEST_DATABASE_URL`.
+    #[tokio::test]
+    #[ignore = "needs HACKAI_TEST_DATABASE_URL"]
+    async fn parallel_sessions_share_their_minutes() -> Result<(), Box<dyn std::error::Error>> {
+        let db = sqlx::PgPool::connect(&std::env::var("HACKAI_TEST_DATABASE_URL")?).await?;
+        sqlx::migrate!("./migrations").run(&db).await?;
+        let name = uuid::Uuid::new_v4().to_string();
+        let user: i64 = sqlx::query_scalar(
+            "INSERT INTO users (username, auth_subject) VALUES ($1, $1) RETURNING id",
+        )
+        .bind(&name)
+        .fetch_one(&db)
+        .await?;
+        // Four minutes of prompts a minute apart, starting at 0, 2, and 10
+        // minutes, each in its own project.
+        let mut sessions = Vec::new();
+        for start in [0, 2, 10] {
+            let id: i64 = sqlx::query_scalar(
+                "WITH p AS (INSERT INTO projects (name, owner_id) VALUES ($1, $2) RETURNING id) \
+                 INSERT INTO productive_episodes (user_id, project_id, session_key, started_at, \
+                   ended_at, attempts, signatures, files_touched, human_edit_seconds, \
+                   agent_edit_seconds, resolved, credited_seconds, evidence_ids, formula_version, \
+                   pre_init_candidate_credit_seconds, credit_source, credit_timeline) \
+                 SELECT $2, p.id, 's', to_timestamp($3 * 60), to_timestamp($3 * 60 + 240), 1, '[]', \
+                   '[]', 240, 0, FALSE, 240, '[]', 4, 240, 'server', \
+                   '[[0,0],[60000,0],[120000,0],[180000,0],[240000,0]]' FROM p RETURNING id",
+            )
+            .bind(format!("{name}-{start}"))
+            .bind(user)
+            .bind(start)
+            .fetch_one(&db)
+            .await?;
+            sessions.push(id);
+        }
+        let run = async || -> Result<(usize, Vec<(i64, i64)>), sqlx::Error> {
+            let mut tx = db.begin().await?;
+            crate::hackatime::lock(&mut tx, user).await?;
+            let changed = remove_overlap(&mut tx, user).await?.len();
+            tx.commit().await?;
+            let rows = sqlx::query_as(
+                "SELECT credited_seconds::BIGINT, overlap_seconds FROM productive_episodes \
+                 WHERE user_id = $1 ORDER BY id",
+            )
+            .bind(user)
+            .fetch_all(&db)
+            .await?;
+            Ok((changed, rows))
+        };
+        assert_eq!(run().await?, (1, vec![(240, 0), (120, 120), (240, 0)]));
+        assert_eq!(run().await?.0, 0, "running again changes nothing");
+
+        // Rejected time gives its minutes back to the session that counts.
+        sqlx::query(
+            "UPDATE productive_episodes SET pre_init_review_status = 'rejected' WHERE id = $1",
+        )
+        .bind(sessions[0])
+        .execute(&db)
+        .await?;
+        assert_eq!(run().await?.1, [(0, 120), (240, 0), (240, 0)]);
+        Ok(())
     }
 
     /// Needs an empty, disposable database in `HACKAI_TEST_DATABASE_URL`.

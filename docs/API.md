@@ -236,7 +236,9 @@ without a timeline, from older CLIs, keep the client's totals and are marked
 `client`. Set `HACKAI_REQUIRE_CREDIT_TIMELINES=1` to give those no time.
 
 The server writes one statement per calculated session, a JSON array of
-`["hackai-credit-v1", "account-time-v1", user id, session key, start, end, timeline SHA-256, human, agent, credited]`.
+`["hackai-credit-v1", "account-time-v1", user id, session key, start, end, timeline SHA-256, human, agent, credited, overlap]`.
+Overlap is the human time left out because another of the person's sessions already
+has it, so human plus overlap is what the timeline alone gives.
 The credited value is the one calculated before any review decision, so approving
 or rejecting imported history does not change the proof. The receipt claims gain
 `credit: {rule, sessions, proof_sha256}`, where `proof_sha256` is the SHA-256 of

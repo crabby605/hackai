@@ -57,6 +57,10 @@ The server also counts time Hackatime recorded for the same project, matched by 
 
 This is recalculated on every sync, so importing a session later takes its overlapping Hackatime time back out. Time from before tracking started waits for admin review. Hackatime time is not covered by the signed receipt.
 
+### Parallel sessions
+
+The server credits each moment once, across all projects. When two sessions overlap, the one that started first keeps the shared time. Time waiting for review or rejected never takes time from a session that counts. The CLI's local totals do not do this, so they can be higher than the dashboard's. Agent runtime is not changed. Sessions from CLIs that send no timeline cannot be compared and keep their totals.
+
 The activity timeline can include simultaneous harness sessions. Matching uses each event's harness and session, while overlapping time is merged within the project episode. Paused activity is excluded. The leaderboard ranks by recorded human activity, and Hacker Score is a separate metric.
 
 <details>
