@@ -457,7 +457,7 @@ em { font-style: normal; font-family: inherit; }
 .project-header-actions { display: flex; align-items: end; gap: 1rem; }
 .project-header-actions > strong { display: grid; flex: 0 0 auto; color: var(--ink); font-size: 1.65rem; font-weight: 600; letter-spacing: -.045em; text-align: right; }
 .project-header-actions > strong small { margin-top: .25rem; color: var(--muted-foreground); font-size: .72rem; font-weight: 400; letter-spacing: 0; }
-.project-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: .75rem; margin: 0 0 1.5rem; }
+.project-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: .75rem; margin: 0 0 1.5rem; }
 .project-stats [data-slot="card"] { min-height: 8.25rem; }
 .project-stats [data-slot="card-title"] { color: var(--ink); font-size: 1.55rem; font-weight: 600; letter-spacing: -.04em; }
 .project-stats [data-slot="card-content"] { color: var(--muted-foreground); font-size: .72rem; }

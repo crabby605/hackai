@@ -46,6 +46,7 @@ services:
       HACKAI_RECEIPT_KMS_KEY_ID: ${HACKAI_RECEIPT_KMS_KEY_ID:-}
       HACKAI_RECEIPT_KMS_TOKEN: ${HACKAI_RECEIPT_KMS_TOKEN:-}
       HACKAI_REQUIRE_CREDIT_TIMELINES: ${HACKAI_REQUIRE_CREDIT_TIMELINES:-}
+      HACKATIME_URL: ${HACKATIME_URL:-}
     depends_on:
       migrate:
         condition: service_completed_successfully

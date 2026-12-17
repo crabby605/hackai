@@ -23,7 +23,7 @@ const harnesses = [
 const capabilities = [
   ["Annotation checkpoints", "Harness-dependent", "Live prompt adapters share a project-local counter. Reminders enter model context in Claude Code, Codex, Gemini CLI, OpenCode, Antigravity, Cline, Amp, and Copilot CLI; Cursor and Windsurf show due reminders in hook output. The Aider wrapper and ACP proxy show them in terminal output. T3 and Roo expose the MCP tool; the agent must call it. Transcript-only imports cannot generate live checkpoints."],
   ["Backfill", "Partial", "Supported local histories can be imported; coverage depends on the harness."],
-  ["WakaTime", "Compatible endpoint", "WakaTime plugins can authenticate with Basic base64(API key) or HackAI Bearer auth. HackAI does not automatically dual-forward an existing WakaTime setup."],
+  ["Hackatime", "Available", "Time Hackatime recorded for the same project counts, found by your Slack ID. Overlap with HackAI sessions and AI coding time is left out. Hackatime's public stats setting must be on."],
   ["Human vs. agent", "Available, estimated", "Human activity and estimated agent runtime are shown separately. Only human time can be credited."],
   ["YSWS review", "Admin tools", "Admins can review session evidence and time decisions through the review API."],
   ["Offline", "Available", "Sync snapshots queue locally and retry when the server is reachable and upload consent is enabled."],

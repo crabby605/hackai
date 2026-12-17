@@ -112,8 +112,10 @@ impl Session {
     }
 
     fn status(&self) -> &'static str {
-        if self.source != "server" {
-            return "client_reported";
+        match self.source.as_str() {
+            "server" => {}
+            "hackatime" => return "hackatime",
+            _ => return "client_reported",
         }
         let (Some(leaves), Some(receipt)) = (&self.leaves, &self.receipt) else {
             return "unsigned";

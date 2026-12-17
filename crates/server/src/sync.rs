@@ -1681,6 +1681,10 @@ async fn sync_inner(
             .map_err(|error| sync_db_error(&error))?;
     }
 
+    crate::hackatime::recalculate(&mut tx, user_id)
+        .await
+        .map_err(|error| sync_db_error(&error))?;
+
     let mut harness_events_synced = 0;
     for event in &req.harness_events {
         if !should_store_harness_event(event) {
@@ -1750,6 +1754,7 @@ async fn sync_inner(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|value| value.as_millis() as i64)
         .unwrap_or_default();
+    crate::hackatime::refresh_soon(&state.db, project_id);
     let latest_active_session_start = req
         .episodes
         .iter()

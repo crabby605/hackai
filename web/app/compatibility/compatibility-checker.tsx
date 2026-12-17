@@ -25,7 +25,7 @@ const requirements: Requirement[] = [
   { name: "Remote / SSH", status: "yes", detail: "Install HackAI remotely, sign in with `hackai login` or that host's `.hackai.cfg`, then track and sync normally to the same account." },
   { name: "ACP", status: "partial", detail: "Stdio proxy for compatible agents. Each ACP client needs its own launch-command setting because ACP has no shared client config format." },
   { name: "Backfill", status: "partial", detail: "Available for supported local history formats." },
-  { name: "WakaTime", status: "partial", detail: "Heartbeat ingest accepts WakaTime Basic API-key auth; no automatic dual-forwarding." },
+  { name: "Hackatime", status: "yes", detail: "Hackatime time for the same project counts, without overlap or AI coding time." },
   { name: "You vs. agent", status: "partial", detail: "Human activity and estimated agent runtime are separate; only human time is creditable." },
   { name: "YSWS review", status: "yes", detail: "Admin review and evidence APIs are available." },
   { name: "Offline", status: "yes", detail: "Local queue retries when the server returns." },

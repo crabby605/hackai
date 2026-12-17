@@ -77,6 +77,7 @@ pub struct EpisodeSummary {
     pub human_seconds: i64,
     pub agent_seconds: i64,
     pub credited_seconds: i64,
+    pub credit_source: String,
     pub pre_init_review_status: String,
     pub pending_review_seconds: i64,
     pub resolved: bool,
@@ -514,7 +515,7 @@ pub async fn project_episodes(
                  to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS started_at, \
                  to_char(ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS ended_at, \
                  EXTRACT(EPOCH FROM (ended_at - started_at))::BIGINT AS duration, \
-                human_edit_seconds, agent_edit_seconds, credited_seconds, resolved, attempts, pesdo_score_permille, pre_init_review_status, pre_init_candidate_credit_seconds \
+                human_edit_seconds, agent_edit_seconds, credited_seconds, resolved, attempts, pesdo_score_permille, pre_init_review_status, pre_init_candidate_credit_seconds, credit_source \
           FROM productive_episodes \
           WHERE project_id = $1 AND user_id = $2 \
           ORDER BY started_at DESC \
@@ -536,6 +537,7 @@ pub async fn project_episodes(
             human_seconds: row.try_get("human_edit_seconds").unwrap_or(0),
             agent_seconds: row.try_get("agent_edit_seconds").unwrap_or(0),
             credited_seconds: row.try_get("credited_seconds").unwrap_or(0),
+            credit_source: row.try_get("credit_source").unwrap_or_default(),
             pre_init_review_status: row
                 .try_get("pre_init_review_status")
                 .unwrap_or_else(|_| "not_applicable".to_owned()),
@@ -578,7 +580,7 @@ pub async fn project_episodes_by_name(
                  to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS started_at, \
                  to_char(ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS ended_at, \
                  EXTRACT(EPOCH FROM (ended_at - started_at))::BIGINT AS duration, \
-                human_edit_seconds, agent_edit_seconds, credited_seconds, resolved, attempts, pesdo_score_permille, pre_init_review_status, pre_init_candidate_credit_seconds \
+                human_edit_seconds, agent_edit_seconds, credited_seconds, resolved, attempts, pesdo_score_permille, pre_init_review_status, pre_init_candidate_credit_seconds, credit_source \
           FROM productive_episodes \
           WHERE project_id = $1 AND user_id = $2 \
           ORDER BY started_at DESC \
@@ -600,6 +602,7 @@ pub async fn project_episodes_by_name(
             human_seconds: row.try_get("human_edit_seconds").unwrap_or(0),
             agent_seconds: row.try_get("agent_edit_seconds").unwrap_or(0),
             credited_seconds: row.try_get("credited_seconds").unwrap_or(0),
+            credit_source: row.try_get("credit_source").unwrap_or_default(),
             pre_init_review_status: row
                 .try_get("pre_init_review_status")
                 .unwrap_or_else(|_| "not_applicable".to_owned()),
@@ -866,6 +869,23 @@ pub async fn merge_projects(
     .execute(&mut *tx)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    // The next refresh asks Hackatime for the names of both projects.
+    sqlx::query(
+        "WITH moved AS (DELETE FROM hackatime_blocks WHERE project_id = $2 RETURNING *), \
+         reset AS (UPDATE projects SET hackatime_checked_at = NULL WHERE id = $1) \
+         INSERT INTO hackatime_blocks \
+         SELECT user_id, $1, started_at, ended_at, spans, human_seconds FROM moved \
+         ON CONFLICT (project_id, started_at) DO NOTHING",
+    )
+    .bind(target)
+    .bind(source)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    crate::hackatime::recalculate(&mut tx, user_id)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let _ = sqlx::query(
         "UPDATE projects SET deleted_at = now() WHERE id = $1 AND owner_id = $2 AND deleted_at IS NULL",

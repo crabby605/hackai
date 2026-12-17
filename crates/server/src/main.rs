@@ -14,6 +14,7 @@ const _: &str = include_str!("../migrations/0064_multi_device_cli_credentials.sq
 const _: &str = include_str!("../migrations/0065_admin_audit_log_compat.sql");
 const _: &str = include_str!("../migrations/0070_project_sync_names.sql");
 const _: &str = include_str!("../migrations/0071_server_credit.sql");
+const _: &str = include_str!("../migrations/0072_hackatime_credit.sql");
 
 mod admin;
 mod annotations;
@@ -24,6 +25,7 @@ mod credit;
 mod disputes;
 mod evidence;
 mod exports;
+mod hackatime;
 mod ingest;
 mod modules;
 mod openapi;
@@ -117,6 +119,7 @@ async fn main() -> Result<(), BoxError> {
         .merge(cli::routes())
         .merge(sync::routes())
         .merge(ingest::routes())
+        .merge(hackatime::routes())
         .merge(evidence::routes())
         .merge(exports::routes())
         .merge(policy::routes())

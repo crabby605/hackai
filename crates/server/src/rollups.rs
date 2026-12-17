@@ -141,6 +141,7 @@ async fn compute_rollups(
                           AND NOT EXISTS (
                               SELECT 1 FROM productive_episodes e
                               WHERE e.user_id = $1 AND e.project_id IS NOT DISTINCT FROM durations.project_id
+                                AND e.credit_source <> 'hackatime'
                                 AND e.pre_init_review_status IN ('pending', 'rejected')
                                 AND durations.occurred_at >= e.started_at AND durations.occurred_at <= e.ended_at
                           ) THEN duration_secs ELSE 0 END) AS creditable_human_seconds,

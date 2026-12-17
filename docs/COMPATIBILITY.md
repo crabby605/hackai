@@ -32,7 +32,8 @@ When annotation feedback is enabled, all live prompt adapters advance the same p
 | Capability | Current coverage | Details |
 |---|---|---|
 | Backfill | Partial | `hackai track` can offer previous-session parsing; `hackai collect` and `hackai ingest` import supported local history. Coverage is harness-specific. |
-| WakaTime compatibility | Partial | The heartbeat endpoint accepts WakaTime's `Basic base64(api_key)` header or HackAI Bearer auth. Automatic dual-forwarding to an existing WakaTime server/plugin is not configured by HackAI. |
+| Hackatime | Available | Time Hackatime recorded for the same project counts toward credited time, matched by Slack ID and by project or repository name. It includes past history. Overlap with HackAI sessions and AI coding time are left out. Hackatime's public stats setting must be on. |
+| WakaTime compatibility | Partial | The heartbeat endpoint accepts WakaTime's `Basic base64(api_key)` header or HackAI Bearer auth. The official `wakatime-cli` cannot use it, because it only accepts UUID API keys. |
 | You vs. agent | Available, estimated | Human activity is derived from prompts, edits, and commits; agent runtime is estimated from agent events. The estimates are split to avoid overlapping the two clocks. Only human activity can be credited. |
 | YSWS review | Available for admins | Admin review and evidence APIs expose session details and time decisions. Review is not automatic validation by an external program. |
 | Offline | Available | Derived snapshots queue locally and retry when the configured server is reachable and upload consent remains enabled. |

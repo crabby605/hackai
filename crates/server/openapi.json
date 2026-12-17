@@ -693,6 +693,77 @@
         ]
       }
     },
+    "/api/v1/projects/{id}/hackatime": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Hackatime time for this project and how much of it counts",
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Hackatime status and seconds",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "checking",
+                        "banned",
+                        "ok",
+                        "private",
+                        "not_found",
+                        "no_slack_id",
+                        "unavailable"
+                      ]
+                    },
+                    "total_seconds": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "credited_seconds": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "pending_review_seconds": {
+                      "type": "integer",
+                      "format": "int64"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
     "/api/v1/projects/{id}/detail": {
       "get": {
         "tags": [

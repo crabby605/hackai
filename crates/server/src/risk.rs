@@ -221,7 +221,7 @@ async fn findings_for_user(state: &AppState, user_id: i64) -> Result<RiskFinding
          JOIN productive_episodes p2 \
            ON p1.user_id = p2.user_id AND p1.id < p2.id \
           AND p1.started_at < p2.ended_at AND p2.started_at < p1.ended_at \
-         WHERE p1.user_id = $1 \
+         WHERE p1.user_id = $1 AND p1.credit_source <> 'hackatime' AND p2.credit_source <> 'hackatime' \
          ORDER BY p1.started_at DESC \
          LIMIT $2",
         user_id,

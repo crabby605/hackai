@@ -47,6 +47,16 @@ HackAI estimates activity from timestamps in the local event timeline. It does n
 
 The CLI shows these results locally. On sync it also sends the timeline's event times and types, without content, and the server calculates the hours itself using the same rule. Imported history is calculated the same way and still waits for admin review.
 
+### Hackatime
+
+The server also counts time Hackatime recorded for the same project, matched by Slack ID and project or repository name. It checks after a sync, at most once an hour, and needs Hackatime's public stats setting on. To avoid counting anything twice, it leaves out:
+
+- every moment between the start and end of any HackAI session, in any project;
+- every moment already counted for another Hackatime project;
+- time Hackatime marks as AI coding.
+
+This is recalculated on every sync, so importing a session later takes its overlapping Hackatime time back out. Time from before tracking started waits for admin review. Hackatime time is not covered by the signed receipt.
+
 The activity timeline can include simultaneous harness sessions. Matching uses each event's harness and session, while overlapping time is merged within the project episode. Paused activity is excluded. The leaderboard ranks by recorded human activity, and Hacker Score is a separate metric.
 
 <details>
