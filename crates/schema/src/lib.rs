@@ -7,6 +7,7 @@ pub mod routes {
     pub const UPLOAD_KEY: &str = "/api/v1/me/upload-key";
     pub const ME: &str = "/api/v1/me";
     pub const MAX_TRANSCRIPT_TURNS: usize = 10_000;
+    pub const MAX_CREDIT_EVENTS: usize = 50_000;
     pub const UPLOAD: &str = "/api/v2/upload";
     pub const UPLOAD_BULK: &str = "/api/v2/upload/bulk";
     pub const POLICY: &str = "/api/v1/policy/skill";

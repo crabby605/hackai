@@ -45,6 +45,8 @@ HackAI estimates activity from timestamps in the local event timeline. It does n
 | Credited time | Count only the derived human activity intervals. Estimated agent runtime is reported separately and never added to credited time. |
 | Writing, reading, and waiting | Sum completed activity timers separately. A prompt submission alone does not show when writing began or distinguish reading from waiting. |
 
+The CLI shows these results locally. On sync it also sends the timeline's event times and types, without content, and the server calculates the hours itself using the same rule. Imported history is calculated the same way and still waits for admin review.
+
 The activity timeline can include simultaneous harness sessions. Matching uses each event's harness and session, while overlapping time is merged within the project episode. Paused activity is excluded. The leaderboard ranks by recorded human activity, and Hacker Score is a separate metric.
 
 <details>
@@ -227,8 +229,9 @@ exact signed message, key ID, and key version; fetch and retain the matching
 public key from CF-SoftKMS to verify it offline. The CLI saves receipts beneath
 `hackai/upload-receipts` in the OS user data directory. The client signature
 proves possession of the paired local key; the KMS signature proves that HackAI
-accepted the exact payload. Neither signature certifies that the activity
-happened or that time was approved.
+accepted the exact payload and, for sessions with a timeline, the hours the
+server calculated. Neither signature certifies that the activity happened or
+that time was approved.
 
 ## Other commands
 

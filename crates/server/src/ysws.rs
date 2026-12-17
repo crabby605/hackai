@@ -57,6 +57,8 @@ struct SessionRow {
     human_seconds: i64,
     agent_seconds: i64,
     activity_seconds: Option<serde_json::Value>,
+    #[sqlx(skip)]
+    credit: Option<serde_json::Value>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -81,6 +83,7 @@ struct ReviewExport {
     program: ProgramSummary,
     totals: ReviewTotals,
     sessions: Vec<SessionRow>,
+    credit_proofs: Vec<serde_json::Value>,
     next_after_id: Option<i64>,
 }
 
@@ -653,6 +656,13 @@ async fn program_review(
     .fetch_all(&state.db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let has_more = sessions.len() > limit;
     sessions.truncate(limit);
+    let ids: Vec<i64> = sessions.iter().map(|session| session.id).collect();
+    let (mut credit, credit_proofs) = crate::credit::review(&state.db, &ids)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    for session in &mut sessions {
+        session.credit = credit.remove(&session.id);
+    }
     let next_after_id = sessions
         .last()
         .filter(|_| has_more)
@@ -703,6 +713,7 @@ async fn program_review(
             program,
             totals,
             sessions,
+            credit_proofs,
             next_after_id,
         }),
     ))

@@ -6,11 +6,18 @@ ships it; do not rely on commit history as release notes.
 
 ## Unreleased
 
-Includes migration 0070. Docker Compose now requires `SESSION_SIGNING_KEY` and
+Includes migrations 0070-0071. Deploy the server before the CLI. Docker Compose
+now requires `SESSION_SIGNING_KEY` and
 `HACKAI_API_KEY_ENCRYPTION_KEY` in `.env`.
 
 ### Added
 
+- The server calculates hours itself from each session's event times and types
+  instead of accepting the CLI's totals. Imported history is included and still
+  waits for admin review. Older CLIs keep working and are marked as
+  client-reported; `HACKAI_REQUIRE_CREDIT_TIMELINES=1` stops crediting them.
+- The CF-SoftKMS receipt also signs the calculated hours, and the program review
+  export shows whether each session's stored hours still match it.
 - Cowork sessions in the Claude desktop app count toward a tracked project when
   that project is the first folder attached to the session.
 

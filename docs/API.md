@@ -223,6 +223,27 @@ the server receipt key, not users' private keys. Both device upload proofs and
 server receipts use post-quantum ML-DSA-65. Existing Ed25519 device enrollments
 are cleared by the migration and must be paired again.
 
+#### Calculated time and its proof
+
+Each episode can carry `credit_timeline`: `[[milliseconds since started_at, code], ...]`
+in time order, at most 50,000 entries, with codes `0` human prompt, `1` human
+edit, `2` human commit, `3` last agent event before the next prompt, and `4`
+automated prompt. When it is present the server calculates human, agent, and
+credited time from it and ignores the totals in the request. A session that ends
+more than five minutes in the future gets no time until a later sync. Episodes
+without a timeline, from older CLIs, keep the client's totals and are marked
+`client`. Set `HACKAI_REQUIRE_CREDIT_TIMELINES=1` to give those no time.
+
+The server writes one statement per calculated session, a JSON array of
+`["hackai-credit-v1", "account-time-v1", user id, session key, start, end, timeline SHA-256, human, agent, credited]`.
+The credited value is the one calculated before any review decision, so approving
+or rejecting imported history does not change the proof. The receipt claims gain
+`credit: {rule, sessions, proof_sha256}`, where `proof_sha256` is the SHA-256 of
+the statements' SHA-256 hex values joined by newlines. The CF-SoftKMS key signs
+the receipt, so anyone with its public key can check the hours later. This shows
+what the server calculated and that it has not changed since. It does not show
+that the events themselves happened.
+
 ### SSE
 
 | Method | Path | Auth | Description |
@@ -341,7 +362,7 @@ All endpoints require the account session or a bearer API key:
 | PUT, DELETE | `/api/v1/admin/ysws/programs/{program_id}/projects/{project_id}/reviewers/{reviewer_id}` | Admin; add or remove a reviewer for one project |
 | GET | `/api/v1/admin/ysws/review-access-log` | Admin; program-review reads |
 
-`total_seconds` and `credited_seconds` represent human time that HackAI currently credits. `human_seconds` and `agent_seconds` are provided separately. This API exports HackAI's derived session summaries, not raw Hackatime heartbeat records. Review exports use `schema_version: 1`, `sessions`, and `next_after_id`; pass `after_id` to fetch the next page. Admin program assignments and reviewer scopes are managed at `/admin/programs`; program records themselves come from the shared Hack Club catalog and are not created locally.
+`total_seconds` and `credited_seconds` represent human time that HackAI currently credits. `human_seconds` and `agent_seconds` are provided separately. This API exports HackAI's derived session summaries, not raw Hackatime heartbeat records. Review exports use `schema_version: 1`, `sessions`, and `next_after_id`; pass `after_id` to fetch the next page. Each session has `credit` with a `status`, the signed `statement`, its `timeline`, and a `proof_id` into `credit_proofs`. Status is `client_reported` (older CLI), `unsigned` (no KMS receipt yet), `signed` (the stored hours match the signed statement), or `mismatch` (they were changed after signing). `signed` compares stored values; verify the receipt's signature with the KMS public key for an independent check. Admin program assignments and reviewer scopes are managed at `/admin/programs`; program records themselves come from the shared Hack Club catalog and are not created locally.
 
 Users can copy their own API key from Settings. Admins cannot read or issue another user's key. Keys are encrypted for owner-only recovery while a hash is used for authentication. Creating a key or signing into another computer leaves all existing keys active. HackAI does not remotely revoke API keys or sign out selected devices. `hackai logout` removes credentials only from that computer and never changes server-side keys. Treat copied values like passwords.
 

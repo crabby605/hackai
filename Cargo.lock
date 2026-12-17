@@ -1076,6 +1076,7 @@ dependencies = [
  "base64 0.23.1",
  "dotenvy",
  "hackai-schema",
+ "hackai-scorer",
  "hex",
  "jsonwebtoken",
  "reqwest",

@@ -877,7 +877,7 @@ pub fn account_time<P, I>(
     config: TimeAccountingConfig,
 ) -> TimeAccounting {
     let mut timeline: Vec<_> = events.iter().collect();
-    timeline.sort_unstable_by_key(|event| event.occurred_at.0);
+    timeline.sort_by_key(|event| event.occurred_at.0);
     let is_presence = |event: &&NormalizedEvent<P, I>| {
         event.role == ActorRole::Human
             && matches!(
@@ -972,6 +972,91 @@ pub fn account_time<P, I>(
             .checked_div(union_millis)
             .unwrap_or(0),
     }
+}
+
+/// One event of a credit timeline: milliseconds since the episode started and
+/// what happened. It holds no content, so the server can recalculate credited
+/// time without seeing prompts, paths or tool output.
+pub type CreditEvent = (i64, u8);
+
+const CREDIT_PROMPT: u8 = 0;
+const CREDIT_EDIT: u8 = 1;
+const CREDIT_COMMIT: u8 = 2;
+const CREDIT_AGENT: u8 = 3;
+/// A prompt nobody typed. It earns nothing but ends the previous agent run.
+const CREDIT_OTHER_PROMPT: u8 = 4;
+
+/// Reduce one session's events to what `account_time` reads. Of each agent run
+/// only the last event matters, so the others are dropped.
+pub fn credit_timeline<P, I>(events: &[NormalizedEvent<P, I>]) -> Vec<CreditEvent> {
+    let mut sorted: Vec<_> = events.iter().collect();
+    sorted.sort_by_key(|event| event.occurred_at.0);
+    let Some(start) = sorted.first().map(|event| event.occurred_at.0) else {
+        return Vec::new();
+    };
+    let mut timeline: Vec<CreditEvent> = Vec::new();
+    // Position of the latest agent event since the last prompt.
+    let mut last_agent: Option<usize> = None;
+    for event in sorted {
+        let code = match (event.role, event.kind) {
+            (ActorRole::Human, EventKind::PromptSubmitted) => CREDIT_PROMPT,
+            (_, EventKind::PromptSubmitted) => CREDIT_OTHER_PROMPT,
+            (ActorRole::Human, EventKind::HumanEdit) => CREDIT_EDIT,
+            (ActorRole::Human, EventKind::GitCommit) => CREDIT_COMMIT,
+            (ActorRole::Agent, _) => CREDIT_AGENT,
+            _ => continue,
+        };
+        if code == CREDIT_AGENT {
+            if let Some(index) = last_agent {
+                timeline.remove(index);
+            }
+            last_agent = Some(timeline.len());
+        } else if matches!(code, CREDIT_PROMPT | CREDIT_OTHER_PROMPT) {
+            last_agent = None;
+        }
+        timeline.push((event.occurred_at.0.saturating_sub(start), code));
+    }
+    timeline
+}
+
+/// Recalculate time from a credit timeline with the same rule the CLI uses.
+/// `None` means the timeline is malformed: out of order or an unknown code.
+pub fn account_credit_timeline(
+    timeline: &[CreditEvent],
+    config: TimeAccountingConfig,
+) -> Option<TimeAccounting> {
+    let mut previous = 0;
+    let mut events = Vec::with_capacity(timeline.len());
+    for &(offset, code) in timeline {
+        if offset < previous {
+            return None;
+        }
+        previous = offset;
+        let (role, kind) = match code {
+            CREDIT_PROMPT => (ActorRole::Human, EventKind::PromptSubmitted),
+            CREDIT_EDIT => (ActorRole::Human, EventKind::HumanEdit),
+            CREDIT_COMMIT => (ActorRole::Human, EventKind::GitCommit),
+            CREDIT_AGENT => (ActorRole::Agent, EventKind::ToolFinished),
+            CREDIT_OTHER_PROMPT => (ActorRole::Harness, EventKind::PromptSubmitted),
+            _ => return None,
+        };
+        events.push(NormalizedEvent::<(), ()> {
+            schema_version: 1,
+            id: EventId(String::new()),
+            occurred_at: UnixMillis(offset),
+            kind,
+            role,
+            source: hackai_schema::EventSource::ManualCli,
+            project: (),
+            session: String::new(),
+            rel_path: None,
+            prompt: None,
+            tool: None,
+            change: None,
+            commit: None,
+        });
+    }
+    Some(account_time(&events, config))
 }
 
 /// Main entry: compute credited buckets and episodes
@@ -1323,6 +1408,49 @@ mod tests {
         assert_eq!(accounting.agent_attended_millis, 60_000);
         assert_eq!(accounting.union_millis, 190_000);
         assert_eq!(accounting.concurrency_ratio_permille, 1_000);
+    }
+
+    #[test]
+    fn credit_timeline_reproduces_the_full_calculation() {
+        let choices = [
+            (EventKind::PromptSubmitted, ActorRole::Human),
+            (EventKind::PromptSubmitted, ActorRole::Harness),
+            (EventKind::PromptSubmitted, ActorRole::Agent),
+            (EventKind::HumanEdit, ActorRole::Human),
+            (EventKind::HumanEdit, ActorRole::Agent),
+            (EventKind::GitCommit, ActorRole::Human),
+            (EventKind::GitCommit, ActorRole::Unknown),
+            (EventKind::ToolStarted, ActorRole::Agent),
+            (EventKind::ToolFinished, ActorRole::Agent),
+            (EventKind::SessionEnded, ActorRole::Harness),
+        ];
+        let config = TimeAccountingConfig::default();
+        let mut seed = 7_u64;
+        let mut next = |limit: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % limit
+        };
+        for _ in 0..500 {
+            let mut at = 1_700_000_000_000_i64;
+            let events: Vec<_> = (0..next(40))
+                .map(|index| {
+                    // Zero steps cover events that share a timestamp.
+                    at += [0, 900, 30_000, 119_000, 400_000][next(5) as usize];
+                    let (kind, role) = choices[next(choices.len() as u64) as usize];
+                    event(&index.to_string(), at, kind, role)
+                })
+                .collect();
+            let timeline = credit_timeline(&events);
+            assert_eq!(
+                account_credit_timeline(&timeline, config),
+                Some(account_time(&events, config))
+            );
+        }
+        assert_eq!(account_credit_timeline(&[(5, 0), (4, 0)], config), None);
+        assert_eq!(account_credit_timeline(&[(-1, 0)], config), None);
+        assert_eq!(account_credit_timeline(&[(0, 9)], config), None);
     }
 
     #[test]

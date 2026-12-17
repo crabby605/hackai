@@ -849,6 +849,7 @@ mod tests {
                 attended_agent_millis: 0,
                 union_millis: 0,
                 credited_millis: 0,
+                credit_timeline: Vec::new(),
             }],
         };
         let rendered = crate::format_transcript(&output);

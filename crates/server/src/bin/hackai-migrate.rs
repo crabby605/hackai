@@ -5,6 +5,7 @@ const _: &str = include_str!("../../migrations/0052_human_only_credit.sql");
 const _: &str = include_str!("../../migrations/0053_credit_cannot_exceed_human_time.sql");
 const _: &str = include_str!("../../migrations/0054_pre_initialization_review.sql");
 const _: &str = include_str!("../../migrations/0070_project_sync_names.sql");
+const _: &str = include_str!("../../migrations/0071_server_credit.sql");
 
 use sqlx::postgres::PgPoolOptions;
 

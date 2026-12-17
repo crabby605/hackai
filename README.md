@@ -65,7 +65,7 @@ Public profiles include projects by default. In **Projects → Edit project → 
 
 ## What sync shares
 
-Raw prompts, replies, code, source file paths, and tool output stay on your device. With dashboard sync enabled, HackAI sends derived activity and scoring data. Feedback and supported session titles can sync when you enable collaboration feedback. Public cards show aggregate credited time and session counts.
+Raw prompts, replies, code, source file paths, and tool output stay on your device. With dashboard sync enabled, HackAI sends derived activity and scoring data, including the time and type of each event used to calculate your hours. Feedback and supported session titles can sync when you enable collaboration feedback. Public cards show aggregate credited time and session counts.
 
 ## Development
 

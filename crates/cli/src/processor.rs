@@ -59,6 +59,9 @@ pub struct EpisodeSummary {
     pub union_millis: u64,
     #[serde(default)]
     pub credited_millis: u64,
+    /// Event times and types the server recalculates the hours from.
+    #[serde(default, skip_serializing)]
+    pub credit_timeline: Vec<hackai_scorer::CreditEvent>,
 }
 
 /// Outcome deliberately remains separate from process.  A commit alone is
@@ -243,6 +246,7 @@ pub fn process(root: &Path) -> io::Result<ProcessorOutput> {
                     attended_agent_millis: accounting.agent_attended_millis,
                     union_millis: accounting.union_millis,
                     credited_millis: accounting.credited_millis,
+                    credit_timeline: hackai_scorer::credit_timeline(episode_events),
                 });
                 turns.extend(episode_turns);
                 start = index;
@@ -403,6 +407,10 @@ pub fn process_and_write(root: &Path) -> io::Result<ProcessorOutput> {
                 "activity_seconds": episode.activity_seconds,
                 "resolved": episode.resolved,
                 "credited_seconds": episode.credited_millis / 1_000,
+                // Over the server's limit the session syncs as client-reported.
+                "credit_timeline": (episode.credit_timeline.len()
+                    <= hackai_schema::routes::MAX_CREDIT_EVENTS)
+                    .then_some(&episode.credit_timeline),
                 "buckets": [],
                 // A derived turn trace only: no prompt/reply text, code,
                 // paths, tool output, or raw harness session ids.

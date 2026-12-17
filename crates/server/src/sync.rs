@@ -127,6 +127,10 @@ pub struct LocalEpisode {
     pub activity_seconds: std::collections::BTreeMap<String, u64>,
     pub resolved: bool,
     pub credited_seconds: u64,
+    /// Event times and types. When present the server calculates the time and
+    /// ignores the three totals above.
+    #[serde(default)]
+    pub credit_timeline: Option<Vec<hackai_scorer::CreditEvent>>,
     #[serde(default)]
     pub buckets: Vec<LocalBucket>,
     /// Per-turn, locally derived classifications. These values are tightly
@@ -676,6 +680,7 @@ async fn sync(
         serde_json::from_slice(&body).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
     let digest = hex::encode(Sha256::digest(&body));
     let batch = req.batch_id.clone();
+    let db = state.db.clone();
     let Json(result) = sync_inner(
         state,
         headers,
@@ -687,7 +692,9 @@ async fn sync(
     let mut response =
         serde_json::to_value(&result).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if result.device_verified {
-        let claims = serde_json::json!({
+        // `sync_inner` stores verified batches under this name.
+        let stored_batch = format!("signed:{}", batch.as_deref().unwrap_or_default());
+        let mut claims = serde_json::json!({
             "type": "hackai-upload-receipt-v1",
             "status": "received",
             "account_id": result.user_id.to_string(),
@@ -697,8 +704,23 @@ async fn sync(
             "received_at_unix_ms": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?.as_millis(),
         });
+        // A retry of a committed batch signs the same stored proof.
+        if let Some(credit) = crate::credit::claims(&db, result.user_id, &stored_batch)
+            .await
+            .map_err(|error| sync_db_error(&error))?
+        {
+            claims["credit"] = credit;
+        }
         match sign_upload_receipt(claims).await {
-            Ok(Some(receipt)) => response["upload_receipt"] = receipt,
+            Ok(Some(receipt)) => {
+                // Without it the sessions stay unsigned and the next sync retries.
+                if let Err(error) =
+                    crate::credit::save_receipt(&db, result.user_id, &stored_batch, &receipt).await
+                {
+                    let _ = sync_db_error(&error);
+                }
+                response["upload_receipt"] = receipt;
+            }
             Ok(None) => {}
             Err(status) => {
                 // The sync transaction has already committed. Return its
@@ -1434,7 +1456,27 @@ async fn sync_inner(
         });
     let mut episodes_synced: i64 = 0;
     let mut transcript_turns_synced = 0_u64;
+    let received_at_ms = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .as_millis(),
+    )
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let timelines_required = crate::credit::timelines_required();
+    let mut stored_episodes = Vec::with_capacity(req.episodes.len());
     for episode in &req.episodes {
+        let time = crate::credit::calculate(
+            episode.credit_timeline.as_deref(),
+            crate::credit::Seconds {
+                human: episode.human_edit_seconds,
+                agent: episode.agent_edit_seconds,
+                credited: episode.credited_seconds,
+            },
+            episode.ended_at.0,
+            received_at_ms,
+            timelines_required,
+        );
         let started_seconds = episode.started_at.0 / 1_000;
         let ended_seconds = episode.ended_at.0 / 1_000;
         let evidence: Vec<String> = episode
@@ -1455,11 +1497,11 @@ async fn sync_inner(
         let episode_id: Option<i64> = sqlx::query_scalar(
             "INSERT INTO productive_episodes \
              (user_id, project_id, session_key, harness, started_at, ended_at, attempts, signatures, files_touched, \
-              human_edit_seconds, agent_edit_seconds, resolved, credited_seconds, evidence_ids, formula_version, batch_id, outcome_factor_permille, pesdo_score_permille, activity_seconds, snapshot_at_ms, session_titles, pre_init_review_status, pre_init_candidate_credit_seconds, session_group) \
+              human_edit_seconds, agent_edit_seconds, resolved, credited_seconds, evidence_ids, formula_version, batch_id, outcome_factor_permille, pesdo_score_permille, activity_seconds, snapshot_at_ms, session_titles, pre_init_review_status, pre_init_candidate_credit_seconds, session_group, credit_source, credit_timeline) \
              VALUES ($1, $2, $3, $4, to_timestamp($5), to_timestamp($6), $7, $8, $9, $10, $11, $12, \
                CASE WHEN to_timestamp($5) < (SELECT tracking_initialized_at FROM projects WHERE id = $2) AND $13 > 0 THEN 0 ELSE $13 END, \
                $14, $15, $16, $17, $18, $19, $20, $21, \
-               CASE WHEN to_timestamp($5) < (SELECT tracking_initialized_at FROM projects WHERE id = $2) AND $13 > 0 THEN 'pending' ELSE 'not_applicable' END, $13, $22) \
+               CASE WHEN to_timestamp($5) < (SELECT tracking_initialized_at FROM projects WHERE id = $2) AND $13 > 0 THEN 'pending' ELSE 'not_applicable' END, $13, $22, $23, $24) \
              ON CONFLICT (user_id, project_id, session_key, started_at) DO UPDATE SET \
                harness = EXCLUDED.harness, ended_at = EXCLUDED.ended_at, attempts = EXCLUDED.attempts, signatures = EXCLUDED.signatures, \
                files_touched = EXCLUDED.files_touched, human_edit_seconds = EXCLUDED.human_edit_seconds, \
@@ -1469,7 +1511,8 @@ async fn sync_inner(
                pre_init_candidate_credit_seconds = EXCLUDED.pre_init_candidate_credit_seconds, evidence_ids = EXCLUDED.evidence_ids, \
                formula_version = EXCLUDED.formula_version, outcome_factor_permille = EXCLUDED.outcome_factor_permille, \
                pesdo_score_permille = EXCLUDED.pesdo_score_permille, activity_seconds = COALESCE(EXCLUDED.activity_seconds, productive_episodes.activity_seconds), \
-               snapshot_at_ms = EXCLUDED.snapshot_at_ms, batch_id = EXCLUDED.batch_id, session_titles = EXCLUDED.session_titles, session_group = COALESCE(EXCLUDED.session_group, productive_episodes.session_group) \
+               snapshot_at_ms = EXCLUDED.snapshot_at_ms, batch_id = EXCLUDED.batch_id, session_titles = EXCLUDED.session_titles, session_group = COALESCE(EXCLUDED.session_group, productive_episodes.session_group), \
+               credit_source = EXCLUDED.credit_source, credit_timeline = EXCLUDED.credit_timeline \
              WHERE (EXCLUDED.snapshot_at_ms IS NOT NULL AND \
                  (productive_episodes.snapshot_at_ms IS NULL OR EXCLUDED.snapshot_at_ms > productive_episodes.snapshot_at_ms)) \
                OR (productive_episodes.session_group IS NULL AND EXCLUDED.session_group IS NOT NULL AND EXCLUDED.snapshot_at_ms = productive_episodes.snapshot_at_ms) \
@@ -1486,10 +1529,10 @@ async fn sync_inner(
         .bind(i64::from(episode.attempts))
         .bind(serde_json::json!(episode.distinct_signatures))
         .bind(serde_json::json!(sanitized_files))
-        .bind(i64::try_from(episode.human_edit_seconds).ok().unwrap_or(0))
-        .bind(i64::try_from(episode.agent_edit_seconds).ok().unwrap_or(0))
+        .bind(i64::try_from(time.human).ok().unwrap_or(0))
+        .bind(i64::try_from(time.agent).ok().unwrap_or(0))
         .bind(episode.resolved)
-        .bind(i64::try_from(episode.credited_seconds.min(episode.human_edit_seconds)).ok().unwrap_or(0))
+        .bind(i64::try_from(time.credited.min(time.human)).ok().unwrap_or(0))
         .bind(serde_json::json!(evidence))
         .bind(i32::from(episode.formula_version))
         .bind(req.batch_id.as_deref())
@@ -1499,6 +1542,8 @@ async fn sync_inner(
         .bind(snapshot_at_ms)
         .bind(&episode.session_titles)
         .bind(episode.session_group.as_deref().filter(|value| safe_metadata(value, 128)))
+        .bind(if episode.credit_timeline.is_some() { "server" } else { "client" })
+        .bind(episode.credit_timeline.as_ref().map(sqlx::types::Json))
         .fetch_optional(&mut *tx)
         .await
         .map_err(|error| {
@@ -1625,8 +1670,15 @@ async fn sync_inner(
             .await
             .map_err(|error| sync_db_error(&error))?;
         }
+        stored_episodes.push(episode_id);
         episodes_synced += 1;
         transcript_turns_synced += episode.transcript_turns.len() as u64;
+    }
+
+    if let Some(batch_id) = &req.batch_id {
+        crate::credit::record_proof(&mut tx, user_id, batch_id, &stored_episodes)
+            .await
+            .map_err(|error| sync_db_error(&error))?;
     }
 
     let mut harness_events_synced = 0;
@@ -2101,6 +2153,9 @@ fn valid_episode(episode: &LocalEpisode) -> bool {
             .as_deref()
             .is_some_and(|harness| !valid_harness(harness)))
         && episode_claims_within_bounds(episode)
+        && episode.credit_timeline.as_deref().is_none_or(|timeline| {
+            crate::credit::valid_timeline(timeline, episode.started_at.0, episode.ended_at.0)
+        })
         && episode
             .pesdo_score_permille
             .is_none_or(|score| score <= 1000)
@@ -2526,6 +2581,7 @@ mod tests {
                 agent_edit_seconds: agent,
                 resolved: false,
                 credited_seconds: credited,
+                credit_timeline: None,
                 buckets: vec![],
                 transcript_turns: vec![],
             };
