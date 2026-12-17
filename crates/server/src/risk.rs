@@ -20,6 +20,112 @@ use sqlx::Row;
 use crate::AppState;
 
 const SAMPLE_EVENT_IDS: usize = 5;
+/// How far back the check after each sync looks.
+const RECENT_DAYS: i32 = 30;
+
+/// A pattern that faked hours tend to leave. Shown to admins only, so that it
+/// does not teach anyone how to avoid it.
+struct Signal {
+    code: &'static str,
+    /// `review` signals also open a case in the admin queue.
+    tier: &'static str,
+    reason: &'static str,
+    guidance: &'static str,
+    /// Selects `fid` and `total` for user `$1`, at most `$2` rows, over the
+    /// last `$3` days.
+    query: &'static str,
+}
+
+const SIGNALS: [Signal; 5] = [
+    Signal {
+        code: "regular_timeline",
+        tier: "review",
+        reason: "REGULAR_TIMELINE",
+        guidance: "Prompts, edits, and commits in these sessions are almost evenly spaced. People are irregular; scripts are not. Compare with the session's turns and commits.",
+        query: "WITH gaps AS ( \
+                 SELECT e.id, (v->>0)::DOUBLE PRECISION - LAG((v->>0)::DOUBLE PRECISION) \
+                     OVER (PARTITION BY e.id ORDER BY n) AS gap \
+                 FROM productive_episodes e, \
+                     jsonb_array_elements(e.credit_timeline) WITH ORDINALITY AS t(v, n) \
+                 WHERE e.user_id = $1 AND e.credit_source = 'server' \
+                   AND e.started_at > now() - make_interval(days => $3) \
+                   AND v->>1 IN ('0', '1', '2') \
+             ) \
+             SELECT id::TEXT AS fid, COUNT(*) OVER() AS total FROM gaps GROUP BY id \
+             HAVING COUNT(gap) >= 30 AND AVG(gap) > 0 AND STDDEV_POP(gap) / AVG(gap) < 0.1 \
+             ORDER BY id DESC LIMIT $2",
+    },
+    Signal {
+        code: "copied_timeline",
+        tier: "review",
+        reason: "COPIED_TIMELINE",
+        guidance: "These sessions match another session event for event, to the millisecond. That does not happen by chance. Check whether one was replayed at another time or uploaded from another account.",
+        query: "SELECT e.id::TEXT AS fid, COUNT(*) OVER() AS total FROM productive_episodes e \
+             WHERE e.user_id = $1 AND e.started_at > now() - make_interval(days => $3) \
+               AND jsonb_array_length(e.credit_timeline) >= 10 \
+               AND EXISTS (SELECT 1 FROM productive_episodes o \
+                   WHERE md5(o.credit_timeline::TEXT) = md5(e.credit_timeline::TEXT) \
+                     AND jsonb_array_length(o.credit_timeline) >= 10 \
+                     AND (o.user_id <> e.user_id OR o.started_at <> e.started_at)) \
+             ORDER BY e.id DESC LIMIT $2",
+    },
+    Signal {
+        code: "very_long_day",
+        tier: "review",
+        reason: "VERY_LONG_DAY",
+        guidance: "More than 16 hours of human activity in one UTC day. Parallel sessions are counted once here. Check for a shared account, a wrong clock, or scripted input.",
+        query: "WITH events AS ( \
+                 SELECT e.id, e.started_at + (v->>0)::DOUBLE PRECISION * interval '1 millisecond' AS at \
+                 FROM productive_episodes e, jsonb_array_elements(e.credit_timeline) AS t(v) \
+                 WHERE e.user_id = $1 AND e.credit_source = 'server' \
+                   AND e.started_at > now() - make_interval(days => $3) \
+                   AND v->>1 IN ('0', '1', '2') \
+             ), gaps AS ( \
+                 SELECT at, LEAST(LEAD(at) OVER (PARTITION BY id ORDER BY at), at + interval '2 minutes') AS until \
+                 FROM events \
+             ), present AS ( \
+                 SELECT (at AT TIME ZONE 'UTC')::date AS day, unnest(range_agg(tstzrange(at, until))) AS r \
+                 FROM gaps WHERE until > at GROUP BY 1 \
+             ), parts AS ( \
+                 SELECT day, EXTRACT(EPOCH FROM upper(r) - lower(r)) AS seconds FROM present \
+                 UNION ALL \
+                 SELECT (started_at AT TIME ZONE 'UTC')::date, human_edit_seconds \
+                 FROM productive_episodes WHERE user_id = $1 AND credit_source = 'hackatime' \
+                   AND started_at > now() - make_interval(days => $3) \
+             ) \
+             SELECT day::TEXT AS fid, COUNT(*) OVER() AS total FROM parts GROUP BY day \
+             HAVING SUM(seconds) > 16 * 3600 ORDER BY day DESC LIMIT $2",
+    },
+    Signal {
+        code: "hours_without_commits",
+        tier: "observe",
+        reason: "HOURS_WITHOUT_COMMITS",
+        guidance: "At least 10 human hours in a project with a GitHub repository but no commits by this person since. Work may be uncommitted or research. Ask to see what was made.",
+        query: "SELECT p.id::TEXT AS fid, COUNT(*) OVER() AS total \
+             FROM projects p JOIN productive_episodes e ON e.project_id = p.id AND e.user_id = p.owner_id \
+             WHERE p.owner_id = $1 AND p.deleted_at IS NULL AND e.credit_source <> 'hackatime' \
+               AND e.started_at >= p.tracking_initialized_at \
+               AND e.started_at > now() - make_interval(days => $3) \
+               AND EXISTS (SELECT 1 FROM repositories r WHERE r.project_id = p.id) \
+             GROUP BY p.id HAVING SUM(e.human_edit_seconds) >= 10 * 3600 \
+               AND NOT EXISTS (SELECT 1 FROM commits c JOIN repositories r ON r.id = c.repository_id \
+                   WHERE r.project_id = p.id AND c.user_id = $1 AND c.committed_at >= MIN(e.started_at)) \
+             ORDER BY p.id DESC LIMIT $2",
+    },
+    Signal {
+        code: "late_upload",
+        tier: "observe",
+        reason: "LATE_UPLOAD",
+        guidance: "Sessions of 30 minutes or more first uploaded over a week after they ended, so the server could not check when they happened. Long offline periods do this too.",
+        query: "SELECT e.id::TEXT AS fid, COUNT(*) OVER() AS total \
+             FROM productive_episodes e JOIN projects p ON p.id = e.project_id \
+             WHERE e.user_id = $1 AND e.credit_source <> 'hackatime' \
+               AND e.started_at > now() - make_interval(days => $3) \
+               AND e.started_at >= p.tracking_initialized_at AND e.human_edit_seconds >= 1800 \
+               AND e.created_at > e.ended_at + interval '7 days' \
+             ORDER BY e.id DESC LIMIT $2",
+    },
+];
 
 #[derive(Serialize)]
 pub struct RiskFindings {
@@ -67,7 +173,7 @@ async fn mine(
     headers: HeaderMap,
 ) -> Result<Json<RiskFindings>, StatusCode> {
     let user_id = current_user_id(&state, &headers).await?;
-    findings_for_user(&state, user_id).await.map(Json)
+    findings_for_user(&state, user_id, false).await.map(Json)
 }
 
 async fn for_admin(
@@ -76,7 +182,7 @@ async fn for_admin(
     Path(user_id): Path<i64>,
 ) -> Result<Json<RiskFindings>, StatusCode> {
     require_admin(&state, &headers).await?;
-    let mut findings = findings_for_user(&state, user_id).await?;
+    let mut findings = findings_for_user(&state, user_id, true).await?;
     if let Some(row) = sqlx::query(
         "SELECT decision, admin_user_id, to_char(decided_at, 'YYYY-MM-DD HH24:MI:SSOF') AS decided_at FROM user_fraud_reviews WHERE user_id = $1",
     )
@@ -125,12 +231,73 @@ async fn record_admin_decision(
     .fetch_one(&state.db)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if input.decision != "insufficient_evidence" {
+        sqlx::query(
+            "UPDATE review_cases SET status = 'closed', updated_at = now() \
+             WHERE subject_user_id = $1 AND dedupe_key LIKE 'risk:%' AND status <> 'closed'",
+        )
+        .bind(user_id)
+        .execute(&state.db)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
     Ok(Json(serde_json::json!({
         "decision": row.try_get::<String, _>("decision").unwrap_or_default(),
         "admin_user_id": row.try_get::<i64, _>("admin_user_id").unwrap_or_default(),
         "decided_at": row.try_get::<String, _>("decided_at").unwrap_or_default(),
         "verified_by_admin": true
     })))
+}
+
+async fn signal_hits(
+    db: &sqlx::PgPool,
+    signal: &Signal,
+    user_id: i64,
+    days: i32,
+) -> Result<(u32, Vec<String>), sqlx::Error> {
+    let rows: Vec<(String, i64)> = sqlx::query_as(signal.query)
+        .bind(user_id)
+        .bind(SAMPLE_EVENT_IDS as i64)
+        .bind(days)
+        .fetch_all(db)
+        .await?;
+    let total = rows.first().map_or(0, |row| row.1);
+    Ok((
+        u32::try_from(total).unwrap_or(u32::MAX),
+        rows.into_iter().map(|row| row.0).collect(),
+    ))
+}
+
+/// Check a person's recent sessions in the background after a sync.
+pub fn flag_soon(db: &sqlx::PgPool, user_id: i64) {
+    let db = db.clone();
+    tokio::spawn(async move {
+        if let Err(error) = flag(&db, user_id).await {
+            eprintln!("risk check failed for user {user_id}: {error}");
+        }
+    });
+}
+
+/// Open a review case for each strong signal, at most one per month.
+/// They rank above imported history (100), which would otherwise hide them.
+async fn flag(db: &sqlx::PgPool, user_id: i64) -> Result<(), sqlx::Error> {
+    for signal in SIGNALS.iter().filter(|signal| signal.tier == "review") {
+        let (count, _) = signal_hits(db, signal, user_id, RECENT_DAYS).await?;
+        if count == 0 {
+            continue;
+        }
+        sqlx::query(
+            "INSERT INTO review_cases (subject_user_id, dedupe_key, priority, summary) \
+             VALUES ($1, 'risk:' || $2 || ':' || $1::TEXT || ':' || to_char(now(), 'YYYY-MM'), 200, $3) \
+             ON CONFLICT (dedupe_key) DO NOTHING",
+        )
+        .bind(user_id)
+        .bind(signal.code)
+        .bind(signal.guidance)
+        .execute(db)
+        .await?;
+    }
+    Ok(())
 }
 
 /// Runs one bounded per-finding query, returning the real count plus a capped
@@ -189,8 +356,32 @@ fn push_finding_if_at_least(
     }
 }
 
-async fn findings_for_user(state: &AppState, user_id: i64) -> Result<RiskFindings, StatusCode> {
+async fn findings_for_user(
+    state: &AppState,
+    user_id: i64,
+    for_admin: bool,
+) -> Result<RiskFindings, StatusCode> {
     let mut findings: Vec<RiskFinding> = Vec::new();
+    if for_admin {
+        for signal in &SIGNALS {
+            // Ten years is the whole history.
+            let (count, samples) = signal_hits(&state.db, signal, user_id, 3_650)
+                .await
+                .map_err(|error| {
+                    eprintln!("risk signal {} failed: {error}", signal.code);
+                    StatusCode::INTERNAL_SERVER_ERROR
+                })?;
+            push_finding_if_at_least(
+                &mut findings,
+                count,
+                samples,
+                signal.code,
+                signal.tier,
+                &[signal.reason],
+                signal.guidance,
+            );
+        }
+    }
 
     // Always-on: unresolved episodes with >= 3 attempts.
     let (count, samples) = bounded_counts(
@@ -389,6 +580,138 @@ fn tier_rank(tier: &str) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Needs a disposable database in `HACKAI_TEST_DATABASE_URL`.
+    #[tokio::test]
+    #[ignore = "needs HACKAI_TEST_DATABASE_URL"]
+    async fn signals_catch_fakes_and_leave_normal_work_alone()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let db = sqlx::PgPool::connect(&std::env::var("HACKAI_TEST_DATABASE_URL")?).await?;
+        sqlx::migrate!("./migrations").run(&db).await?;
+        // A person with one project that has a repository.
+        let person = async || -> Result<(i64, i64, i64), sqlx::Error> {
+            sqlx::query_as(
+                "WITH u AS (INSERT INTO users (username, auth_subject) VALUES ($1, $1) RETURNING id), \
+                 p AS (INSERT INTO projects (name, owner_id, tracking_initialized_at) \
+                       SELECT 'p', id, now() - interval '25 days' FROM u RETURNING id, owner_id), \
+                 r AS (INSERT INTO repositories (project_id) SELECT id FROM p RETURNING id) \
+                 SELECT p.owner_id, p.id, r.id FROM p, r",
+            )
+            .bind(uuid::Uuid::new_v4().to_string())
+            .fetch_one(&db)
+            .await
+        };
+        // Keeps runs against the same database from looking like copies.
+        let salt = i64::from(uuid::Uuid::new_v4().as_fields().1 % 1_000);
+        // A session of human prompts with these gaps in seconds.
+        let session = async |who: (i64, i64, i64),
+                             hours_ago: i32,
+                             uploaded_after_days: i32,
+                             gaps: &[i64]| {
+            let mut at = 0;
+            let mut timeline = vec![(0_i64, 0_u8)];
+            for gap in gaps {
+                at += gap * 1_000 + salt;
+                timeline.push((at, 0));
+            }
+            let human: i64 = gaps.iter().map(|gap| *gap.min(&120)).sum();
+            sqlx::query(
+                "INSERT INTO productive_episodes (user_id, project_id, session_key, started_at, \
+                   ended_at, attempts, signatures, files_touched, human_edit_seconds, \
+                   agent_edit_seconds, resolved, credited_seconds, evidence_ids, formula_version, \
+                   credit_source, credit_timeline, created_at) \
+                 SELECT $1, $2, gen_random_uuid()::TEXT, s, s + $4 * interval '1 millisecond', 1, \
+                   '[]', '[]', $5, 0, FALSE, $5, '[]', 4, 'server', $6, \
+                   s + $4 * interval '1 millisecond' + make_interval(days => $7) \
+                 FROM (SELECT date_trunc('day', now(), 'UTC') - make_interval(hours => $3)) AS t(s)",
+            )
+            .bind(who.0)
+            .bind(who.1)
+            .bind(hours_ago)
+            .bind(at as f64)
+            .bind(human)
+            .bind(sqlx::types::Json(timeline))
+            .bind(uploaded_after_days)
+            .execute(&db)
+            .await
+        };
+        let hits = async |who: (i64, i64, i64)| -> Result<Vec<&str>, sqlx::Error> {
+            let mut codes = Vec::new();
+            for signal in &SIGNALS {
+                if signal_hits(&db, signal, who.0, RECENT_DAYS).await?.0 > 0 {
+                    codes.push(signal.code);
+                }
+            }
+            Ok(codes)
+        };
+        let commit = async |who: (i64, i64, i64)| {
+            sqlx::query(
+                "INSERT INTO commits (sha, repository_id, user_id, tree_hash, committed_at) \
+                 VALUES (md5(random()::TEXT), $1, $2, 'x', now())",
+            )
+            .bind(who.2)
+            .bind(who.0)
+            .execute(&db)
+            .await
+        };
+        // Irregular like a person, different for every seed.
+        let natural = |count: usize, seed: i64| -> Vec<i64> {
+            (0..count as i64)
+                .map(|n| 15 + (n * n * 37 + n * seed + seed) % 100)
+                .collect()
+        };
+
+        // Nine hours over three days, two sessions at once, with a commit.
+        let honest = person().await?;
+        for (seed, hours_ago) in [(3, 24), (7, 24), (11, 48), (13, 72)] {
+            session(honest, hours_ago, 0, &natural(170, seed)).await?;
+        }
+        commit(honest).await?;
+        assert_eq!(hits(honest).await?, Vec::<&str>::new());
+        flag(&db, honest.0).await?;
+
+        let script = person().await?;
+        session(script, 24, 0, &[90; 40]).await?;
+        assert_eq!(hits(script).await?, ["regular_timeline"]);
+
+        // The same events again two days later, and from a second account.
+        let copier = person().await?;
+        session(copier, 24, 0, &natural(40, 17)).await?;
+        assert_eq!(hits(copier).await?, Vec::<&str>::new());
+        session(copier, 72, 0, &natural(40, 17)).await?;
+        assert_eq!(hits(copier).await?, ["copied_timeline"]);
+        let friend = person().await?;
+        session(friend, 24, 0, &natural(40, 17)).await?;
+        assert_eq!(hits(friend).await?, ["copied_timeline"]);
+
+        // 17 hours in one day, then the same day with a commit.
+        let sleepless = person().await?;
+        session(sleepless, 24, 0, &natural(960, 19)).await?;
+        assert_eq!(
+            hits(sleepless).await?,
+            ["very_long_day", "hours_without_commits"]
+        );
+        commit(sleepless).await?;
+        assert_eq!(hits(sleepless).await?, ["very_long_day"]);
+
+        let offline = person().await?;
+        session(offline, 240, 8, &natural(60, 23)).await?;
+        assert_eq!(hits(offline).await?, ["late_upload"]);
+
+        // One case however often it runs, and none for an honest person.
+        for who in [script, script, offline] {
+            flag(&db, who.0).await?;
+        }
+        let cases: Vec<i64> = sqlx::query_scalar(
+            "SELECT (SELECT COUNT(*) FROM review_cases WHERE subject_user_id = u) \
+             FROM unnest($1::BIGINT[]) WITH ORDINALITY AS t(u, n) ORDER BY n",
+        )
+        .bind([honest.0, script.0, offline.0])
+        .fetch_all(&db)
+        .await?;
+        assert_eq!(cases, [0, 1, 0]);
+        Ok(())
+    }
 
     /// Coefficient of variation (stddev / mean) over a sequence of gaps.
     /// Returns `None` when there are no gaps or the mean is zero. The SQL path

@@ -15,6 +15,7 @@ const _: &str = include_str!("../migrations/0065_admin_audit_log_compat.sql");
 const _: &str = include_str!("../migrations/0070_project_sync_names.sql");
 const _: &str = include_str!("../migrations/0071_server_credit.sql");
 const _: &str = include_str!("../migrations/0072_hackatime_credit.sql");
+const _: &str = include_str!("../migrations/0073_timeline_fingerprint.sql");
 
 mod admin;
 mod annotations;

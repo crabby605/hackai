@@ -189,7 +189,7 @@ evidence endpoints for redacted bundles the user opted to share.
 | GET | `/api/v1/evidence-bundles/{bundle_id}` | Session or Bearer token | Caller’s derived event records and provenance |
 | GET | `/api/v1/admin/users/{id}/evidence-bundles` | Admin | Reviewer view of a user’s redacted provenance summaries |
 | GET | `/api/v1/admin/users/{id}/evidence-bundles/{bundle_id}` | Admin | Reviewer view of a redacted evidence packet |
-| GET | `/api/v1/admin/users/{id}/risk-findings` | Admin | Integrity review signals and any recorded admin decision |
+| GET | `/api/v1/admin/users/{id}/risk-findings` | Admin | Integrity review signals and any recorded admin decision. Includes signals users do not see: `regular_timeline`, `copied_timeline`, `very_long_day`, `hours_without_commits`, `late_upload`. The first three also open a review case after a sync, at most one per month each |
 | POST | `/api/v1/admin/users/{id}/fraud-review` | Admin | Record `confirmed_fraud`, `not_fraud`, or `insufficient_evidence` with reviewer identity and timestamp |
 | GET | `/api/v1/policy/skill` | Public | Server’s canonical annotation policy (SKILL.md) |
 

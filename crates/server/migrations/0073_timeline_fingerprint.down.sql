@@ -1,0 +1,1 @@
+DROP INDEX productive_episodes_timeline_idx;

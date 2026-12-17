@@ -1755,6 +1755,7 @@ async fn sync_inner(
         .map(|value| value.as_millis() as i64)
         .unwrap_or_default();
     crate::hackatime::refresh_soon(&state.db, project_id);
+    crate::risk::flag_soon(&state.db, user_id);
     let latest_active_session_start = req
         .episodes
         .iter()

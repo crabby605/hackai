@@ -6,7 +6,7 @@ ships it; do not rely on commit history as release notes.
 
 ## Unreleased
 
-Includes migrations 0070-0072. Deploy the server before the CLI. Docker Compose
+Includes migrations 0070-0073. Deploy the server before the CLI. Docker Compose
 now requires `SESSION_SIGNING_KEY` and
 `HACKAI_API_KEY_ENCRYPTION_KEY` in `.env`.
 
@@ -18,6 +18,9 @@ now requires `SESSION_SIGNING_KEY` and
   client-reported; `HACKAI_REQUIRE_CREDIT_TIMELINES=1` stops crediting them.
 - The CF-SoftKMS receipt also signs the calculated hours, and the program review
   export shows whether each session's stored hours still match it.
+- Admins see five new signs of faked hours: evenly spaced activity, copied
+  sessions, days over 16 hours, many hours without commits, and late uploads.
+  The first three open a review case. None of them changes anyone's hours.
 - Time Hackatime recorded for a tracked project counts toward credited time.
   Overlap with HackAI sessions and AI coding time are left out, and time from
   before tracking waits for admin review.
